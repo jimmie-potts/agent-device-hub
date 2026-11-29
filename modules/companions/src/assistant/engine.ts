@@ -27,7 +27,7 @@ import {authorizesControl, authorizesHubMode, brightnessSubject, containsControl
 import {fixedLightingColor, lightingControl, lightingFamily, lightingReference, lightingRefusal, lightingSlotBelongsTo, lightingValue, planLightingControl, qualifiedLightingOwner, resolveLightingTarget, updateLightingGrounding, valueCitation, type LightingControlScope, type LightingDevice, type LightingClarification, type LightingQuestion} from './lighting-control.js';
 import {lightingConditionMatches, lightingIntent, lightingIntentFields, powerLiteralField, type LightingDecision} from './lighting-execution.js';
 import {CONTROL_INSTRUCTIONS, controlReferenceIds, controlReferenceSnapshot, exactControlIds, modelControlProof, resolveModelControl, type ControlSource, type ModelControlProof, type ModelControlScope} from './model-control.js';
-import {planWemoPower, resolveWemoControl, wemoControlReference, wemoSelectionSnapshot} from './wemo-control.js';
+import {planWemoPower, resolveWemoControl, sameWemoBindings, wemoControlReference, wemoSelectionSnapshot} from './wemo-control.js';
 import {buildContext, sectionOf, type ContextEntry, type RecentMessage} from './context.js';
 import {fitConversationHistory, type HostedWindow} from './conversation-window.js';
 import {buildConversationCompactionInput, COMPACTION_OUTPUT_TOKENS, readConversationCompactionReply} from './conversation-compaction.js';
@@ -3072,7 +3072,8 @@ export class AssistantEngine {
   }
   #bindWemoControl(task: Task, call: ToolCall, modelCallId: string, step: number):
     string | {kind: 'clarify'; targets: readonly string[]; exactIds?: true} | {kind: 'bound'; control: BoundControl} {
-    const saved = this.store.call(modelCallId)?.modelControlProof;
+    const model = this.store.call(modelCallId);
+    const saved = model?.modelControlProof;
     if (saved === undefined || saved.request.revision === 0 || this.store.queue.steers(task.id).length > 0) return 'refused: invalid-state';
     const scope = this.#modelControlScope(task, saved.history);
     if (!this.#sameControlSources(saved, scope) || saved.modeRevision !== scope.modeRevision) return 'refused: revision-conflict';
@@ -3086,8 +3087,15 @@ export class AssistantEngine {
     if (result.kind === 'refused') return `refused: ${result.code}`;
     if (result.kind === 'clarify') return this.#controlClarification(task)?.answer != null
       ? 'refused: the plug selection is still unclear.' : result;
-    const ids = [...result.targets, ...result.contextTargets];
-    if (ids.some(id => !this.#sameWemoReference(saved, scope, id))) return 'refused: revision-conflict';
+    const ownerTargets = controlReferenceIds(scope.references, `${scope.request.text} ${scope.answer?.text ?? ''}`);
+    const otherReferences = scope.references.filter(reference => !result.targets.includes(reference.id));
+    const contextual = scope.history.length > 0 || result.contextTargets.length > 0 ||
+      otherReferences.some(reference => reference.eligible || model?.disclosures?.some(field =>
+        field.source === 'devices' && field.record === reference.id) === true) ||
+      call.input.selection !== 'group' && result.targets.some(target => !ownerTargets.includes(target));
+    const independent = !contextual && result.targets.length === 1 && ownerTargets.length === 1;
+    if (!independent && !sameWemoBindings(saved, scope) ||
+        [...result.targets, ...result.contextTargets].some(id => !this.#sameWemoReference(saved, scope, id))) return 'refused: revision-conflict';
     const devices = this.options.devices?.(ASSISTANT_WEMO_OWNER) ?? [];
     const selected = result.targets.map(id => devices.find(device => device.id === id) ?? fail('invalid-state'));
     const [proposal, ...additional] = selected.map(device => planWemoPower(device, result.settings));
@@ -3096,6 +3104,7 @@ export class AssistantEngine {
     const text = additional.length === 0 && first !== undefined ? deviceProposalText(proposal, deviceLabel(first))
       : `Turn ${result.settings ? 'on' : 'off'} the selected Wemo plugs?`;
     return {kind: 'bound', control: {requestId: `${task.id}-step-${String(step)}`, ownerMessageIds, proposal, additional, modelCallId, text, call: call.id,
+      ...(contextual ? {wemoContextGuard: true} : {}),
       ...(result.contextTargets.length === 0 ? {} : {contextTargets: result.contextTargets})}};
   }
   #sameControlSources(saved: ModelControlProof, current: ModelControlScope): boolean {
@@ -3118,6 +3127,7 @@ export class AssistantEngine {
     const current = scope.references.find(reference => reference.id === proposal.target);
     if (current?.allowed !== true) return 'forbidden';
     if (saved.wemoSelectionSnapshot !== undefined && saved.wemoSelectionSnapshot !== wemoSelectionSnapshot(scope) ||
+        control.wemoContextGuard === true && !sameWemoBindings(saved, scope) ||
         [proposal.target, ...(control.contextTargets ?? [])].some(id => !this.#sameWemoReference(saved, scope, id))) return 'revision-conflict';
     const device = this.options.devices?.(ASSISTANT_WEMO_OWNER)?.find(device => device.id === proposal.target);
     if (device?.availability !== 'available' || device.held !== undefined) return 'unavailable';

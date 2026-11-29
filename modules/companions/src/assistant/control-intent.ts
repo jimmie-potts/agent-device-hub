@@ -16,6 +16,7 @@ export type BoundControl = {
   readonly sceneReceipt?: SceneReceipt;
   readonly modelCallId?: string;
   readonly contextTargets?: readonly string[];
+  readonly wemoContextGuard?: true;
 };
 
 export const normalizedControlText = (value: string): string => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();

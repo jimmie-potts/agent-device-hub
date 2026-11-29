@@ -1283,10 +1283,12 @@ for (const host of ['anthropic', 'openai'] as const) for (const profile of ['bun
 }
 
 for (const host of ['anthropic', 'openai'] as const) {
-  for (const change of ['sibling-generation', 'named-sibling-generation', 'roster-order', 'timestamp', 'selected-generation',
-    'revoked-grant', 'steer', 'mode', 'held', 'unavailable', 'ambiguous-label', 'group-member-removed', 'group-roster-changes-mid-send'] as const) {
+  for (const change of ['sibling-generation', 'named-sibling-generation', 'read-selected-before-control', 'roster-order', 'timestamp', 'selected-generation',
+    'revoked-grant', 'steer', 'mode', 'held', 'unavailable', 'ambiguous-label', 'group-member-removed', 'group-roster-changes-mid-send',
+    'context-stable', 'conditional-counterpart-changes', 'named-target-counterpart-changes', 'counterpart-changes-before-dispatch'] as const) {
     void test(`hosted Wemo power selection through ${host}: ${change}`, async context => {
-      const target: DeviceRecord = {...light('table-plug', 'Table Plug'), kind: 'wemo'};
+      const target: DeviceRecord = {...light('table-plug', 'Table Plug'), kind: 'wemo',
+        observed: {status: 'known', observedAtMs: Date.now(), power: {status: 'known', value: false}, brightness: {status: 'unknown'}}};
       const sibling: DeviceRecord = {...light('shelf-plug', 'Shelf Plug'), kind: 'wemo'};
       const changedGeneration = (device: DeviceRecord): DeviceRecord =>
         ({...device, generation: {...device.generation, sequence: device.generation.sequence + 1}});
@@ -1294,34 +1296,51 @@ for (const host of ['anthropic', 'openai'] as const) {
       const sent: AssistantDispatch[] = [];
       const named = change === 'ambiguous-label' || change === 'named-sibling-generation';
       const group = change === 'group-member-removed' || change === 'group-roster-changes-mid-send';
-      const proposal = wemoPowerArgs([named ? 'Table Plug' : 'id:table-plug'], false);
+      const contextual = change === 'context-stable' || change === 'conditional-counterpart-changes' ||
+        change === 'named-target-counterpart-changes' || change === 'counterpart-changes-before-dispatch';
+      const proposal = wemoPowerArgs([contextual ? 'id:shelf-plug' : named ? 'Table Plug' : 'id:table-plug'], false);
       const args = group ? {...proposal, selection: 'group', targets: [], on: true} : proposal;
       const first = deferred<void>(), returnTool = deferred<void>();
-      let modelCalls = 0;
+      let phase: 'setup' | 'read' | 'control' = contextual ? 'setup' : 'control';
+      let readProposed = false, controlProposed = false, lateChange = false;
       const toolName = 'set_wemo_power';
       const receipt = 'The tool returned its evidence.';
-      const transmit = async () => {
-        const proposes = ++modelCalls === 1;
-        if (proposes) {
+      const toolProposal = async () => {
+        if ((phase === 'read' || change === 'read-selected-before-control') && !readProposed) {
+          readProposed = true;
+          return {name: 'read_wemo', input: {device: 'id:table-plug'}};
+        }
+        if (phase === 'control' && !controlProposed) {
+          controlProposed = true;
           first.resolve();
           await returnTool.promise;
+          return {name: toolName, input: args};
         }
-        return proposes;
+        return undefined;
       };
       const provider = host === 'anthropic' ? new AnthropicProvider({key: 'synthetic-messages', transport: async () => {
-        const proposes = await transmit();
-        return new Response(JSON.stringify({content: proposes
-          ? [{type: 'tool_use', id: 'toolu_wemo_revision', name: toolName, input: args}]
-          : [{type: 'text', text: receipt}], stop_reason: proposes ? 'tool_use' : 'end_turn', usage: {input_tokens: 40, output_tokens: 16}}));
+        const tool = await toolProposal();
+        return new Response(JSON.stringify({content: tool === undefined ? [{type: 'text', text: receipt}]
+          : [{type: 'tool_use', id: 'toolu_wemo_revision', ...tool}], stop_reason: tool === undefined ? 'end_turn' : 'tool_use',
+        usage: {input_tokens: 40, output_tokens: 16}}));
       }}) : new OpenAIProvider({model: OPENAI_MODEL, effort: 'medium', key: 'synthetic-responses', transport: async () => {
-        const proposes = await transmit();
-        const output = proposes
-          ? [{type: 'function_call', id: 'fc_wemo_revision', call_id: 'call_wemo_revision', name: toolName, arguments: JSON.stringify(args)}]
-          : [{type: 'message', role: 'assistant', content: [{type: 'output_text', text: receipt}]}];
+        const tool = await toolProposal();
+        const output = tool === undefined ? [{type: 'message', role: 'assistant', content: [{type: 'output_text', text: receipt}]}]
+          : [{type: 'function_call', id: 'fc_wemo_revision', call_id: 'call_wemo_revision', name: tool.name, arguments: JSON.stringify(tool.input)}];
         return new Response(JSON.stringify({status: 'completed', output, usage: {input_tokens: 40, output_tokens: 16}}));
       }});
-      const w = await world(context, {provider, tools: [toolName],
-        devices: owner => owner === WEMO_OWNER ? plugs : [], core: () => ({sessions: [], mode, synced: true}),
+      const changeCounterpart = () => {
+        plugs = [{...changedGeneration(target),
+          observed: {status: 'known', observedAtMs: Date.now(), power: {status: 'known', value: true}, brightness: {status: 'unknown'}}}, sibling];
+      };
+      const w = await world(context, {provider, tools: [toolName, 'read_wemo'],
+        devices: owner => {
+          if (lateChange && w.store().confirmations().length === 1) {
+            lateChange = false;
+            changeCounterpart();
+          }
+          return owner === WEMO_OWNER ? plugs : [];
+        }, core: () => ({sessions: [], mode, synced: true}),
         share: query => query.record !== target.id || targetGranted,
         dispatch: command => {
           sent.push(command);
@@ -1331,12 +1350,29 @@ for (const host of ['anthropic', 'openai'] as const) {
           return Promise.resolve(accepted(command.requestId));
         }});
       await control(w.core, w.module(), 'enable');
+      if (contextual) {
+        await input(w.core, w.module(), 'The Table Plug is my reference plug and the Shelf Plug is the other one.');
+        await until(() => status(w) === 'succeeded');
+        phase = 'read';
+        const prior = task(w)?.taskId;
+        await input(w.core, w.module(), 'Is id:table-plug off?');
+        await until(() => task(w)?.taskId !== prior && status(w) === 'succeeded');
+        assert.ok((await page(w)).messages.some(row => row.role === 'tool' && /Observed power: off/u.test(row.text)));
+        assert.deepEqual(sent, []);
+      }
+      phase = 'control';
       const prompt = group ? 'Turn Table Plug and Shelf Plug on.' :
         named ? 'Turn Table Plug off.' :
+        change === 'named-target-counterpart-changes' ? 'If the plug we just checked is still off, switch off id:shelf-plug.' :
+        contextual ? 'If the plug we just checked is still off, switch off the other plug.' :
           'Reapply the current power setting of id:table-plug once. It is off and should stay off.';
       assert.equal((await input(w.core, w.module(), prompt)).status, 'accepted');
       await first.promise;
       switch (change) {
+        case 'read-selected-before-control':
+          assert.ok((await page(w)).messages.some(row => row.role === 'tool' && /Observed power: off/u.test(row.text)));
+          plugs = [target, changedGeneration(sibling)];
+          break;
         case 'named-sibling-generation':
         case 'sibling-generation': plugs = [target, changedGeneration(sibling)]; break;
         case 'selected-generation': plugs = [changedGeneration(target), sibling]; break;
@@ -1351,6 +1387,10 @@ for (const host of ['anthropic', 'openai'] as const) {
             randomUUID(), {action: 'steer', taskId})).status, 'accepted');
           break;
         }
+        case 'conditional-counterpart-changes':
+        case 'named-target-counterpart-changes': changeCounterpart(); break;
+        case 'counterpart-changes-before-dispatch': lateChange = true; break;
+        case 'context-stable':
         case 'group-roster-changes-mid-send': break;
         case 'held': plugs = [{...target, held: {requestId: 'prior', heldAtMs: 1}}, sibling]; break;
         case 'unavailable': plugs = [{...target, availability: 'unavailable'}, sibling]; break;
@@ -1359,19 +1399,20 @@ for (const host of ['anthropic', 'openai'] as const) {
       }
       returnTool.resolve();
       const successful = change === 'sibling-generation' || change === 'named-sibling-generation' ||
-        change === 'roster-order' || change === 'timestamp';
+        change === 'read-selected-before-control' || change === 'roster-order' || change === 'timestamp' || change === 'context-stable';
       const partial = change === 'group-roster-changes-mid-send';
-      if (successful || partial) {
-        await until(() => status(w) === 'succeeded' || w.store().confirmations().length === (partial ? 2 : 1));
-        if (sent.length > 0) await finishWemoConfirmationWindow(w);
-      }
-      await until(() => status(w) === 'succeeded' || status(w) === 'failed' || status(w) === 'waiting');
+      const terminal = () => status(w) === 'succeeded' || status(w) === 'failed' || status(w) === 'waiting';
+      await until(() => terminal() || w.store().confirmations().length >= (group ? 2 : 1));
+      if (!terminal() && sent.length > 0) await finishWemoConfirmationWindow(w);
+      await until(terminal);
       const response = (await page(w)).messages.map(message => message.text).join(' ');
-      assert.deepEqual(sent.map(command => command.target), successful || partial ? [target.id] : [], response);
+      const selected = contextual ? sibling : target;
+      assert.deepEqual(sent.map(command => command.target), successful || partial ? [selected.id] : [], response);
+      if (change === 'counterpart-changes-before-dispatch') assert.equal(lateChange, false);
       if (successful) {
         assert.ok(sent[0]?.family === 'power-set');
-        assert.deepEqual(sent[0].data, {on: false, expectedConfigurationRevision: target.configurationRevision,
-          expectedGeneration: target.generation});
+        assert.deepEqual(sent[0].data, {on: false, expectedConfigurationRevision: selected.configurationRevision,
+          expectedGeneration: selected.generation});
         assert.match(response, /accepted/u);
       } else if (partial) {
         assert.match(response, /table-plug: Power request accepted/u);
