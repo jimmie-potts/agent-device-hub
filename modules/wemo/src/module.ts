@@ -113,7 +113,7 @@ class Owner {
   #bounded<T>(work:(signal:AbortSignal)=>Promise<T>,ms:number, stop?: AbortSignal):Promise<T>{
     const controller=new AbortController(),cancel=this.#context.scheduler.after(ms,()=>controller.abort(ownerDeadline));
     const signal=AbortSignal.any([controller.signal,this.#context.signal,this.#stop.signal, ...(stop === undefined ? [] : [stop])]);
-    return (async()=>{let abort:()=>void=()=>{};try{signal.throwIfAborted();return await Promise.race([work(signal),new Promise<never>((_,reject)=>{abort=()=>reject(signal.reason);signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();})]);}finally{signal.removeEventListener('abort',abort);cancel();controller.abort();}})();
+    return (async()=>{let abort:()=>void=()=>{};try{signal.throwIfAborted();return await Promise.race([work(signal),new Promise<never>((_,reject)=>{abort=()=>reject(signal.reason === ownerDeadline ? ownerDeadline : new Error('Wemo cancelled'));signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();})]);}finally{signal.removeEventListener('abort',abort);cancel();controller.abort();}})();
   }
   async #execute(target:Target,pending:Pending):Promise<void>{
     const {command,family}=pending,row=this.#store.get(command.data.requestId);if(row===undefined||row.state!=='accepted')return;

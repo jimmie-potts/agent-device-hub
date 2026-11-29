@@ -10,7 +10,7 @@ type FailureReason =
   'missing-state' | 'mismatched-state' | 'guard-refused' | 'deadline' | 'cancelled' | 'unknown';
 type FailureReasonDetail = {reason: FailureReason} | {reason: 'http-status'; httpStatus: number};
 export type FailureDetail = {phase: FailurePhase} & FailureReasonDetail;
-export const ownerDeadline = Symbol('Wemo owner deadline');
+export const ownerDeadline = new Error('Wemo owner deadline');
 export type Attempt={result:'succeeded'|'failed'|'uncertain';evidence:'none'|'transmitted';code?:ErrorCode;connection:'available'|'unavailable'|'unknown';failure?:FailureDetail};
 export interface PlugTransport {read(signal:AbortSignal):Promise<Observation|undefined>;setPower(on:boolean,signal:AbortSignal,beforeEffect:()=>ErrorCode|undefined):Promise<Attempt>;}
 const BASIC='urn:Belkin:service:basicevent:1',META='urn:Belkin:service:metainfo:1';
