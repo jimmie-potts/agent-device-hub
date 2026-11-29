@@ -19,6 +19,7 @@ export type ModelControlProof = {
   readonly history: readonly SourceVersion[];
   readonly modeRevision: number | null;
   readonly references: readonly {id: string; snapshot: string}[];
+  readonly wemoSelection?: {readonly roster: string; readonly eligible: readonly string[]};
 };
 export function modelControlProof(scope: ModelControlScope): ModelControlProof {
   const {request, answer, history, modeRevision, references} = scope;

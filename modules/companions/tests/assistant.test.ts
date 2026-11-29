@@ -1282,6 +1282,165 @@ for (const host of ['anthropic', 'openai'] as const) for (const profile of ['bun
   });
 }
 
+for (const host of ['anthropic', 'openai'] as const) {
+  for (const change of ['sibling-generation', 'named-sibling-generation', 'read-selected-before-control', 'roster-order', 'timestamp', 'selected-generation',
+    'revoked-grant', 'steer', 'mode', 'held', 'unavailable', 'ambiguous-label', 'group-member-removed', 'group-roster-changes-mid-send',
+    'same-target-history', 'group-history-first-advances', 'context-stable', 'conditional-counterpart-changes', 'named-target-counterpart-changes', 'counterpart-changes-before-dispatch'] as const) {
+    void test(`hosted Wemo power selection through ${host}: ${change}`, async context => {
+      const target: DeviceRecord = {...light('table-plug', 'Table Plug'), kind: 'wemo',
+        observed: {status: 'known', observedAtMs: Date.now(), power: {status: 'known', value: false}, brightness: {status: 'unknown'}}};
+      const sibling: DeviceRecord = {...light('shelf-plug', 'Shelf Plug'), kind: 'wemo'};
+      const changedGeneration = (device: DeviceRecord): DeviceRecord =>
+        ({...device, generation: {...device.generation, sequence: device.generation.sequence + 1}});
+      let plugs = [target, sibling], mode = hub(1), targetGranted = true;
+      const sent: AssistantDispatch[] = [];
+      const named = change === 'ambiguous-label' || change === 'named-sibling-generation';
+      const group = change === 'group-member-removed' || change === 'group-roster-changes-mid-send' ||
+        change === 'group-history-first-advances';
+      const priorNames = change === 'same-target-history' || change === 'group-history-first-advances';
+      const contextual = change === 'context-stable' || change === 'conditional-counterpart-changes' ||
+        change === 'named-target-counterpart-changes' || change === 'counterpart-changes-before-dispatch';
+      const proposal = wemoPowerArgs([contextual ? 'id:shelf-plug' : named ? 'Table Plug' : 'id:table-plug'], false);
+      const args = group ? {...proposal, selection: 'group', targets: [], on: true} : proposal;
+      const first = deferred<void>(), returnTool = deferred<void>();
+      let phase: 'setup' | 'read' | 'control' = contextual || priorNames ? 'setup' : 'control';
+      let readProposed = false, controlProposed = false, lateChange = false;
+      const toolName = 'set_wemo_power';
+      const receipt = 'The tool returned its evidence.';
+      const toolProposal = async () => {
+        if ((phase === 'read' || change === 'read-selected-before-control') && !readProposed) {
+          readProposed = true;
+          return {name: 'read_wemo', input: {device: 'id:table-plug'}};
+        }
+        if (phase === 'control' && !controlProposed) {
+          controlProposed = true;
+          first.resolve();
+          await returnTool.promise;
+          return {name: toolName, input: args};
+        }
+        return undefined;
+      };
+      const provider = host === 'anthropic' ? new AnthropicProvider({key: 'synthetic-messages', transport: async () => {
+        const tool = await toolProposal();
+        return new Response(JSON.stringify({content: tool === undefined ? [{type: 'text', text: receipt}]
+          : [{type: 'tool_use', id: 'toolu_wemo_revision', ...tool}], stop_reason: tool === undefined ? 'end_turn' : 'tool_use',
+        usage: {input_tokens: 40, output_tokens: 16}}));
+      }}) : new OpenAIProvider({model: OPENAI_MODEL, effort: 'medium', key: 'synthetic-responses', transport: async () => {
+        const tool = await toolProposal();
+        const output = tool === undefined ? [{type: 'message', role: 'assistant', content: [{type: 'output_text', text: receipt}]}]
+          : [{type: 'function_call', id: 'fc_wemo_revision', call_id: 'call_wemo_revision', name: tool.name, arguments: JSON.stringify(tool.input)}];
+        return new Response(JSON.stringify({status: 'completed', output, usage: {input_tokens: 40, output_tokens: 16}}));
+      }});
+      const changeCounterpart = () => {
+        plugs = [{...changedGeneration(target),
+          observed: {status: 'known', observedAtMs: Date.now(), power: {status: 'known', value: true}, brightness: {status: 'unknown'}}}, sibling];
+      };
+      const w = await world(context, {provider, tools: [toolName, 'read_wemo'],
+        devices: owner => {
+          if (lateChange && w.store().confirmations().length === 1) {
+            lateChange = false;
+            changeCounterpart();
+          }
+          return owner === WEMO_OWNER ? plugs : [];
+        }, core: () => ({sessions: [], mode, synced: true}),
+        share: query => query.record !== target.id || targetGranted,
+        dispatch: command => {
+          sent.push(command);
+          if (sent.length === 1) {
+            if (change === 'group-roster-changes-mid-send') plugs = [{...light('third-plug', 'Other Plug'), kind: 'wemo'}, sibling];
+            if (change === 'group-history-first-advances') plugs = [changedGeneration(target), sibling];
+          }
+          return Promise.resolve(accepted(command.requestId));
+        }});
+      await control(w.core, w.module(), 'enable');
+      if (contextual || priorNames) {
+        const wording = change === 'same-target-history' ? 'The Table Plug is my reference plug.' :
+          'The Table Plug is my reference plug and the Shelf Plug is the other one.';
+        await input(w.core, w.module(), wording);
+        await until(() => status(w) === 'succeeded');
+      }
+      if (contextual) {
+        phase = 'read';
+        const prior = task(w)?.taskId;
+        await input(w.core, w.module(), 'Is id:table-plug off?');
+        await until(() => task(w)?.taskId !== prior && status(w) === 'succeeded');
+        assert.ok((await page(w)).messages.some(row => row.role === 'tool' && /Observed power: off/u.test(row.text)));
+        assert.deepEqual(sent, []);
+      }
+      phase = 'control';
+      const prompt = group ? 'Turn Table Plug and Shelf Plug on.' :
+        named ? 'Turn Table Plug off.' :
+        change === 'named-target-counterpart-changes' ? 'If the plug we just checked is still off, switch off id:shelf-plug.' :
+        contextual ? 'If the plug we just checked is still off, switch off the other plug.' :
+          'Reapply the current power setting of id:table-plug once. It is off and should stay off.';
+      assert.equal((await input(w.core, w.module(), prompt)).status, 'accepted');
+      await first.promise;
+      switch (change) {
+        case 'read-selected-before-control':
+          assert.ok((await page(w)).messages.some(row => row.role === 'tool' && /Observed power: off/u.test(row.text)));
+          plugs = [target, changedGeneration(sibling)];
+          break;
+        case 'named-sibling-generation':
+        case 'same-target-history':
+        case 'sibling-generation': plugs = [target, changedGeneration(sibling)]; break;
+        case 'selected-generation': plugs = [changedGeneration(target), sibling]; break;
+        case 'roster-order': plugs = [sibling, target]; break;
+        case 'timestamp': plugs = [{...target, revision: target.revision + 1,
+          observed: {status: 'known', observedAtMs: 123, power: {status: 'known', value: false}, brightness: {status: 'unknown'}}}, sibling]; break;
+        case 'revoked-grant': targetGranted = false; break;
+        case 'mode': mode = hub(2, 'quiet'); break;
+        case 'steer': {
+          const taskId = task(w)?.taskId ?? assert.fail('running task');
+          assert.equal((await input(w.core, w.module(), 'Leave both plugs as they are.', false,
+            randomUUID(), {action: 'steer', taskId})).status, 'accepted');
+          break;
+        }
+        case 'conditional-counterpart-changes':
+        case 'named-target-counterpart-changes': changeCounterpart(); break;
+        case 'counterpart-changes-before-dispatch': lateChange = true; break;
+        case 'context-stable':
+        case 'group-history-first-advances':
+        case 'group-roster-changes-mid-send': break;
+        case 'held': plugs = [{...target, held: {requestId: 'prior', heldAtMs: 1}}, sibling]; break;
+        case 'unavailable': plugs = [{...target, availability: 'unavailable'}, sibling]; break;
+        case 'ambiguous-label': plugs = [target, {...sibling, label: 'Table Plug'}]; break;
+        case 'group-member-removed': plugs = [target]; break;
+      }
+      returnTool.resolve();
+      const successful = change === 'sibling-generation' || change === 'named-sibling-generation' ||
+        change === 'read-selected-before-control' || change === 'same-target-history' || change === 'roster-order' ||
+        change === 'timestamp' || change === 'context-stable';
+      const partial = change === 'group-roster-changes-mid-send';
+      const terminal = () => status(w) === 'succeeded' || status(w) === 'failed' || status(w) === 'waiting';
+      await until(() => terminal() || w.store().confirmations().length >= (group ? 2 : 1));
+      if (!terminal() && sent.length > 0) await finishWemoConfirmationWindow(w);
+      await until(terminal);
+      const response = (await page(w)).messages.map(message => message.text).join(' ');
+      const selected = contextual ? sibling : target;
+      assert.deepEqual(sent.map(command => command.target), change === 'group-history-first-advances' ? [target.id, sibling.id] :
+        successful || partial ? [selected.id] : [], response);
+      if (change === 'counterpart-changes-before-dispatch') assert.equal(lateChange, false);
+      if (successful) {
+        assert.ok(sent[0]?.family === 'power-set');
+        assert.deepEqual(sent[0].data, {on: false, expectedConfigurationRevision: selected.configurationRevision,
+          expectedGeneration: selected.generation});
+        assert.match(response, /accepted/u);
+      } else if (change === 'group-history-first-advances') {
+        assert.equal(new Set(sent.map(command => command.requestId)).size, 2);
+        assert.match(response, /table-plug: Power request accepted/u);
+        assert.match(response, /shelf-plug: Power request accepted/u);
+      } else if (partial) {
+        assert.match(response, /table-plug: Power request accepted/u);
+        assert.match(response, /shelf-plug: The power request was refused: revision-conflict/u);
+      } else if (change === 'steer') {
+        assert.match(response, /Leave both plugs as they are/u);
+      } else {
+        assert.match(response, /refused|clearly|which|could not|private|unavailable/iu);
+      }
+    });
+  }
+}
+
 void test('Wemo target discovery admits a relative description without an owner label or ID', async context => {
   const plugs = [
     {...light('table-plug', 'Reading nook'), kind: 'wemo' as const},

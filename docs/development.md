@@ -3235,7 +3235,15 @@ The fixture writes only its disposable store and uses no device or hosted model.
 For model-interpreted Wemo control, run the root build, typecheck, lint and
 workflow checks, then run the Companions suite. Its existing CI module job
 exercises the typed proposal through the Companions engine at the dispatch
-boundary with synthetic plugs. The runtime suite and Wemo suite cover the
+boundary with synthetic plugs. The hosted Wemo power selection cases pause
+both adapters before binding and exercise sibling generation and collection
+order, selected revisions, grants, mode, availability and holds, and changed
+labels and group membership. Contextual cases change a prior reference plug
+during model interpretation and just before sending. They include a current
+exact ID whose requested action still depends on another plug. History about
+the selected plug alone does not bind a sibling, and a group retains each
+member's receipt if an earlier member changes its own revision. The runtime
+suite and Wemo suite cover the
 tracked dispatcher and its writer. No hosted model or physical plug is needed.
 
 For contextual lighting, the Companions suite exercises Messages and Responses
