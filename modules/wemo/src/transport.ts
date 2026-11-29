@@ -80,7 +80,7 @@ export class WemoTransport implements PlugTransport {
     metadataStarted?.();
     const parts=text(soap(await this.#request(meta,signal,{service:META,name:'GetMetaInfo'}),'GetMetaInfo').MetaInfo).split('|');
     const firmware = parts[3], model = parts[5];
-    if (parts.length !== 6 || !firmware || !model) throw new Refused();
+    if (parts.length !== 6 || firmware === undefined || firmware === '' || model === undefined || model === '') throw new Refused();
     if (mac(parts[0]) !== mac(this.config.mac) || model !== 'Socket' ||
       this.config.firmware !== undefined && firmware !== this.config.firmware) {
       throw new Refused('unavailable', {reason: 'identity-mismatch'});
