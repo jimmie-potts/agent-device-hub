@@ -34,10 +34,12 @@ const scenarios = [
   {name:'lost after application', phase:'power-request', reason:'transport-io', requests:1, applications:1},
   {name:'final guard', phase:'final-guard', reason:'guard-refused', requests:0, applications:0},
   {name:'wrong identity', phase:'setup', reason:'identity-mismatch', requests:0, applications:0},
+  {name:'incomplete metadata', phase:'metadata', reason:'invalid-response', requests:0, applications:0},
   {name:'metadata HTTP failure', phase:'metadata', reason:'http-status', http:503, requests:0, applications:0},
   {name:'power HTTP failure', phase:'power-response', reason:'http-status', http:500, requests:1, applications:0},
   {name:'SOAP fault', phase:'power-response', reason:'soap-fault', requests:1, applications:0},
   {name:'interrupted body', phase:'power-response', reason:'response-closed', requests:1, applications:0},
+  {name:'oversized body', phase:'power-response', reason:'invalid-response', requests:1, applications:0},
   {name:'malformed body', phase:'power-response', reason:'invalid-response', requests:1, applications:0},
   {name:'missing state', phase:'power-response', reason:'missing-state', requests:1, applications:0},
   {name:'wrong state', phase:'power-response', reason:'mismatched-state', requests:1, applications:0},
@@ -56,7 +58,9 @@ for (const scenario of scenarios) {
       if (verb?.includes('GetMetaInfo') === true) {
         if (active && scenario.name === 'final guard') offset = 31_000;
         if (active && scenario.name === 'metadata HTTP failure') res.writeHead(503).end(privateSentinel);
-        else res.end(responseFor('GetMetaInfo', `<MetaInfo>${identity}|${privateSentinel}|device|qual-firmware|fixture|Socket</MetaInfo>`));
+        else if (active && scenario.name === 'incomplete metadata') {
+          res.end(responseFor('GetMetaInfo', `<MetaInfo>${identity}|${privateSentinel}|device</MetaInfo>`));
+        } else res.end(responseFor('GetMetaInfo', `<MetaInfo>${identity}|${privateSentinel}|device|qual-firmware|fixture|Socket</MetaInfo>`));
       } else if (verb?.includes('GetBinaryState') === true) {
         res.end(responseFor('GetBinaryState', `<BinaryState>${power ? 1 : 0}</BinaryState>`));
       } else if (verb?.includes('SetBinaryState') === true) {
@@ -73,6 +77,8 @@ for (const scenario of scenarios) {
           case 'interrupted body':
             res.writeHead(200, {'Content-Length': 500});
             res.write(privateSentinel, () => {res.destroy();}); break;
+          case 'oversized body':
+            res.end(responseFor('SetBinaryState', `<BinaryState>1</BinaryState><Padding>${privateSentinel.repeat(16_000)}</Padding>`)); break;
           case 'malformed body':
             res.end(`<invalid>${privateSentinel}`); break;
           case 'missing state':
@@ -83,6 +89,7 @@ for (const scenario of scenarios) {
             applications += 1; power = true;
             res.end(responseFor('SetBinaryState', '<BinaryState>1</BinaryState>')); break;
           case 'wrong identity':
+          case 'incomplete metadata':
           case 'metadata HTTP failure':
           case 'final guard':
             assert.fail('SetBinaryState must not reach this case');

@@ -58,7 +58,7 @@ export class WemoTransport implements PlugTransport {
           return;
         }
         const chunks:Buffer[]=[];let size=0;
-        res.on('data',(chunk:Buffer)=>{size+=chunk.length;if(size>MAX_BYTES){res.destroy(new Refused());return;}chunks.push(chunk);});
+        res.on('data',(chunk:Buffer)=>{size+=chunk.length;if(size>MAX_BYTES){reject(new Refused());res.destroy();return;}chunks.push(chunk);});
         res.on('error', (error: Error) => reject(error instanceof Refused ? error : new Refused('unavailable', {reason: 'response-closed'})));
         res.on('aborted', () => reject(new Refused('unavailable', {reason: 'response-closed'})));
         res.on('end',()=>{try{resolve(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{reject(new Refused());}});
@@ -79,8 +79,13 @@ export class WemoTransport implements PlugTransport {
     const basic=service(BASIC),meta=service(META);
     metadataStarted?.();
     const parts=text(soap(await this.#request(meta,signal,{service:META,name:'GetMetaInfo'}),'GetMetaInfo').MetaInfo).split('|');
-    if(parts.length!==6||mac(parts[0])!==mac(this.config.mac)||parts[5]!=='Socket'||parts[3]===undefined||parts[3]===''||this.config.firmware!==undefined&&parts[3]!==this.config.firmware)throw new Refused('unavailable', {reason: 'identity-mismatch'});
-    return {basic,firmware:parts[3]};
+    const firmware = parts[3], model = parts[5];
+    if (parts.length !== 6 || !firmware || !model) throw new Refused();
+    if (mac(parts[0]) !== mac(this.config.mac) || model !== 'Socket' ||
+      this.config.firmware !== undefined && firmware !== this.config.firmware) {
+      throw new Refused('unavailable', {reason: 'identity-mismatch'});
+    }
+    return {basic, firmware};
   }
   async read(signal:AbortSignal):Promise<Observation|undefined> {
     try {

@@ -704,7 +704,9 @@ power attempts, background reads, and hold release emit no failure span.
 | `bunny.device.failure.http_status` | Integer 100–599, excluding 200, and present only for `http-status` |
 
 A request error before response headers is `transport-io`. A response stream
-interrupted after headers is `response-closed`. A SOAP Fault is classified only
+interrupted by the peer after headers is `response-closed`. A response the local
+transport stops at its byte limit is `invalid-response`, as is incomplete
+metadata when no identity comparison can be made. A SOAP Fault is classified only
 when the response passes the existing HTTP and XML checks. If the owner
 deadline or cancellation settles the attempt first, the phase is `owner`.
 The fields contain no payload, address, exception text or new identifiers.
