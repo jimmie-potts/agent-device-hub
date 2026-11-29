@@ -13,14 +13,15 @@ export function wemoControlReference(device: DeviceRecord, allowed: boolean): Co
 }
 
 // Registry order and a sibling's writer generation do not identify the selected plug.
-export function wemoSelectionSnapshot(scope: ModelControlScope): string {
-  const candidates = scope.references.map(({id, label, allowed, eligible}) => JSON.stringify([id, label, allowed, eligible]));
-  return createHash('sha256').update(JSON.stringify(candidates.sort())).digest('hex');
+export function wemoSelection(scope: ModelControlScope): NonNullable<ModelControlProof['wemoSelection']> {
+  const candidates = scope.references.map(({id, label, allowed}) => JSON.stringify([id, label, allowed]));
+  return {roster: createHash('sha256').update(JSON.stringify(candidates.sort())).digest('hex'),
+    eligible: scope.references.filter(reference => reference.eligible).map(reference => reference.id).sort()};
 }
 
-export function sameWemoBindings(saved: ModelControlProof, scope: ModelControlScope): boolean {
-  return isDeepStrictEqual(saved.references.map(({snapshot}) => snapshot).sort(),
-    scope.references.map(controlReferenceSnapshot).sort());
+export function sameWemoBindings(saved: ModelControlProof, scope: ModelControlScope, accepted: ReadonlySet<string> = new Set()): boolean {
+  return isDeepStrictEqual(saved.references.filter(reference => !accepted.has(reference.id)).map(({snapshot}) => snapshot).sort(),
+    scope.references.filter(reference => !accepted.has(reference.id)).map(controlReferenceSnapshot).sort());
 }
 
 export function resolveWemoControl(scope: ModelControlScope, input: Readonly<Record<string, unknown>>) {

@@ -3240,8 +3240,10 @@ both adapters before binding and exercise sibling generation and collection
 order, selected revisions, grants, mode, availability and holds, and changed
 labels and group membership. Contextual cases change a prior reference plug
 during model interpretation and just before sending. They include a current
-exact ID whose requested action still depends on another plug. The runtime suite
-and Wemo suite cover the
+exact ID whose requested action still depends on another plug. History about
+the selected plug alone does not bind a sibling, and a group retains each
+member's receipt if an earlier member changes its own revision. The runtime
+suite and Wemo suite cover the
 tracked dispatcher and its writer. No hosted model or physical plug is needed.
 
 For contextual lighting, the Companions suite exercises Messages and Responses
