@@ -1,4 +1,4 @@
-// One log record as a diagnostic-contract record (docs/observability-contract.md, profile 1.12), as both threads build
+// One log record as a diagnostic-contract record (docs/observability-contract.md, profile 1.13), as both threads build
 // it: the watchdog's thread loads only this file and the contract's pure entry point, never the SDK.
 import {catalog, createRecord, type DiagnosticRecord} from '@jimmie-potts/bunny-observability';
 
@@ -16,7 +16,7 @@ export const RUNTIME_VERSION = '0.1.0';
  * and method on the edge's refusals and the credentials reload (Hub #835), 1.5 the core's costly saves (Hub #976), 1.6 assistant task
  * execution (Hub #499), 1.7 the filtered exception fields of a fault record and the telemetry-loss summary (Hub #777) and 1.8 the art provider call's span (Hub #680). Profile 1.9 adds the core's hourly history warning (Hub #1778). Profile 1.10 adds Nanoleaf HTTP read timing (Hub #1663); 1.11 adds its rejection classification; 1.12 adds Music capture checkpoints.
  */
-export const SCHEMA_VERSION = '1.12';
+export const SCHEMA_VERSION = '1.13';
 /** The scope of the runtime's own records. */
 export const RUNTIME_SCOPE = 'bunny.runtime';
 /** The one scope of every module's records; the `bunny.module` attribute names the module. */

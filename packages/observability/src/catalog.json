@@ -1,5 +1,5 @@
 {
-  "artifact_version": "1.12.0",
+  "artifact_version": "1.13.0",
   "schema_versions": [
     "1.0",
     "1.1",
@@ -13,7 +13,8 @@
     "1.9",
     "1.10",
     "1.11",
-    "1.12"
+    "1.12",
+    "1.13"
   ],
   "default_schema_version": "1.1",
   "semantic_conventions": "1.44.0",
@@ -247,6 +248,16 @@
         "bunny.music.publish_pending_overdue",
         "bunny.music.sink_dropped_count"
       ]
+    },
+    "1.13": {
+      "attributes": [
+        "bunny.device.failure.phase",
+        "bunny.device.failure.reason",
+        "bunny.device.failure.http_status"
+      ],
+      "span_names": [
+        "bunny.device.failure"
+      ]
     }
   },
   "events": {
@@ -394,7 +405,8 @@
     "bunny.assistant.run",
     "bunny.assistant.model",
     "bunny.assistant.tool",
-    "bunny.art.call"
+    "bunny.art.call",
+    "bunny.device.failure"
   ],
   "attributes": {
     "bunny.controller.id": {
@@ -1075,6 +1087,40 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 9007199254740991
+    },
+    "bunny.device.failure.phase": {
+      "enum": [
+        "setup",
+        "metadata",
+        "final-guard",
+        "power-request",
+        "power-response",
+        "owner"
+      ]
+    },
+    "bunny.device.failure.reason": {
+      "enum": [
+        "identity-mismatch",
+        "http-status",
+        "transport-io",
+        "response-closed",
+        "invalid-response",
+        "soap-fault",
+        "missing-state",
+        "mismatched-state",
+        "guard-refused",
+        "deadline",
+        "cancelled",
+        "unknown"
+      ]
+    },
+    "bunny.device.failure.http_status": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 599,
+      "not": {
+        "const": 200
+      }
     }
   },
   "scope_rules": {

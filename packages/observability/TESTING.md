@@ -192,3 +192,5 @@ adoption is covered by the existing Hub/MCP/setup checks. These are synthetic
 source checks; they do not install services or qualify physical devices.
 
 Profile 1.12 fixture parity covers bounded Music capture checkpoints and prior-profile refusals in Node and Python. The runtime entrypoint keeps its current profile expectation.
+
+Profile 1.13 fixtures check the Wemo module, registered phase and reason, optional HTTP status, and rejection by older profiles. The runtime loopback test exercises the actual span exporter with the Wemo owner and transport.

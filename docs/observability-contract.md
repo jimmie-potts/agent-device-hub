@@ -7,9 +7,9 @@ current exclusions. Richer capture and durable retention require a versioned
 implementation with consumer and exporter checks; this policy decision does not
 widen an existing schema or export destination.
 
-The artifact `@jimmie-potts/bunny-observability` version 1.12.0 owns this contract,
+The artifact `@jimmie-potts/bunny-observability` version 1.13.0 owns this contract,
 its JSON Schema, catalog, fixtures and language helpers. The B.U.N.N.Y. profiles
-1.0 through 1.12 are independent of the pinned OpenTelemetry semantic
+1.0 through 1.13 are independent of the pinned OpenTelemetry semantic
 conventions 1.44.0. Profiles 1.0 and 1.1 were introduced together: 1.0 is the minimal
 compatibility profile; 1.1 adds optional `bunny.queue.depth`. This is not a
 claim that an older artifact was deployed. Profile 1.2 registers the B.U.N.N.Y.
@@ -33,8 +33,9 @@ adds the [art provider call](#art-provider-call-profile-18) span
 [Nanoleaf HTTP read timing](#nanoleaf-http-read-timing-profile-110). Profile 1.11 adds
 [Nanoleaf read rejection classification](#nanoleaf-read-rejection-classification-profile-111).
 Profile 1.12 adds [Music capture freshness checkpoints](#music-capture-freshness-checkpoints-profile-112).
+Profile 1.13 adds [Wemo power failure details](#wemo-power-failure-details-profile-113).
 The default producer profile remains 1.1. Producers select profiles 1.2 through
-1.12 explicitly.
+1.13 explicitly.
 
 The machine-readable dictionary is `src/record.schema.json` and the registered
 vocabulary is `src/catalog.json` in the artifact. These files and this document
@@ -376,7 +377,7 @@ later activations to the prior run. Calls are children of the active run. It
 uses the SDK and host adapter; a diagnostic failure cannot decide task success.
 There is no LangSmith or second content exporter.
 
-This source revision writes runtime records and spans at profile 1.12. Source
+This source revision writes runtime records and spans at profile 1.13. Source
 fixtures and disposable runs do not establish installed adoption.
 
 ## Nanoleaf HTTP read timing (profile 1.10)
@@ -531,6 +532,7 @@ as with a Pixoo playlist. The warning carries no labels, endpoint addresses,
 raw subject fallback or record payload. The event's metadata is searchable
 on the existing private diagnostic path. Earlier profiles reject the event
 and new attributes.
+Profile 1.13 adds [Wemo power failure details](#wemo-power-failure-details-profile-113).
 The default producer profile remains 1.1.
 
 ## Traces and context
@@ -687,3 +689,24 @@ This profile follows the [OTel log data model](https://opentelemetry.io/docs/spe
 [resource conventions](https://opentelemetry.io/docs/specs/semconv/resource/),
 [non-OTLP context mapping](https://opentelemetry.io/docs/specs/otel/compatibility/logging_trace_context/)
 and [W3C Trace Context](https://www.w3.org/TR/trace-context/).
+
+## Wemo power failure details (profile 1.13)
+
+On a failed Wemo power attempt, the owner emits one error span named
+`bunny.device.failure` as a child of the existing `bunny.device.call` span.
+The parent retains the existing device and operation correlation. Successful
+power attempts, background reads, and hold release emit no failure span.
+
+| Attribute | Values |
+| --- | --- |
+| `bunny.device.failure.phase` | `setup`, `metadata`, `final-guard`, `power-request`, `power-response`, `owner` |
+| `bunny.device.failure.reason` | `identity-mismatch`, `http-status`, `transport-io`, `response-closed`, `invalid-response`, `soap-fault`, `missing-state`, `mismatched-state`, `guard-refused`, `deadline`, `cancelled`, `unknown` |
+| `bunny.device.failure.http_status` | Integer 100–599, excluding 200, and present only for `http-status` |
+
+A request error before response headers is `transport-io`. A response stream
+interrupted after headers is `response-closed`. A SOAP Fault is classified only
+when the response passes the existing HTTP and XML checks. If the owner
+deadline or cancellation settles the attempt first, the phase is `owner`.
+The fields contain no payload, address, exception text or new identifiers.
+They're private diagnostic evidence. A missing reply still leaves the effect
+uncertain even if a separately recorded observation shows the requested state.
