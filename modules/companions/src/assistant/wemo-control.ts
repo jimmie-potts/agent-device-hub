@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {ASSISTANT_WEMO_OWNER, type AssistantDeviceAction} from '@jimmie-potts/event-contracts/v2/assistant';
 import type {DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import {deviceLabel} from './devices.js';
@@ -8,6 +9,12 @@ const MAX_PLUGS = 2;
 export function wemoControlReference(device: DeviceRecord, allowed: boolean): ControlReference {
   return {id: device.id, label: deviceLabel(device), allowed, eligible: false, binding: JSON.stringify([device.configurationRevision,
     device.generation.epoch, device.generation.sequence, device.capabilities.power.supported])};
+}
+
+// Registry order and a sibling's writer generation do not identify the selected plug.
+export function wemoSelectionSnapshot(scope: ModelControlScope): string {
+  const candidates = scope.references.map(({id, label, allowed, eligible}) => JSON.stringify([id, label, allowed, eligible]));
+  return createHash('sha256').update(JSON.stringify(candidates.sort())).digest('hex');
 }
 
 export function resolveWemoControl(scope: ModelControlScope, input: Readonly<Record<string, unknown>>) {

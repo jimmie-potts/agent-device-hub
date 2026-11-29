@@ -27,7 +27,7 @@ import {authorizesControl, authorizesHubMode, brightnessSubject, containsControl
 import {fixedLightingColor, lightingControl, lightingFamily, lightingReference, lightingRefusal, lightingSlotBelongsTo, lightingValue, planLightingControl, qualifiedLightingOwner, resolveLightingTarget, updateLightingGrounding, valueCitation, type LightingControlScope, type LightingDevice, type LightingClarification, type LightingQuestion} from './lighting-control.js';
 import {lightingConditionMatches, lightingIntent, lightingIntentFields, powerLiteralField, type LightingDecision} from './lighting-execution.js';
 import {CONTROL_INSTRUCTIONS, controlReferenceIds, controlReferenceSnapshot, exactControlIds, modelControlProof, resolveModelControl, type ControlSource, type ModelControlProof, type ModelControlScope} from './model-control.js';
-import {planWemoPower, resolveWemoControl, wemoControlReference} from './wemo-control.js';
+import {planWemoPower, resolveWemoControl, wemoControlReference, wemoSelectionSnapshot} from './wemo-control.js';
 import {buildContext, sectionOf, type ContextEntry, type RecentMessage} from './context.js';
 import {fitConversationHistory, type HostedWindow} from './conversation-window.js';
 import {buildConversationCompactionInput, COMPACTION_OUTPUT_TOKENS, readConversationCompactionReply} from './conversation-compaction.js';
@@ -2400,7 +2400,8 @@ export class AssistantEngine {
           ...(ledger.incompleteDisclosures === true ? {incompleteDisclosures: true} : {})}));
     }, (_current, saved) => {
       if (lightingScope !== undefined) saved.lightingControlProof = modelControlProof(lightingScope);
-      if (controlScope !== undefined) saved.modelControlProof = modelControlProof(controlScope);
+      if (controlScope !== undefined) saved.modelControlProof = {...modelControlProof(controlScope),
+        ...(tools.some(tool => tool.name === SET_WEMO_POWER) ? {wemoSelectionSnapshot: wemoSelectionSnapshot(controlScope)} : {})};
     }, current => {
       releaseSpend?.();
       this.#drain(current);
@@ -3075,7 +3076,9 @@ export class AssistantEngine {
     if (saved === undefined || saved.request.revision === 0 || this.store.queue.steers(task.id).length > 0) return 'refused: invalid-state';
     const scope = this.#modelControlScope(task, saved.history);
     if (!this.#sameControlSources(saved, scope) || saved.modeRevision !== scope.modeRevision) return 'refused: revision-conflict';
-    if (!isDeepStrictEqual(saved.references, modelControlProof(scope).references)) return 'refused: revision-conflict';
+    if (saved.wemoSelectionSnapshot === undefined
+      ? !isDeepStrictEqual(saved.references, modelControlProof(scope).references)
+      : saved.wemoSelectionSnapshot !== wemoSelectionSnapshot(scope)) return 'refused: revision-conflict';
     const ownerMessageIds = scope.answer === undefined ? [scope.request.id] : [scope.request.id, scope.answer.id];
     if (this.store.calls(task.id).some(receipt => receipt.action?.control?.ownerMessageIds[0] === scope.request.id &&
       proposalTool(receipt.action.control.proposal) === SET_WEMO_POWER)) return 'refused: this request already has Wemo receipts.';
@@ -3083,6 +3086,8 @@ export class AssistantEngine {
     if (result.kind === 'refused') return `refused: ${result.code}`;
     if (result.kind === 'clarify') return this.#controlClarification(task)?.answer != null
       ? 'refused: the plug selection is still unclear.' : result;
+    const ids = [...result.targets, ...result.contextTargets];
+    if (ids.some(id => !this.#sameWemoReference(saved, scope, id))) return 'refused: revision-conflict';
     const devices = this.options.devices?.(ASSISTANT_WEMO_OWNER) ?? [];
     const selected = result.targets.map(id => devices.find(device => device.id === id) ?? fail('invalid-state'));
     const [proposal, ...additional] = selected.map(device => planWemoPower(device, result.settings));
@@ -3098,16 +3103,22 @@ export class AssistantEngine {
       saved.answer?.id === current.answer?.id && saved.answer?.revision === current.answer?.revision &&
       isDeepStrictEqual(saved.history, current.history);
   }
+  #sameWemoReference(saved: ModelControlProof, current: ModelControlScope, id: string): boolean {
+    const originals = saved.references.filter(reference => reference.id === id);
+    const references = current.references.filter(reference => reference.id === id);
+    return originals.length === 1 && references.length === 1 && references[0] !== undefined &&
+      originals[0]?.snapshot === controlReferenceSnapshot(references[0]);
+  }
   #wemoTargetRefusal(task: Task, control: BoundControl, proposal: Proposal): ErrorCode | undefined {
     const saved = control.modelCallId === undefined ? undefined : this.store.call(control.modelCallId)?.modelControlProof;
     if (saved === undefined) return 'invalid-state';
     const scope = this.#modelControlScope(task, saved.history);
     if (!this.#sameControlSources(saved, scope)) return 'forbidden';
     if (saved.modeRevision !== scope.modeRevision) return 'revision-conflict';
-    const original = saved.references.find(reference => reference.id === proposal.target);
     const current = scope.references.find(reference => reference.id === proposal.target);
     if (current?.allowed !== true) return 'forbidden';
-    if (original?.snapshot !== controlReferenceSnapshot(current)) return 'revision-conflict';
+    if (saved.wemoSelectionSnapshot !== undefined && saved.wemoSelectionSnapshot !== wemoSelectionSnapshot(scope) ||
+        [proposal.target, ...(control.contextTargets ?? [])].some(id => !this.#sameWemoReference(saved, scope, id))) return 'revision-conflict';
     const device = this.options.devices?.(ASSISTANT_WEMO_OWNER)?.find(device => device.id === proposal.target);
     if (device?.availability !== 'available' || device.held !== undefined) return 'unavailable';
     if (!device.capabilities.power.supported) return 'unsupported-capability';
