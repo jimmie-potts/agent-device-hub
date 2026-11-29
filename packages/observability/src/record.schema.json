@@ -28,7 +28,8 @@
         "1.9",
         "1.10",
         "1.11",
-        "1.12"
+        "1.12",
+        "1.13"
       ]
     },
     "timestamp": {
@@ -976,6 +977,40 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991
+        },
+        "bunny.device.failure.phase": {
+          "enum": [
+            "setup",
+            "metadata",
+            "final-guard",
+            "power-request",
+            "power-response",
+            "owner"
+          ]
+        },
+        "bunny.device.failure.reason": {
+          "enum": [
+            "identity-mismatch",
+            "http-status",
+            "transport-io",
+            "response-closed",
+            "invalid-response",
+            "soap-fault",
+            "missing-state",
+            "mismatched-state",
+            "guard-refused",
+            "deadline",
+            "cancelled",
+            "unknown"
+          ]
+        },
+        "bunny.device.failure.http_status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599,
+          "not": {
+            "const": 200
+          }
         }
       }
     },
@@ -1701,7 +1736,8 @@
                 "1.9",
                 "1.10",
                 "1.11",
-                "1.12"
+                "1.12",
+                "1.13"
               ]
             }
           }
@@ -1802,7 +1838,8 @@
               "enum": [
                 "1.10",
                 "1.11",
-                "1.12"
+                "1.12",
+                "1.13"
               ]
             }
           }
@@ -2162,7 +2199,8 @@
             "schema_version": {
               "enum": [
                 "1.11",
-                "1.12"
+                "1.12",
+                "1.13"
               ]
             },
             "event_name": {
@@ -2650,7 +2688,10 @@
           {
             "properties": {
               "schema_version": {
-                "const": "1.12"
+                "enum": [
+                  "1.12",
+                  "1.13"
+                ]
               }
             },
             "type": "object"
@@ -2745,7 +2786,10 @@
           {
             "properties": {
               "schema_version": {
-                "const": "1.12"
+                "enum": [
+                  "1.12",
+                  "1.13"
+                ]
               }
             },
             "type": "object"
@@ -2829,7 +2873,10 @@
           {
             "properties": {
               "schema_version": {
-                "const": "1.12"
+                "enum": [
+                  "1.12",
+                  "1.13"
+                ]
               }
             },
             "type": "object"
@@ -3059,6 +3106,105 @@
             "type": "object"
           }
         ]
+      }
+    },
+    {
+      "$comment": "Wemo failure classification belongs to the Wemo module in profile 1.13.",
+      "if": {
+        "properties": {
+          "attributes": {
+            "anyOf": [
+              {
+                "required": [
+                  "bunny.device.failure.phase"
+                ],
+                "type": "object",
+                "properties": {
+                  "bunny.device.failure.phase": {}
+                }
+              },
+              {
+                "required": [
+                  "bunny.device.failure.reason"
+                ],
+                "type": "object",
+                "properties": {
+                  "bunny.device.failure.reason": {}
+                }
+              },
+              {
+                "required": [
+                  "bunny.device.failure.http_status"
+                ],
+                "type": "object",
+                "properties": {
+                  "bunny.device.failure.http_status": {}
+                }
+              }
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "then": {
+        "properties": {
+          "schema_version": {
+            "const": "1.13"
+          },
+          "scope": {
+            "properties": {
+              "name": {
+                "const": "bunny.module"
+              }
+            },
+            "type": "object"
+          },
+          "attributes": {
+            "required": [
+              "bunny.device.failure.phase",
+              "bunny.device.failure.reason",
+              "bunny.module"
+            ],
+            "properties": {
+              "bunny.module": {
+                "const": "wemo"
+              },
+              "bunny.device.failure.phase": {},
+              "bunny.device.failure.reason": {}
+            },
+            "if": {
+              "properties": {
+                "bunny.device.failure.reason": {
+                  "const": "http-status"
+                }
+              },
+              "type": "object"
+            },
+            "then": {
+              "required": [
+                "bunny.device.failure.http_status"
+              ],
+              "type": "object",
+              "properties": {
+                "bunny.device.failure.http_status": {}
+              }
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "bunny.device.failure.http_status"
+                ],
+                "type": "object",
+                "properties": {
+                  "bunny.device.failure.http_status": {}
+                }
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
       }
     }
   ]

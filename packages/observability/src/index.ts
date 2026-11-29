@@ -2,7 +2,7 @@ import check from './validator.js';
 import catalogData from './catalog.json' with {type:'json'};
 import schema from './record.schema.json' with {type:'json'};
 
-export const ARTIFACT_VERSION = '1.12.0';
+export const ARTIFACT_VERSION = '1.13.0';
 /** The default producer profile. Later profiles add runtime and producer vocabulary; those writers select a profile explicitly. */
 export const SCHEMA_VERSION = '1.1';
 export const SEMANTIC_CONVENTIONS_VERSION = '1.44.0';
@@ -11,7 +11,7 @@ export const MAX_QUEUE_RECORDS = 1024;
 export const MAX_QUEUE_BYTES = 4 * 1024 * 1024;
 export const MAX_FLUSH_MS = 1000;
 export type Primitive = string | number | boolean;
-export type SchemaVersion = '1.0'|'1.1'|'1.2'|'1.3'|'1.4'|'1.5'|'1.6'|'1.7'|'1.8'|'1.9'|'1.10'|'1.11'|'1.12';
+export type SchemaVersion = '1.0'|'1.1'|'1.2'|'1.3'|'1.4'|'1.5'|'1.6'|'1.7'|'1.8'|'1.9'|'1.10'|'1.11'|'1.12'|'1.13';
 export type TraceContext = Readonly<{trace_id:string; span_id:string; trace_flags:string}>;
 export type DiagnosticRecord = {
   schema_version:SchemaVersion; timestamp?:string; observed_timestamp?:string;

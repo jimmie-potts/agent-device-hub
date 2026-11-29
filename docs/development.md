@@ -209,6 +209,9 @@ addresses. Runtime maximum-on, management and scheduling integration use
 `npm run test:runtime:built` and `npm run test:wemo:browser` (desktop/phone layout), plus the dashboard checks under
 `apps/runtime/DEVELOPMENT.md`. Build/type/lint, shared contract/workflow checks,
 independent review, installed qualification and named physical trials remain separate.
+The runtime suite includes the loopback Wemo failure trace and restart checks.
+Run `npm run test:observability:built`, `npm run test:observability:python` and
+`npm run test:observability:package:built` for the trace profile and its consumers.
 
 ## Volcano checks
 

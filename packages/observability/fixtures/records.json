@@ -1002,10 +1002,10 @@
       }
     },
     {
-      "name": "unsupported-1.13",
+      "name": "unsupported-1.14",
       "valid": false,
       "record": {
-        "schema_version": "1.13",
+        "schema_version": "1.14",
         "timestamp": "2026-10-01T12:00:00.123Z",
         "severity_number": 9,
         "severity_text": "INFO",
@@ -6471,6 +6471,268 @@
           "bunny.music.accepted_sequence": 2,
           "bunny.module": "nanoleaf"
         }
+      }
+    },
+    {
+      "name": "wemo-failure-http",
+      "valid": true,
+      "record": {
+        "schema_version": "1.13",
+        "timestamp": "2026-10-06T12:00:00.123Z",
+        "severity_number": 9,
+        "severity_text": "INFO",
+        "event_name": "operation.completed",
+        "body": "Operation completed",
+        "resource": {
+          "service.namespace": "bunny",
+          "service.name": "runtime",
+          "service.version": "0.1.0",
+          "service.instance.id": "00000000-0000-4000-8000-000000000002",
+          "deployment.environment.name": "test"
+        },
+        "scope": {
+          "name": "bunny.module",
+          "version": "1.0.0"
+        },
+        "attributes": {
+          "bunny.module": "wemo",
+          "bunny.device.failure.phase": "power-response",
+          "bunny.device.failure.reason": "http-status",
+          "bunny.device.failure.http_status": 503,
+          "bunny.provenance": "source"
+        },
+        "trace_id": "0af7651916cd43dd8448eb211c80319c",
+        "span_id": "b7ad6b7169203331",
+        "trace_flags": "01"
+      }
+    },
+    {
+      "name": "wemo-failure-io",
+      "valid": true,
+      "record": {
+        "schema_version": "1.13",
+        "timestamp": "2026-10-06T12:00:00.123Z",
+        "severity_number": 9,
+        "severity_text": "INFO",
+        "event_name": "operation.completed",
+        "body": "Operation completed",
+        "resource": {
+          "service.namespace": "bunny",
+          "service.name": "runtime",
+          "service.version": "0.1.0",
+          "service.instance.id": "00000000-0000-4000-8000-000000000002",
+          "deployment.environment.name": "test"
+        },
+        "scope": {
+          "name": "bunny.module",
+          "version": "1.0.0"
+        },
+        "attributes": {
+          "bunny.module": "wemo",
+          "bunny.device.failure.phase": "power-request",
+          "bunny.device.failure.reason": "transport-io",
+          "bunny.provenance": "source"
+        },
+        "trace_id": "0af7651916cd43dd8448eb211c80319c",
+        "span_id": "b7ad6b7169203331",
+        "trace_flags": "01"
+      }
+    },
+    {
+      "name": "wemo-failure-prior-profile",
+      "valid": false,
+      "record": {
+        "schema_version": "1.12",
+        "timestamp": "2026-10-06T12:00:00.123Z",
+        "severity_number": 9,
+        "severity_text": "INFO",
+        "event_name": "operation.completed",
+        "body": "Operation completed",
+        "resource": {
+          "service.namespace": "bunny",
+          "service.name": "runtime",
+          "service.version": "0.1.0",
+          "service.instance.id": "00000000-0000-4000-8000-000000000002",
+          "deployment.environment.name": "test"
+        },
+        "scope": {
+          "name": "bunny.module",
+          "version": "1.0.0"
+        },
+        "attributes": {
+          "bunny.module": "wemo",
+          "bunny.device.failure.phase": "power-response",
+          "bunny.device.failure.reason": "http-status",
+          "bunny.device.failure.http_status": 503,
+          "bunny.provenance": "source"
+        },
+        "trace_id": "0af7651916cd43dd8448eb211c80319c",
+        "span_id": "b7ad6b7169203331",
+        "trace_flags": "01"
+      }
+    },
+    {
+      "name": "wemo-failure-other-module",
+      "valid": false,
+      "record": {
+        "schema_version": "1.13",
+        "timestamp": "2026-10-06T12:00:00.123Z",
+        "severity_number": 9,
+        "severity_text": "INFO",
+        "event_name": "operation.completed",
+        "body": "Operation completed",
+        "resource": {
+          "service.namespace": "bunny",
+          "service.name": "runtime",
+          "service.version": "0.1.0",
+          "service.instance.id": "00000000-0000-4000-8000-000000000002",
+          "deployment.environment.name": "test"
+        },
+        "scope": {
+          "name": "bunny.module",
+          "version": "1.0.0"
+        },
+        "attributes": {
+          "bunny.module": "test",
+          "bunny.device.failure.phase": "power-response",
+          "bunny.device.failure.reason": "http-status",
+          "bunny.device.failure.http_status": 503,
+          "bunny.provenance": "source"
+        },
+        "trace_id": "0af7651916cd43dd8448eb211c80319c",
+        "span_id": "b7ad6b7169203331",
+        "trace_flags": "01"
+      }
+    },
+    {
+      "name": "wemo-failure-missing-status",
+      "valid": false,
+      "record": {
+        "schema_version": "1.13",
+        "timestamp": "2026-10-06T12:00:00.123Z",
+        "severity_number": 9,
+        "severity_text": "INFO",
+        "event_name": "operation.completed",
+        "body": "Operation completed",
+        "resource": {
+          "service.namespace": "bunny",
+          "service.name": "runtime",
+          "service.version": "0.1.0",
+          "service.instance.id": "00000000-0000-4000-8000-000000000002",
+          "deployment.environment.name": "test"
+        },
+        "scope": {
+          "name": "bunny.module",
+          "version": "1.0.0"
+        },
+        "attributes": {
+          "bunny.module": "wemo",
+          "bunny.device.failure.phase": "power-response",
+          "bunny.device.failure.reason": "http-status",
+          "bunny.provenance": "source"
+        },
+        "trace_id": "0af7651916cd43dd8448eb211c80319c",
+        "span_id": "b7ad6b7169203331",
+        "trace_flags": "01"
+      }
+    },
+    {
+      "name": "wemo-failure-extra-status",
+      "valid": false,
+      "record": {
+        "schema_version": "1.13",
+        "timestamp": "2026-10-06T12:00:00.123Z",
+        "severity_number": 9,
+        "severity_text": "INFO",
+        "event_name": "operation.completed",
+        "body": "Operation completed",
+        "resource": {
+          "service.namespace": "bunny",
+          "service.name": "runtime",
+          "service.version": "0.1.0",
+          "service.instance.id": "00000000-0000-4000-8000-000000000002",
+          "deployment.environment.name": "test"
+        },
+        "scope": {
+          "name": "bunny.module",
+          "version": "1.0.0"
+        },
+        "attributes": {
+          "bunny.module": "wemo",
+          "bunny.device.failure.phase": "power-response",
+          "bunny.device.failure.reason": "transport-io",
+          "bunny.device.failure.http_status": 503,
+          "bunny.provenance": "source"
+        },
+        "trace_id": "0af7651916cd43dd8448eb211c80319c",
+        "span_id": "b7ad6b7169203331",
+        "trace_flags": "01"
+      }
+    },
+    {
+      "name": "wemo-failure-unregistered-reason",
+      "valid": false,
+      "record": {
+        "schema_version": "1.13",
+        "timestamp": "2026-10-06T12:00:00.123Z",
+        "severity_number": 9,
+        "severity_text": "INFO",
+        "event_name": "operation.completed",
+        "body": "Operation completed",
+        "resource": {
+          "service.namespace": "bunny",
+          "service.name": "runtime",
+          "service.version": "0.1.0",
+          "service.instance.id": "00000000-0000-4000-8000-000000000002",
+          "deployment.environment.name": "test"
+        },
+        "scope": {
+          "name": "bunny.module",
+          "version": "1.0.0"
+        },
+        "attributes": {
+          "bunny.module": "wemo",
+          "bunny.device.failure.phase": "power-response",
+          "bunny.device.failure.reason": "arbitrary-private-payload",
+          "bunny.device.failure.http_status": 503,
+          "bunny.provenance": "source"
+        },
+        "trace_id": "0af7651916cd43dd8448eb211c80319c",
+        "span_id": "b7ad6b7169203331",
+        "trace_flags": "01"
+      }
+    },
+    {
+      "name": "wemo-failure-invalid-status",
+      "valid": false,
+      "record": {
+        "schema_version": "1.13",
+        "timestamp": "2026-10-06T12:00:00.123Z",
+        "severity_number": 9,
+        "severity_text": "INFO",
+        "event_name": "operation.completed",
+        "body": "Operation completed",
+        "resource": {
+          "service.namespace": "bunny",
+          "service.name": "runtime",
+          "service.version": "0.1.0",
+          "service.instance.id": "00000000-0000-4000-8000-000000000002",
+          "deployment.environment.name": "test"
+        },
+        "scope": {
+          "name": "bunny.module",
+          "version": "1.0.0"
+        },
+        "attributes": {
+          "bunny.module": "wemo",
+          "bunny.device.failure.phase": "power-response",
+          "bunny.device.failure.reason": "http-status",
+          "bunny.device.failure.http_status": 200,
+          "bunny.provenance": "source"
+        },
+        "trace_id": "0af7651916cd43dd8448eb211c80319c",
+        "span_id": "b7ad6b7169203331",
+        "trace_flags": "01"
       }
     }
   ]

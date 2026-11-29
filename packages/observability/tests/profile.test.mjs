@@ -121,10 +121,10 @@ const checkpoints = new Map(JSON.parse(readFileSync(new URL('../fixtures/records
   .cases.filter(({name, valid: admitted}) => admitted && name.startsWith('music-freshness-')).map(({record}) => [record.event_name, record]));
 const producerCheckpoint = checkpoints.get('music.capture.producer.checkpoint');
 
-test('artifact 1.12.0 adds profile 1.12, and producers still default to profile 1.1', () => {
-  assert.equal(ARTIFACT_VERSION, '1.12.0');
-  assert.equal(catalog.artifact_version, '1.12.0');
-  assert.deepEqual(versions, ['1.0', '1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7', '1.8', '1.9', '1.10', '1.11', '1.12']);
+test('artifact 1.13.0 adds profile 1.13, and producers still default to profile 1.1', () => {
+  assert.equal(ARTIFACT_VERSION, '1.13.0');
+  assert.equal(catalog.artifact_version, '1.13.0');
+  assert.deepEqual(versions, ['1.0', '1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7', '1.8', '1.9', '1.10', '1.11', '1.12', '1.13']);
   assert.equal(SCHEMA_VERSION, '1.1');
   assert.equal(catalog.default_schema_version, '1.1');
   const omitted = {...hub};
@@ -158,10 +158,10 @@ test('the catalog registers exactly profile 1.0\'s vocabulary plus each later pr
 test('each profile\'s additions are registered, and every earlier profile rejects them', () => {
   const added = Object.entries(catalog.additions);
   assert.deepEqual(added.map(([version]) => version), versions.slice(1));
-  assert.deepEqual(Object.keys(examples).sort(), added.filter(([version]) => !['1.11', '1.12'].includes(version)).flatMap(([, addition]) => addition.attributes ?? []).sort());
+  assert.deepEqual(Object.keys(examples).sort(), added.filter(([version]) => !['1.11', '1.12', '1.13'].includes(version)).flatMap(([, addition]) => addition.attributes ?? []).sort());
   for (const [version, addition] of added) {
     const earlier = versions.slice(0, versions.indexOf(version));
-    for (const name of ['1.11', '1.12'].includes(version) ? [] : addition.attributes ?? []) {
+    for (const name of ['1.11', '1.12', '1.13'].includes(version) ? [] : addition.attributes ?? []) {
       assert.ok(catalog.attributes[name], name);
       // The exception fields are admitted only together, under the runtime's scopes, so their example is a module failure.
       const uses = EXCEPTION_ATTRIBUTES.includes(name) ? failed : {...hub, attributes: {...hub.attributes, [name]: examples[name]}};
@@ -224,7 +224,7 @@ test('a profile 1.2 record projects to 1.1 only without 1.2 vocabulary, and a 1.
   const raised = projectRecord(hub, '1.2');
   assert.equal(raised.ok, true);
   assert.equal(raised.value.schema_version, '1.2');
-  assert.equal(projectRecord(hub, '1.13').ok, false);
+  assert.equal(projectRecord(hub, '1.14').ok, false);
 });
 
 test('a profile 1.3 record projects to 1.2 only without 1.3 vocabulary, and a 1.2 record projects to 1.3', () => {

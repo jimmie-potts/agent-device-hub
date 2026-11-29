@@ -2,12 +2,12 @@ import {createHash,randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {errorBody,type ErrorBody,type ErrorCode,type MessageValidator} from '@jimmie-potts/event-contracts/v2';
 import {DEVICE_POWER_READBACK_SCHEMA, DEVICE_READBACK_TTL_MS, MAX_DEVICE_READBACKS, type CompletedOutcome, type DeviceRecord, type PowerReadback, type PowerSetRequest} from '@jimmie-potts/event-contracts/v2/devices';
-import {recordLog, DeviceAvailability,fullDisk,Outbox,type AddMessage,type BunnyModule,type Cancel,type Command,type ModuleContext,type Reply,type TraceContext, Outcome} from '@jimmie-potts/sdk';
+import {recordLog, startSpan, DeviceAvailability,fullDisk,Outbox,type AddMessage,type BunnyModule,type Cancel,type Command,type ModuleContext,type Reply,type TraceContext, Outcome} from '@jimmie-potts/sdk';
 import {configureWemo,type WemoConfig} from './configuration.js';
 import {wemoValidator,RELEASE,RELEASE_SCHEMA,RELEASE_TYPE} from './families.js';
 import {acquireLease,type Lease} from './lease.js';
 import {canonical,WemoStore,type Row} from './store.js';
-import {WemoTransport,type Plug,type PlugTransport,type Observation,type Attempt} from './transport.js';
+import {WemoTransport,ownerDeadline,type Plug,type PlugTransport,type Observation,type Attempt} from './transport.js';
 export const POLL_MS=5000,STALE_MS=15000,MAX_PENDING=8,ACTION_LIMIT_MS=5000;
 const POWER_READBACK_MS = 2000;
 const deviceDraft = (record: DeviceRecord) => ({type: 'org.bunny.device.updated', subject: record.id,
@@ -111,9 +111,9 @@ class Owner {
     target.running=(async()=>{await Promise.resolve();while(!this.#stopped){const next=target.queue.shift();if(next===undefined)break;if(next==='poll'){target.pollQueued=false;await this.#read(target);}else await this.#execute(target,next);}})().catch(()=>{this.#storageFailed(target);}).finally(()=>{delete target.running;});
   }
   #bounded<T>(work:(signal:AbortSignal)=>Promise<T>,ms:number, stop?: AbortSignal):Promise<T>{
-    const controller=new AbortController(),cancel=this.#context.scheduler.after(ms,()=>controller.abort());
+    const controller=new AbortController(),cancel=this.#context.scheduler.after(ms,()=>controller.abort(ownerDeadline));
     const signal=AbortSignal.any([controller.signal,this.#context.signal,this.#stop.signal, ...(stop === undefined ? [] : [stop])]);
-    return (async()=>{let abort:()=>void=()=>{};try{signal.throwIfAborted();return await Promise.race([work(signal),new Promise<never>((_,reject)=>{abort=()=>reject(new Error('Wemo deadline'));signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();})]);}finally{signal.removeEventListener('abort',abort);cancel();controller.abort();}})();
+    return (async()=>{let abort:()=>void=()=>{};try{signal.throwIfAborted();return await Promise.race([work(signal),new Promise<never>((_,reject)=>{abort=()=>reject(signal.reason === ownerDeadline ? ownerDeadline : new Error('Wemo cancelled'));signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();})]);}finally{signal.removeEventListener('abort',abort);cancel();controller.abort();}})();
   }
   async #execute(target:Target,pending:Pending):Promise<void>{
     const {command,family}=pending,row=this.#store.get(command.data.requestId);if(row===undefined||row.state!=='accepted')return;
@@ -137,7 +137,20 @@ class Owner {
         const last=this.#guard(target,command,false);if(last!==undefined)return last.error.code;
         try{const current=this.#store.get(row.requestId);return current?.state==='started'&&current.digest===row.digest?undefined:'internal';}catch{return 'internal';}
       }),remaining);
-    }catch{attempt={result:release?Outcome.failed:Outcome.uncertain,evidence:Outcome.none,code:release?'unavailable':'uncertain-result',connection:'unknown'};}
+    } catch (error) {
+      const reason = error === ownerDeadline ? 'deadline' :
+        this.#context.signal.aborted || this.#stop.signal.aborted ? 'cancelled' : 'unknown';
+      attempt = {result:release?Outcome.failed:Outcome.uncertain,evidence:Outcome.none,code:release?'unavailable':'uncertain-result',
+        connection:'unknown', failure:{phase:'owner', reason}};
+    }
+    if (!release && attempt.result !== Outcome.succeeded) {
+      const failure = attempt.failure ?? {phase:'owner', reason:'unknown'};
+      startSpan(this.#context.trace, 'bunny.device.failure', {parent:trace.context, attributes:{
+        'bunny.device.failure.phase':failure.phase,
+        'bunny.device.failure.reason':failure.reason,
+        ...(failure.reason === 'http-status' ? {'bunny.device.failure.http_status':failure.httpStatus} : {}),
+      }}).end('error');
+    }
     trace.end(attempt.result===Outcome.succeeded?'unset':'error');
     const outcome:CompletedOutcome={requestId:row.requestId,result:attempt.result,evidence:release&&attempt.result===Outcome.succeeded?Outcome.observed:attempt.evidence,...(attempt.code===undefined?{}:{error:errorBody(attempt.code).error})};
     const readback: PowerReadback | undefined = !release && command.source === 'bunny/core' &&

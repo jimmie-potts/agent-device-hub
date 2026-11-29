@@ -38,6 +38,10 @@ desired power, observation age and transmission evidence separately in its
 collapsed Device evidence disclosure. Its lamp/plug illustration identifies the
 load. A successful SOAP reply establishes transmission, not visible lamp output.
 
+A failed power call records a bounded phase and reason on its
+[private trace](../../docs/observability-contract.md#wemo-power-failure-details-profile-113).
+A lost reply still leaves the effect uncertain and preserves the existing hold.
+
 Commands use generic `power-set/2.0` through the core's tracked dispatcher. Durable
 request fences prevent duplicate effects and restart replay. After an
 acknowledged core write, the same queue reads the plug once with a two-second
