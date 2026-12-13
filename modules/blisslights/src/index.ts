@@ -2,13 +2,13 @@ import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import type {CompletedOutcome, DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
-import {Outbox, Outcome, recordLog, type BunnyModule, type Cancel, type Command, type Keyed, type ModuleContext,
+import {Outbox, fullDisk, Outcome, recordLog, type BunnyModule, type Cancel, type Command, type Keyed, type ModuleContext,
   type ModuleRegistration, type Reply, type StateDraft} from '@jimmie-potts/sdk';
 import {controlKey, freshMs, helper, owner, resultKey, schema, target, workKey,
   type Action, type Control, type Report, type Result, type State} from './contract.js';
 import {registerFamilies, schemas, validatorForModule} from './families.js';
 import {serveWriter} from './link.js';
-import {Rotation} from './rotation.js';
+import {Rotation, type Projector} from './rotation.js';
 
 type Config = {configurationRevision: number};
 type Job = {requestId: string; traceparent: string; action: Action; started: number};
@@ -42,7 +42,7 @@ class Owner {
   #deadline?: Cancel;
   #age?: Cancel;
 
-  constructor(private readonly context: ModuleContext<Config>, simulated: boolean) {
+  constructor(private readonly context: ModuleContext<Config>, private readonly simulation?: Projector) {
     const db = this.#db = context.database();
     db.exec(`CREATE TABLE IF NOT EXISTS current_rotation(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY) STRICT`);
@@ -52,9 +52,9 @@ class Owner {
     const configurationRevision = context.config.configurationRevision;
     this.#snapshot = {job: old?.job ?? null, last: old?.last ?? null, state: {
       id: target, revision: old?.state.revision ?? 0, generation: {epoch: randomUUID(), sequence: 0},
-      configurationRevision, simulated, available: false, uncertain: old?.state.uncertain ?? false,
+      configurationRevision, observationRevision: 0, simulated: simulation !== undefined, available: false, uncertain: old?.state.uncertain ?? false,
       pending: Boolean(old?.job), reading: old?.state.configurationRevision === configurationRevision &&
-        old.state.simulated === simulated ? old.state.reading : null,
+        old.state.simulated === (simulation !== undefined) ? old.state.reading : null,
     }};
     this.#outbox = new Outbox({...context, database: db, validator: this.#validator});
   }
@@ -94,23 +94,19 @@ class Owner {
     await sdk.serveSync(['device', 'blisslights-state'], request => ({revision: this.#snapshot.state.revision,
       states: drafts(this.#snapshot).filter(draft => request.data.families.includes(
         draft.type === 'org.bunny.device.updated' ? 'device' : 'blisslights-state'))}));
-    if (this.#snapshot.state.simulated) {
-      let effect = [44, 20, 0, 7, 135, 33, 0];
-      await serveWriter(sdk, new Rotation(this.#db, {connect() {
-        return Promise.resolve({identify() {return Promise.resolve({type: 104, firmware: 'v001.13'});},
-          read() {return Promise.resolve([...effect]);},
-          write(fields: readonly number[]) {effect = [...fields]; return Promise.resolve();},
-          close: () => Promise.resolve()});
-      }}, 'simulation', () => clock.now()), () => clock.now());
+    if (this.simulation) {
+      await serveWriter(sdk, new Rotation(this.#db, this.simulation, 'simulation', () => clock.now()), () => clock.now());
     }
     await sdk.subscribe<Report>(resultKey, message => {
       if (message.source !== (this.#snapshot.state.simulated ? owner : helper) ||
           message.dataschema !== schema('blisslights-result') || !this.#validator.validate(message).ok) return;
       const job = this.#snapshot.job;
       if (!job || job.traceparent.slice(3, 35) !== message.traceparent.slice(3, 35)) return;
-      return this.#finish(message.data.requestId, message.data.result);
+      const {requestId, result} = message.data;
+      return this.#finish(requestId, 'error' in result ? result.error : result);
     });
-    await sdk.respond<Control>(controlKey, command => this.#exclusive(() => this.#accept(command)));
+    await sdk.respond<Control>(controlKey, command => this.#exclusive(() => this.#accept(command))
+      .catch((error: unknown) => errorBody(fullDisk(error) ? 'capacity' : 'internal')));
   }
 
   async #accept(command: Command<Control>): Promise<Reply> {
@@ -178,6 +174,7 @@ class Owner {
       } else {
         next.state.uncertain = false;
         next.state.reading = result;
+        next.state.observationRevision = next.state.revision + 1;
         outcome = {requestId, result: Outcome.succeeded, evidence: Outcome.observed};
       }
       next.last = outcome;
@@ -205,7 +202,26 @@ class Owner {
   }
 }
 
-export function createModule(simulated = false): BunnyModule<Config> {
+export function simulatedProjector(loseFirstReadback = false): Projector {
+  let effect = [44, 20, 0, 7, 135, 33, 0];
+  let written = false;
+  return {connect() {
+    return Promise.resolve({
+      identify: () => Promise.resolve({type: 104, firmware: 'v001.13'}),
+      read() {
+        if (written && loseFirstReadback) {
+          loseFirstReadback = false;
+          return Promise.reject(new Error('Synthetic disconnect'));
+        }
+        return Promise.resolve([...effect]);
+      },
+      write(fields: readonly number[]) {effect = [...fields]; written = true; return Promise.resolve();},
+      close: () => Promise.resolve(),
+    });
+  }};
+}
+
+export function createModule(simulation?: Projector): BunnyModule<Config> {
   let instance: Owner;
   return {manifest: {name: 'blisslights', apiVersion: '1.3', configure(section) {
     if (typeof section !== 'object' || section === null || Object.keys(section).length !== 1 ||
@@ -214,9 +230,9 @@ export function createModule(simulated = false): BunnyModule<Config> {
     return {config: {configurationRevision: section.configurationRevision}, devices: [target]};
   }, deviceCommandAvailability: {'blisslights-control': 'owner-admission'},
   pages: [{id: 'controls', title: 'Sky Lite rotation', presentation: 'react'}]},
-  async start(context) {instance = new Owner(context, simulated); await instance.start();},
+  async start(context) {instance = new Owner(context, simulation); await instance.start();},
   stop: () => instance?.stop()};
 }
 
 export const registration: ModuleRegistration = {name: 'blisslights', order: 661, shipped: true, schemas, registerFamilies,
-  create: () => createModule(), simulate: () => createModule(true), simulatedSection: {config: {configurationRevision: 1}}};
+  create: () => createModule(), simulate: () => createModule(simulatedProjector()), simulatedSection: {config: {configurationRevision: 1}}};

@@ -13,6 +13,7 @@ function ageLabel(seconds: number): string {
 function Page({context}: {context: FrontendContext}): React.JSX.Element {
   const {api, connected, ui: {Command}} = context;
   const [view, setView] = useState<{api: FrontendContext['api']; state: State}>();
+  const [reads, setReads] = useState(() => [crypto.randomUUID()]);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const tick = setInterval(() => setNow(Date.now()), 1000);
@@ -40,8 +41,13 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
   const label = reading?.rotation === 'rotating' ? 'Rotating' : 'Paused';
   function send(command: FrontendCommand, action: Action) {
     if (!ready || !state || command.locked || (action !== 'refresh' && !fresh)) return;
-    void command.run({family: 'blisslights-control', target, requestId: crypto.randomUUID(),
+    const attempt = command.run({family: 'blisslights-control', target, requestId: crypto.randomUUID(),
       data: {action, expectedConfigurationRevision: state.configurationRevision, expectedGeneration: state.generation}});
+    // A refresh has no effect. Keep its receipt while allowing a new explicit read even if HTTP lost the first one.
+    if (action === 'refresh') void attempt.finally(() => {
+      const next = crypto.randomUUID();
+      setReads(previous => [...previous.slice(-1), next]);
+    });
   }
   return <section className="sky-lite" aria-label="Projector controls">
     <h2>Sky Lite 2.0{state?.simulated === true ? ' · Simulator' : ''}</h2>
@@ -54,11 +60,15 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
     {state?.available === true && reading?.rotation === 'paused' && !reading.resumable &&
       <p>The previous speed is unknown. Use the projector or the BlissLights app to resume.</p>}
     <div className="sky-lite-actions">
-      <Command context={context} target={target} attemptKey="module:blisslights:read">{command => <>
-        <button disabled={!ready || command.locked} onClick={() => send(command, 'refresh')}>Refresh</button>
-        {command.requestId !== undefined && <span role="status">{command.text}</span>}
-      </>}</Command>
-      <Command context={context} target={target} attemptKey="module:blisslights:rotation">{command => <>
+      {reads.map((read, index) => <Command key={read} context={context} target={target} attemptKey={'module:blisslights:read:' + read}>
+        {command => <>
+          {index === reads.length - 1 &&
+            <button disabled={!ready || command.locked} onClick={() => send(command, 'refresh')}>Refresh</button>}
+          {command.requestId !== undefined && (command.phase?.kind !== 'completed' || command.phase.code !== undefined) && <span role="status">{command.text}</span>}
+        </>}
+      </Command>)}
+      <Command context={context} target={target}
+        attemptKey={'module:blisslights:rotation:' + state?.generation.epoch + ':' + state?.observationRevision}>{command => <>
         <button disabled={!fresh || command.locked || reading?.rotation !== 'rotating'} onClick={() => send(command, 'pause')}>Pause rotation</button>
         <button disabled={!fresh || command.locked || reading?.resumable !== true} onClick={() => send(command, 'resume')}>Resume rotation</button>
         {command.requestId !== undefined && <span role="status">{command.text}</span>}

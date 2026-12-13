@@ -1,4 +1,4 @@
-import {registration as skyLite} from '@jimmie-potts/blisslights';
+import {registration as skyLite, createModule as createSkyLite, simulatedProjector} from '@jimmie-potts/blisslights';
 import {createArtModule, registration as artRegistration} from '@jimmie-potts/art';
 import {createWeatherModule, weatherSchemas} from '@jimmie-potts/weather';
 import {createPresenceModule,presenceSchemas} from '@jimmie-potts/presence-pro';
@@ -90,7 +90,7 @@ export type WorldOptions = {
   coding?: boolean;
   /** Synthetic browser qualification only; never a real voice or installed receipt. */
   speech?: boolean;
-  blisslights?: boolean;
+  blisslights?: true | 'lost-reply';
   microduck?:boolean;
   microduckVendor?:boolean;
   microduckTransport?:MicroDuckTransport;
@@ -313,7 +313,7 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
     ...(options.tidbyt === true ? {tidbyt: {...(options.tronbyt === undefined ? TIDBYT_SECTION : TRONBYT_SIMULATED_SECTION), secrets: {token: join(configDir, 'tidbyt-token')}}} : {}),
     ...(options.wemo===true?{wemo:WEMO_SIMULATED_SECTION}:{}),
     ...(options.companions === true ? {companions: {assistant: {tools: ['read_sessions', 'set_mode', ...(options.coding === true ? ['delegate_coding'] : []), ...(options.assistantLights === true ? ['read_lifx', 'set_lifx_power', 'set_lifx_brightness'] : []), ...(options.assistantWemo === true ? ['read_wemo', 'set_wemo_power'] : []), ...(options.assistantCatalog ?? [])]}}} : {}),
-    ...(options.blisslights === true ? {blisslights: {configurationRevision: 1}} : {}),
+    ...(options.blisslights !== undefined ? {blisslights: {configurationRevision: 1}} : {}),
     ...(options.microduck===true?{microduck:options.microduckSection??MICRODUCK_SIMULATED_SECTION}:{}),
     ...(options.reachy === true ? {'reachy-mini':REACHY_SIMULATED_SECTION} : {}),
     ...options.roborock===true?{roborock:{id:'vacuum'}}:{},
@@ -389,7 +389,7 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
       ...(options.presence===true?[createPresenceModule({native:presence.native})]:[]),
       core = createCoreModule(coreOptions), ...(options.artSchedule === undefined ? [] : [createWeatherModule({fetch: clock => url => Promise.resolve(
         url.includes('/points/') ? weatherJson(pointsBody()) : url.includes('/alerts/') ? weatherJson(alertsBody())
-          : weatherJson(hourlyBody(clock.now(), [{shortForecast: 'Sunny', precipitation: 0}, {shortForecast: 'Chance Rain Showers', precipitation: 40}], clock.now() - 1000)))})]), ...(options.art === true ? [createArtModule({providers: simulatedProviders(art.call.bind(art))})] : []), ...(options.blisslights === true ? [skyLite.simulate()] : []), ...(options.microduck===true?[options.microduckVendor===true?createMicroDuckModule():createMicroDuckModule({transport:options.microduckTransport??microduck})]:[]), ...(options.reachy===true?[createReachyModule({transport:reachyTransport})]:[]), ...(options.tidbyt === true ? [createTidbytModule({transport: options.tronbyt?.fetch ?? new SimulatedCloud().fetch})] : []), ...(options.wemo === true ? [createWemoModule({transport: plug => {
+          : weatherJson(hourlyBody(clock.now(), [{shortForecast: 'Sunny', precipitation: 0}, {shortForecast: 'Chance Rain Showers', precipitation: 40}], clock.now() - 1000)))})]), ...(options.art === true ? [createArtModule({providers: simulatedProviders(art.call.bind(art))})] : []), ...(options.blisslights !== undefined ? [createSkyLite(simulatedProjector(options.blisslights === 'lost-reply'))] : []), ...(options.microduck===true?[options.microduckVendor===true?createMicroDuckModule():createMicroDuckModule({transport:options.microduckTransport??microduck})]:[]), ...(options.reachy===true?[createReachyModule({transport:reachyTransport})]:[]), ...(options.tidbyt === true ? [createTidbytModule({transport: options.tronbyt?.fetch ?? new SimulatedCloud().fetch})] : []), ...(options.wemo === true ? [createWemoModule({transport: plug => {
         const transport = wemo.transport(plug.id);
         let awaitingRead = false;
         return {
@@ -418,7 +418,7 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
         ...(options.musicShowAuthoring === undefined ? {} : {authoringProvider: options.musicShowAuthoring})})] : [])]
       .map(module => options.clock?.working === undefined ? module : holdingWorkers(module, options.clock.working)),
     ...(options.clock === undefined ? {} : {clock: options.clock.clock, scheduler: options.clock.scheduler}),
-    port, stateDir, configFile: config, edge: {schemas: {...(options.artSchedule === undefined ? {} : weatherSchemas),...(options.art === true ? artRegistration.schemas : {}),...(options.blisslights === true ? skyLite.schemas : {}), ...(options.microduck===true?microduckSchemas:{}),...(options.reachy===true?reachySchemas:{}),...(options.wemo===true?wemoSchemas:{}),...options.roborock===true?roborockSchemas:{}, ...options.volcano===true?volcanoSchemas:{}, ...options.presence===true?presenceSchemas:{}, ...options.inbox === true ? gadgetSchemas : {}, ...withDevices ? {...lifxSchemas, ...signSchemas} : {}, ...options.pixooPages === true ? pixooOwnSchemas : {}, ...options.nanoleaf === true ? nanoleafSchemas : {}}}, log: record => { logs.push(record); }, environment: 'test',
+    port, stateDir, configFile: config, edge: {schemas: {...(options.artSchedule === undefined ? {} : weatherSchemas),...(options.art === true ? artRegistration.schemas : {}),...(options.blisslights !== undefined ? skyLite.schemas : {}), ...(options.microduck===true?microduckSchemas:{}),...(options.reachy===true?reachySchemas:{}),...(options.wemo===true?wemoSchemas:{}),...options.roborock===true?roborockSchemas:{}, ...options.volcano===true?volcanoSchemas:{}, ...options.presence===true?presenceSchemas:{}, ...options.inbox === true ? gadgetSchemas : {}, ...withDevices ? {...lifxSchemas, ...signSchemas} : {}, ...options.pixooPages === true ? pixooOwnSchemas : {}, ...options.nanoleaf === true ? nanoleafSchemas : {}}}, log: record => { logs.push(record); }, environment: 'test',
   });
   let runtime: Runtime;
   try {

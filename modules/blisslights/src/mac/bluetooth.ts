@@ -93,6 +93,7 @@ async function open(device: Peripheral, field: Buffer, settings: Settings, deadl
     }
   }
 
+  let previousRead = false;
   return {
     async identify() {
       const model = await query(Buffer.of(0x44, 0xfd));
@@ -102,13 +103,16 @@ async function open(device: Peripheral, field: Buffer, settings: Settings, deadl
       return {type: model.readUInt8(2), firmware: version.subarray(2).toString('utf8').replace(/\0+$/, '')};
     },
     async read() {
+      // Space consecutive queries without widening the interval from the final sample to the control write.
+      if (previousRead) await delay(900);
       const value = await query(Buffer.of(0x48));
-      await delay(900);
+      previousRead = true;
       return [...value.subarray(1, 8)];
     },
     async write(fields) {
       check();
       await command.writeAsync(frames.encode(Buffer.of(0x47, ...fields)), false);
+      previousRead = false;
       await delay(1100);
     },
     async close() {

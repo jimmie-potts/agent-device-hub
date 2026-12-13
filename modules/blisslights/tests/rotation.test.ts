@@ -127,3 +127,14 @@ void test('expiry during qualification prevents a write and an altered readback 
   assert.deepEqual(await writer.run('observe', 'refresh', 400), {rotation: 'paused', resumable: false, observedAtMs: 201});
   assert.equal(light.writes.length, 1);
 });
+
+void test('an observed mismatch retires the saved motor even if the app puts the old effect back', async () => {
+  const {writer, light, start} = fixture();
+  light.changed = true;
+  assert.deepEqual(await writer.run('edit', 'pause', 200), {code: 'uncertain-result'});
+  light.fields[1] = 23;
+  const next = start();
+  assert.deepEqual(await next.run('check', 'refresh', 200), {rotation: 'paused', resumable: false, observedAtMs: 100});
+  assert.deepEqual(await next.run('revert', 'resume', 200), {code: 'invalid-state'});
+  assert.equal(light.writes.length, 1);
+});

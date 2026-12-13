@@ -47,5 +47,9 @@ void test('only the assigned writer can report a result and restart never replay
   assert.equal(work, 2);
   assert.equal((await send('refresh', 'new-read')).status, 'accepted');
   await until(() => state?.available === true && !state.uncertain);
+  host.moduleDatabase()?.exec("CREATE TRIGGER refuse BEFORE INSERT ON requests BEGIN SELECT RAISE(FAIL,'database or disk is full'); END");
+  const answer = await send('pause', 'full');
+  assert.equal(answer.status, 'rejected');
+  assert.equal(work, 3);
   assert.deepEqual(host.failures, []);
 });

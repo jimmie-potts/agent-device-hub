@@ -1,4 +1,4 @@
-import {MessageValidator} from '@jimmie-potts/event-contracts/v2';
+import {MessageValidator, RETRYABLE} from '@jimmie-potts/event-contracts/v2';
 import {registerCoreFamilies} from '@jimmie-potts/event-contracts/v2/families';
 import {registerDeviceFamilies} from '@jimmie-potts/event-contracts/v2/devices';
 import {actions, failures, schema, target} from './contract.js';
@@ -17,10 +17,11 @@ const families = [
     closed({...work, expectedConfigurationRevision: integer, expectedGeneration: ticket})],
   ['blisslights-work', 'command', 'org.bunny.blisslights.work.requested', closed(work)],
   ['blisslights-result', 'occurrence', 'org.bunny.blisslights.result.reported',
-    closed({requestId: id, result: {oneOf: [reading, closed({code: {enum: failures}})]}})],
+    closed({requestId: id, result: {oneOf: [reading, closed({error: {oneOf: failures.map(code =>
+      closed({code: {const: code}, retryable: {const: RETRYABLE[code]}}))}})]}})],
   ['blisslights-state', 'state', 'org.bunny.blisslights-state.updated',
     closed({id: {const: target}, revision: integer, configurationRevision: integer, generation: ticket,
-      reading: {oneOf: [reading, {type: 'null'}]}, available: flag, pending: flag, uncertain: flag, simulated: flag})],
+      observationRevision: integer, reading: {oneOf: [reading, {type: 'null'}]}, available: flag, pending: flag, uncertain: flag, simulated: flag})],
 ] as const;
 export const schemas = Object.fromEntries(families.map(([name,,,body]) => [schema(name),
   {$schema: 'https://json-schema.org/draft/2020-12/schema', $id: schema(name), ...body}]));

@@ -79,7 +79,11 @@ export class Rotation {
         possible = true;
         await session.write(fresh);
         const verified = await session.read();
-        if (!same(verified, fresh) || expired()) return {code: 'uncertain-result'};
+        if (!same(verified, fresh)) {
+          this.db.exec('UPDATE rotation SET motor=NULL, fingerprint=NULL');
+          return {code: 'uncertain-result'};
+        }
+        if (expired()) return {code: 'uncertain-result'};
         fields[4] = fresh[4];
       }
       if (expired()) return {code: possible ? 'uncertain-result' : 'expired'};

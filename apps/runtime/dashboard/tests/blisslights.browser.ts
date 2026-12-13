@@ -32,3 +32,23 @@ await runJourney('Sky Lite rotation', {clock, blisslights: true}, async (run, wo
   await expect(button('Pause rotation')).toBeEnabled();
   await expect(panel).not.toContainText('Stale');
 });
+
+await runJourney('Sky Lite lost reply', {blisslights: 'lost-reply'}, async (run, world) => {
+  const context = await run.newContext({viewport: viewport.desktop});
+  const page = await run.page(context, 'controls');
+  await page.goto(world.url + '/#/module/blisslights/controls');
+  await feed(page, 'connected');
+  const panel = page.getByRole('region', {name: 'Projector controls'});
+  const button = (name: string) => panel.getByRole('button', {name, exact: true});
+  run.step('Lose the reply to a single pause');
+  await button('Refresh').click();
+  await button('Pause rotation').click();
+  await expect(panel).toContainText('Rotation may have changed');
+  await expect(button('Resume rotation')).toBeDisabled();
+  run.step('Observe the paused projector and resume only on request');
+  await button('Refresh').click();
+  await expect(panel).toContainText('Paused');
+  await expect(button('Resume rotation')).toBeEnabled();
+  await button('Resume rotation').click();
+  await expect(panel).toContainText('Rotating');
+});

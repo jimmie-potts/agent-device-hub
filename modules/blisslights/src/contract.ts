@@ -11,10 +11,10 @@ export const failures = ['unavailable', 'expired', 'invalid-state', 'duplicate-c
 export type Reading = {rotation: 'rotating' | 'paused'; resumable: boolean; observedAtMs: number};
 export type Result = Reading | {code: typeof failures[number]};
 export type Work = {action: Action};
-export type Report = {requestId: string; result: Result};
+export type Report = {requestId: string; result: Reading | {error: {code: typeof failures[number]; retryable: boolean}}};
 export type Control = Work & {expectedConfigurationRevision: number; expectedGeneration: {epoch: string; sequence: number}};
 export const freshMs = 120_000;
 export type State = {
   id: string; revision: number; configurationRevision: number; generation: Control['expectedGeneration'];
-  reading: Reading | null; available: boolean; pending: boolean; uncertain: boolean; simulated: boolean;
+  observationRevision: number; reading: Reading | null; available: boolean; pending: boolean; uncertain: boolean; simulated: boolean;
 };

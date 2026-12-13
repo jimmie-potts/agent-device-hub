@@ -1,3 +1,4 @@
+import {errorBody, RETRYABLE} from '@jimmie-potts/event-contracts/v2';
 import {connectRemote} from '@jimmie-potts/sdk';
 import {registration} from '@jimmie-potts/blisslights';
 import {contextOf, edgeConfig, fixture, it, run, waitFor} from './support.js';
@@ -36,10 +37,13 @@ it('a loopback writer can answer exactly one Sky Lite work key and report the co
   });
   await assert.rejects(mac.subscribe('bunny.state.device.*', () => {}));
   await assert.rejects(mac.respond('bunny.cmd.blisslights-control.sky-lite', () => ({status: 'accepted'})));
+  await assert.rejects(mac.publish(report, {kind: 'occurrence', subject: 'sky-lite', type: 'org.bunny.blisslights.result.reported',
+    dataschema: 'https://bunny.invalid/events/blisslights-result/2.0',
+    data: {requestId: 'invalid', result: {error: {code: 'unavailable', retryable: !RETRYABLE.unavailable}}}}));
   await mac.respond(key, async command => {
     await mac.publish(report, {kind: 'occurrence', subject: 'sky-lite', type: 'org.bunny.blisslights.result.reported',
       dataschema: 'https://bunny.invalid/events/blisslights-result/2.0',
-      data: {requestId: command.data.requestId, result: {code: 'unavailable'}}}, {parent: command});
+      data: {requestId: command.data.requestId, result: errorBody('unavailable')}}, {parent: command});
     return {status: 'accepted'};
   });
   const result = await sdk.request(key, {type: 'org.bunny.blisslights.work.requested', subject: 'sky-lite',
