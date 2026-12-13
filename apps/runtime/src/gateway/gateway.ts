@@ -944,6 +944,7 @@ export class Gateway {
       return errorBody('forbidden', {detail: 'a Conversation attachment requires the Art binary upload'});
     }
     if (family === 'art-upload-stage' && uploadOwner !== 'art') return errorBody('forbidden', {detail: 'a local GIF requires the Art binary upload'});
+    if (family.startsWith('blisslights-') && principal.kind !== 'browser') return errorBody('forbidden');
     if (family.startsWith('microduck-') && principal.kind !== 'browser') return errorBody('forbidden', {detail: 'MicroDuck controls require the operator dashboard session'});
     const command = this.#command(principal.source, family, input);
     if ('error' in command) return command;
@@ -999,6 +1000,7 @@ export class Gateway {
     if (!FAMILY.test(family) || family.length > 64 || verb < 0) return errorBody('invalid-request', {detail: 'a command family is lowercase words joined by hyphens, its verb last'});
     if (family.startsWith('companion-speech-')) return errorBody('forbidden', {detail: 'speech requires its current browser endpoint and companions owner'});
     if (family === 'reachy-auto' || family === 'reachy-dispatch') return errorBody('forbidden', {detail: 'automatic Reachy dispatch belongs to its module'});
+    if (family === 'blisslights-work') return errorBody('forbidden');
     if (family === 'microduck-auto' || family === 'microduck-dispatch') return errorBody('forbidden', {detail: 'automatic MicroDuck dispatch belongs to its module'});
     if (family === 'art-auto' || family === 'art-dispatch' || family === 'art-stage' || family === 'art-ambient-set') return errorBody('forbidden', {detail: 'automatic art and its forwarded commands belong to the core and the art module'});
     if (family.startsWith('coding-')) return errorBody('forbidden', {detail: 'coding delegation goes through the companions owner and its worker endpoint'});
@@ -1174,6 +1176,7 @@ function recoveryInput(input: Record<string, unknown>): RecoveryInput {
 function credentialDeviceRefusal(family: string): ErrorBody | undefined {
   if (family.startsWith('reachy-')) return errorBody('forbidden', {detail: 'Reachy motion requires its explicit dashboard controls'});
   if (family.startsWith('bb8-')) return errorBody('unsupported-capability', {detail: 'BB-8 commands require the operator dashboard'});
+  if (family.startsWith('blisslights-')) return errorBody('forbidden');
   if (family.startsWith('microduck-')) return errorBody('forbidden', {detail: 'MicroDuck controls require the operator dashboard session'});
   return undefined;
 }

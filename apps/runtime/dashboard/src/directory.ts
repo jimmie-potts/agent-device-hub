@@ -27,11 +27,11 @@ export type DirectoryEntry = {id: string; label: string; category: DeviceCategor
 const AVAILABILITY: Readonly<Record<DeviceRecord['availability'], string>> = {available: 'Available', degraded: 'Degraded', unavailable: 'Unavailable', unknown: 'Status unknown'};
 
 const LABELS: Readonly<Record<string, string>> = {pixoo: 'Pixoo', tidbyt: 'Tidbyt', wemo: 'Wemo', roborock: 'Roborock', volcano: 'Volcano', wispr: 'Wispr', companions: 'Companions',
-  microduck: 'MicroDuck', 'reachy-mini': 'Reachy Mini', bb8: 'BB-8', onn: 'ONN', art: 'Art', playback: 'Music'};
+  blisslights: 'BlissLights', microduck: 'MicroDuck', 'reachy-mini': 'Reachy Mini', bb8: 'BB-8', onn: 'ONN', art: 'Art', playback: 'Music'};
 /** The name a module is shown under. */
 export const moduleLabel = (name: string): string => LABELS[name] ?? brandName(name);
 
-const LIGHTING = new Set(['lifx', 'nanoleaf']);
+const LIGHTING = new Set(['lifx', 'nanoleaf', 'blisslights']);
 const DISPLAYS = new Set(['pixoo', 'tidbyt']);
 /** Hardware modules by name, so one that is down, and serves nothing while it is, keeps its place and its state. */
 const HARDWARE = new Set([...LIGHTING, ...DISPLAYS, 'wemo', 'roborock', 'volcano', 'microduck', 'reachy-mini', 'bb8', 'onn']);

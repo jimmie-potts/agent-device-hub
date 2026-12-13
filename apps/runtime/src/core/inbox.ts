@@ -30,6 +30,9 @@ export function resendRefusal(operation: Operation, handler: string): ErrorBody 
   if (operation.observationBasis !== undefined) return errorBody('revision-conflict', {
     detail: 'a relative command needs a fresh observation and a new request',
   });
+  if (operation.command.startsWith('org.bunny.blisslights.')) return errorBody('forbidden', {
+    detail: 'Refresh the Sky Lite page and choose a new action there',
+  });
   if (operation.command.startsWith('org.bunny.microduck.')) return errorBody('forbidden', {
     detail: 'MicroDuck requires a fresh explicit request from its dashboard controls',
   });

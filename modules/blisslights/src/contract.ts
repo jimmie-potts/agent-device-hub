@@ -1,0 +1,20 @@
+export const target = 'sky-lite';
+export const helper = 'bunny/parts/blisslights-mac';
+export const owner = 'bunny/modules/blisslights';
+export const controlKey = 'bunny.cmd.blisslights-control.' + target;
+export const workKey = 'bunny.cmd.blisslights-work.' + target;
+export const resultKey = 'bunny.event.blisslights-result.' + target;
+export const schema = (family: string) => 'https://bunny.invalid/events/' + family + '/2.0';
+export const actions = ['refresh', 'pause', 'resume'] as const;
+export type Action = typeof actions[number];
+export const failures = ['unavailable', 'expired', 'invalid-state', 'duplicate-conflict', 'uncertain-result'] as const;
+export type Reading = {rotation: 'rotating' | 'paused'; resumable: boolean; observedAtMs: number};
+export type Result = Reading | {code: typeof failures[number]};
+export type Work = {action: Action};
+export type Report = {requestId: string; result: Result};
+export type Control = Work & {expectedConfigurationRevision: number; expectedGeneration: {epoch: string; sequence: number}};
+export const freshMs = 120_000;
+export type State = {
+  id: string; revision: number; configurationRevision: number; generation: Control['expectedGeneration'];
+  reading: Reading | null; available: boolean; pending: boolean; uncertain: boolean; simulated: boolean;
+};

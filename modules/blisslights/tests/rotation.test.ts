@@ -1,0 +1,129 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {Rotation, type Projector} from '../src/rotation.js';
+import {selectTarget, sequence} from '../src/mac/protocol.js';
+
+const original = [11, 23, 0, 42, 139, 98, 0];
+function fixture() {
+  const db = new DatabaseSync(':memory:');
+  const light = {
+    fields: [...original], writes: [] as number[][], occupied: false, releases: 0,
+    lost: false, busy: false, expired: false, changed: false, mismatch: false, firmware: 'v001.13', reads: 0, now: 100, type: 104,
+  };
+  const device: Projector = {
+    connect() {
+      if (light.busy || light.occupied) throw new Error();
+      light.occupied = true;
+      return Promise.resolve({
+        identify() {return Promise.resolve({type: light.type, firmware: light.firmware});},
+        read() {
+          light.reads++;
+          if (light.expired && light.reads === 2) light.now = 201;
+          if (light.changed && light.reads === 3) light.fields[1] = 99;
+          if (light.lost && light.writes.length > 0) throw new Error();
+          if (light.mismatch && light.reads === 2) light.fields[0] = 31;
+          return Promise.resolve([...light.fields]);
+        },
+        write(values: readonly number[]) {light.writes.push([...values]); light.fields = [...values]; return Promise.resolve();},
+        close() {light.occupied = false; light.releases++; return Promise.resolve();},
+      });
+    },
+  };
+  const start = () => new Rotation(db, device, 'synthetic', () => light.now);
+  return {light, start, writer: start(), db};
+}
+
+void test('one verified pause and resume across disconnect and restart preserve all six other fields', async () => {
+  const {writer, light, start} = fixture();
+  const pause = await writer.run('one', 'pause', 200);
+  assert.deepEqual(pause, {rotation: 'paused', resumable: true, observedAtMs: 100});
+  assert.equal(light.occupied, false);
+  const next = start();
+  assert.deepEqual(await next.run('two', 'resume', 200), {rotation: 'rotating', resumable: false, observedAtMs: 100});
+  assert.deepEqual(light.writes, [[11, 23, 0, 42, 0, 98, 0], original]);
+  assert.equal(light.reads, 6);
+  assert.equal(light.releases, 2);
+});
+
+void test('no write on unstable, inactive, incomplete, unknown, busy or unsupported state', async () => {
+  for (const options of [{busy: true}, {mismatch: true}, {fields: [1]}, {type: 1}, {firmware: 'v002'},
+    {fields: [0,0,0,0,5,9,0]}, {fields: [1,0,0,0,1,0,0]}, {fields: [1,0,0,0,5,1,1]}]) {
+    const {writer, light} = fixture();
+    Object.assign(light, options);
+    assert.ok('code' in await writer.run('request', 'pause', 200));
+    assert.equal(light.writes.length, 0);
+    assert.equal(light.occupied, false);
+  }
+  const {writer, light} = fixture();
+  light.fields[4] = 0;
+  assert.deepEqual(await writer.run('resume', 'resume', 200), {code: 'invalid-state'});
+  assert.equal(light.writes.length, 0);
+});
+
+void test('manual edit invalidates the prior motor even if settings are later put back', async () => {
+  const {writer, light} = fixture();
+  await writer.run('one', 'pause', 200);
+  light.fields[1] = 17;
+  assert.deepEqual(await writer.run('two', 'resume', 200), {code: 'invalid-state'});
+  light.fields[1] = 23;
+  assert.deepEqual(await writer.run('three', 'resume', 200), {code: 'invalid-state'});
+  assert.equal(light.writes.length, 1);
+});
+
+void test('lost readback fences commands through restart until explicit observation, with no replay', async () => {
+  const {writer, light, start} = fixture();
+  light.lost = true;
+  const first = writer.run('one', 'pause', 200);
+  assert.deepEqual(await writer.run('other', 'refresh', 200), {code: 'unavailable'});
+  assert.deepEqual(await first, {code: 'uncertain-result'});
+  assert.equal(light.occupied, false);
+  const next = start();
+  light.lost = false;
+  assert.deepEqual(await next.run('one', 'pause', 200), {code: 'duplicate-conflict'});
+  assert.deepEqual(await next.run('two', 'resume', 200), {code: 'invalid-state'});
+  assert.deepEqual(await next.run('three', 'refresh', 200), {rotation: 'paused', resumable: true, observedAtMs: 100});
+  assert.deepEqual(await next.run('four', 'resume', 100), {code: 'expired'});
+  assert.equal(light.writes.length, 1);
+});
+
+void test('framing binds both enrollment fields across changing advertisement tails', () => {
+  const short = Buffer.from('1102110201020304', 'hex');
+  const enrolled = {id: 'unit', field: '01020304'};
+  const candidate = {id: 'unit', data: short};
+  const long = {...candidate, data: Buffer.concat([short, Buffer.alloc(27, 9)])};
+  assert.equal(selectTarget([candidate, long], enrolled).id, 'unit');
+  assert.equal(selectTarget([long], enrolled).id, 'unit');
+  for (const group of [[{...candidate, id: 'other'}], [candidate, {...long, id: 'other'}],
+      [{...candidate, data: Buffer.alloc(8)}], [{...candidate, data: Buffer.from('1102110201020305','hex')}],
+      [candidate, {...candidate, data: Buffer.from('1102110201020305','hex')}]]) {
+    assert.throws(() => selectTarget(group, enrolled));
+  }
+});
+
+void test('frozen clock and wrap cannot repeat a session sequence', context => {
+  context.mock.timers.enable({apis: ['Date'], now: 100});
+  const next = sequence(0xfffffe);
+  assert.deepEqual([next(), next(), next()], [0xfffffe, 0xffffff, 1]);
+  assert.equal(new Set(Array.from({length: 300}, next)).size, 300);
+});
+
+void test('expiry during qualification prevents a write and an altered readback cannot confirm it', async () => {
+  const {writer, light} = fixture();
+  light.expired = true;
+  assert.deepEqual(await writer.run('slow', 'pause', 200), {code: 'expired'});
+  assert.equal(light.writes.length, 0);
+  assert.equal(light.occupied, false);
+  light.reads = 0;
+  light.expired = false;
+  light.changed = true;
+  assert.deepEqual(await writer.run('changed', 'pause', 400), {code: 'uncertain-result'});
+  assert.equal(light.writes.length, 1);
+  assert.equal(light.occupied, false);
+  // The app can take the released connection. A fresh observation cannot restore an edited effect.
+  light.busy = true;
+  assert.deepEqual(await writer.run('app', 'refresh', 400), {code: 'unavailable'});
+  light.busy = false;
+  assert.deepEqual(await writer.run('observe', 'refresh', 400), {rotation: 'paused', resumable: false, observedAtMs: 201});
+  assert.equal(light.writes.length, 1);
+});

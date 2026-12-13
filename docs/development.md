@@ -3853,3 +3853,13 @@ lint, and `node scripts/native-test.mjs test:companions:built`. The existing
 Companions CI suite exercises the Messages and Responses adapters against
 synthetic registered device records and guarded dispatches. These checks use no
 hosted model or physical device.
+
+## Sky Lite rotation checks
+
+Use Node 24 and npm ci. Run npm run build, npm run typecheck and npm run lint:js.
+Run the npm scripts test:blisslights:built, test:events:built, test:sdk:built,
+test:runtime:built, test:runtime:scenarios:built, test:runtime-dashboard:built,
+test:blisslights:browser, check:workflow and test:workflow. Apply the Mac or PC
+test rules above. The modules group exercises the writer with synthetic packets
+and temporary storage. Dashboard shard 3 exercises the operator page. Neither
+needs a Bluetooth adapter, enrollment or installation.

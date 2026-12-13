@@ -54,6 +54,7 @@ const ENTITY_ID_PATTERNS: Readonly<Record<string, RegExp>> = {
 
 const DEVICE_VIEW_OWNERS: Readonly<Record<string, string>> = {
   'lifx-light': 'bunny/modules/lifx',
+  'blisslights-state': 'bunny/modules/blisslights',
   'microduck-state': 'bunny/modules/microduck',
   'music-lighting-device': 'bunny/modules/nanoleaf',
   'nanoleaf-animations': 'bunny/modules/nanoleaf',

@@ -185,6 +185,9 @@ jobs:
       - name: MicroDuck simulator module
         if: contains(fromJSON(needs.select.outputs.groups), 'modules')
         run: npm run test:microduck:built
+      - name: Sky Lite rotation and Mac helper
+        if: contains(fromJSON(needs.select.outputs.groups), 'modules')
+        run: npm run test:blisslights:built
       - if: contains(fromJSON(needs.select.outputs.groups), 'runtime')
         run: npm run test:roborock:consumer:built
       - if: contains(fromJSON(needs.select.outputs.groups), 'runtime')

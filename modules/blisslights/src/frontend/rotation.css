@@ -1,0 +1,6 @@
+.sky-lite { max-width: 40rem; padding: 1rem; color: var(--text-primary); }
+.sky-lite-status { display: grid; gap: .4rem; border-inline-start: 3px solid currentColor; padding-inline: 1rem; margin-block: 1.5rem; }
+.sky-lite-status strong { font-size: 1.5rem; }
+.sky-lite-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+.sky-lite-actions button { padding: .65rem .9rem; border-radius: .5rem; }
+.sky-lite-actions span { order: 1; flex-basis: 100%; overflow-wrap: anywhere; }

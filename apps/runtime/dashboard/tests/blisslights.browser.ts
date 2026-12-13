@@ -1,0 +1,34 @@
+import {expect} from 'playwright/test';
+import {runJourney, viewport} from './journey-runner.ts';
+import {feed} from './harness.ts';
+import {worldClock} from './world-clock.ts';
+
+const clock = worldClock();
+await runJourney('Sky Lite rotation', {clock, blisslights: true}, async (run, world) => {
+  const context = await run.newContext({viewport: viewport.phone});
+  const page = await run.page(context, 'controls');
+  run.step('Open the projector before any reading');
+  await clock.install(page);
+  await page.goto(world.url + '/#/module/blisslights/controls');
+  await feed(page, 'connected');
+  const panel = page.getByRole('region', {name: 'Projector controls'});
+  const button = (name: string) => panel.getByRole('button', {name, exact: true});
+  await expect(panel).toContainText('No reading yet');
+  await expect(button('Pause rotation')).toBeDisabled();
+  await button('Refresh').click();
+  await expect(panel).toContainText('Rotating');
+  await clock.advance(3200);
+  await expect(panel).toContainText(/Observed [3-9] seconds ago/);
+  run.step('Pause and resume the same effect');
+  await button('Pause rotation').click();
+  await expect(panel).toContainText('Paused');
+  await button('Resume rotation').click();
+  await expect(panel).toContainText('Rotating');
+  run.step('Let the reading age and refresh again');
+  await clock.advance(121000);
+  await expect(panel).toContainText('Stale');
+  await expect(button('Pause rotation')).toBeDisabled();
+  await button('Refresh').click();
+  await expect(button('Pause rotation')).toBeEnabled();
+  await expect(panel).not.toContainText('Stale');
+});
