@@ -3856,10 +3856,14 @@ hosted model or physical device.
 
 ## Sky Lite rotation checks
 
-Use Node 24 and npm ci. Run npm run build, npm run typecheck and npm run lint:js.
-Run the npm scripts test:blisslights:built, test:events:built, test:sdk:built,
-test:runtime:built, test:runtime:scenarios:built, test:runtime-dashboard:built,
-test:blisslights:browser, check:workflow and test:workflow. Apply the Mac or PC
-test rules above. The modules group exercises the writer with synthetic packets
-and temporary storage. Dashboard shard 3 exercises the operator page. Neither
-needs a Bluetooth adapter, enrollment or installation.
+Use Node 24 and `npm ci`. Run `npm run build`, `npm run typecheck` and
+`npm run lint:js`. Apply the Mac or PC test rules above to these npm scripts.
+
+- `test:blisslights:built` and `test:blisslights:browser`
+- `test:events:built`, `test:sdk:built`, `test:runtime:built`,
+  `test:runtime:scenarios:built` and `test:runtime-dashboard:built`
+- `check:workflow` and `test:workflow`
+
+The modules group exercises the writer with synthetic packets and temporary
+storage. Dashboard shard 3 exercises the operator page. Neither needs a
+Bluetooth adapter, enrollment or installation.
