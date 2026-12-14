@@ -902,7 +902,7 @@ it('preserves painted blacks and relative levels through zero and later motion f
   const w = await open({section: {bulbs: [manualBeam]}});
   await w.clock.advance(1);
   const design = {...moving, effect: 'scroll', colors: moving.colors.map((_, i) =>
-    i === 1 ? '#000000' : i === 2 ? '#400000' : i % 2 ? '#008000' : '#800000')};
+    i === 1 ? '#000000' : i === 2 ? '#400000' : i % 2 !== 0 ? '#008000' : '#800000')};
   const levels = () => w.network.state().bulbs[BEAM.address]?.zones?.slice(0, 3).map(z => z.brightness);
   for (const action of ['apply', 'play']) {
     accepted(await w.send(patternRequest(w, action, design)));
