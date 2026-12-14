@@ -69,7 +69,7 @@ const KEEP = ['vendor', 'product', 'firmwareMajor', 'firmwareMinor'] as const;
 
 /**
  * Converts the old host's `lifx` block, with each bulb's mode from `modes`, into this module's section. A bulb keeps its
- * address and model evidence; a qualified bulb keeps its mode as `initialMode` (Free when `modes` has none); a bulb
+ * address and model evidence; a qualified A19 keeps its mode as `initialMode` (Free when `modes` has none); a bulb
  * keeps its status caps only when both it and the block configured status, as the old host painted only then; and the
  * queue bounds carry over. The controller and source IDs and the status feed are not needed: the module publishes as
  * itself and follows the core's sessions. A device ID that is not a routing ID is renamed, and the rename is reported.
@@ -95,7 +95,7 @@ export function convertLegacyConfiguration(block: unknown, modes: ReadonlyMap<st
       const {brightnessCapPercent = 50, quietCapPercent = 20} = legacy.status;
       if (typeof brightnessCapPercent === 'number' && typeof quietCapPercent === 'number') bulb.status = {brightnessCapPercent, quietCapPercent};
     }
-    if (qualified(bulb)) bulb.initialMode = NATIVE[modes.get(legacy.deviceId) ?? 'Free'];
+    if (qualified(bulb) && bulb.product === 27) bulb.initialMode = NATIVE[modes.get(legacy.deviceId) ?? 'Free'];
     bulbs.push(bulb);
   }
   const section: Conversion['section'] = {bulbs};

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import type {Socket} from 'node:dgram';
 import {EventEmitter} from 'node:events';
-import {decodeState, encodeColor, encodePower, UdpTransport, type Hsbk} from '../src/protocol.js';
+import {decodeState, encodeColor, encodePower, encodeZoneBrightness, UdpTransport, type Hsbk} from '../src/protocol.js';
 import {BulbQueue} from '../src/queue.js';
 import {it, manualClock} from './support.js';
 
@@ -153,4 +153,65 @@ it('the queue drives the UDP adapter through fake sockets without native traffic
   assert.deepEqual(sockets.map(socket => firstPacket(socket).readUInt16LE(32)), [101, 102]);
   assert.ok(sockets.every(socket => socket.closed));
   await queue.close();
+});
+
+it('Beam queues one immediate extended update with every zone preserved, then the next job', async () => {
+  const clock = manualClock();
+  const sent: Buffer[] = [];
+  const zones = Buffer.from('0300000003' + '01000200409cac0d' + 'ffff3412204e8813' + '5555ffff0000dc05' + '00'.repeat(79 * 8), 'hex');
+  const queue = new BulbQueue({
+    now: clock.now, scheduler: clock.scheduler, multizone: true,
+    transport: new UdpTransport({address: peer.address, socketFactory: () => {
+      const socket = new FakeSocket();
+      socket.send = packet => {
+        sent.push(packet);
+        const read = packet.readUInt16LE(32) === 511;
+        queueMicrotask(() => { socket.emit('message', response(packet, read ? 512 : 45, read ? zones : Buffer.alloc(0)), peer); });
+      };
+      return asSocket(socket);
+    }}),
+  });
+  const brightness = queue.run({kind: 'brightness', percent: 50});
+  const power = queue.run({kind: 'power', on: false});
+  assert.equal((await brightness)?.effect, 'sent');
+  assert.equal((await power)?.effect, 'sent');
+  assert.deepEqual(sent.map(frame => [frame.readUInt16LE(32), frame[22], frame.length]), [[511, 0, 36], [510, 2, 700], [21, 2, 38]]);
+  assert.equal(sent[1]?.subarray(36).toString('hex'),
+    '0000000001000003' + '010002000080ac0d' + 'ffff341200408813' + '5555ffff0000dc05' + '00'.repeat(79 * 8));
+  await queue.close();
+});
+
+it('a partial, oversized, malformed or expired zone reply cannot begin a write', async () => {
+  const clock = manualClock();
+  for (const [length, total, start, count, expired] of [
+    [660, 1, 0, 1, false], [661, 0, 0, 0, false], [661, 61, 0, 60, false], [661, 83, 0, 83, false],
+    [661, 61, 1, 61, false], [661, 61, 0, 61, true],
+  ] as const) {
+    let now = 0, begun = false;
+    const packets: number[] = [];
+    const queue = new BulbQueue({multizone: true, now: () => now, scheduler: clock.scheduler, transport: {
+      close() {},
+      exchange(type) {
+        packets.push(type);
+        const data = Buffer.alloc(length);
+        data.writeUInt16LE(total);
+        data.writeUInt16LE(start, 2);
+        data[4] = count;
+        if (expired) now = 2;
+        return Promise.resolve(data);
+      },
+    }});
+    const result = await queue.run({kind: 'brightness', percent: 75}, {deadlineMs: 2, beforeWrite: () => { begun = true; return true; }});
+    assert.equal(result?.effect, 'none');
+    assert.equal(result?.failure, expired ? 'expired' : 'unreachable');
+    assert.equal(begun, false);
+    assert.deepEqual(packets, [511]);
+    await queue.close();
+  }
+});
+
+it('raising an all-dark Beam keeps its colors and assigns each zone the requested level', () => {
+  const dark = {brightness: 0, hue: 1, saturation: 2, kelvin: 3500};
+  const update = encodeZoneBrightness([dark, {...dark, hue: 3}], 100);
+  assert.equal(update.subarray(8, 24).toString('hex'), '01000200ffffac0d03000200ffffac0d');
 });

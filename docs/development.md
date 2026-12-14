@@ -2493,6 +2493,14 @@ never the real default under a developer's home.
 
 ## LIFX module checks
 
+For [#319](https://github.com/jimmie-potts/agent-device-hub/issues/319), the module
+suite checks Beam qualification, the extended brightness packet, and missing
+reads and acknowledgments. After the build, run
+`node scripts/native-test.mjs test:runtime:built` for the MCP device lookup and
+`node apps/runtime/dashboard/tests/lighting.browser.ts` for the controls and
+simulated write. The runtime unit suite and dashboard controls journey already
+include these tests. They use only synthetic devices.
+
 Hub #928 copies the LIFX controller into the runtime module `modules/lifx`, under
 the [strict profile](#strict-profile-for-new-code) and the module boundary. Its
 [README](../modules/lifx/README.md) records the provenance and maps each copied

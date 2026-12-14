@@ -7,7 +7,7 @@ export type {LifxBulbConfig, LifxConfig, NativeMode, StatusCaps} from './configu
 export {convertLegacyConfiguration, readLegacyModes, routingIdOf} from './conversion.js';
 export type {Conversion, LegacyMode} from './conversion.js';
 export {
-  DEVICE_SCHEMA, KELVIN, LIFX_COLOR_SET_SCHEMA, LIFX_LIGHT_SCHEMA, LIFX_TEMPERATURE_SET_SCHEMA, lifxSchemas, lifxValidator, OUTCOME_SCHEMA,
+  DEVICE_SCHEMA, KELVIN, LIFX_COLOR_SET_SCHEMA, LIFX_LIGHT_SCHEMA, LIFX_ZONE_SCHEMA, LIFX_TEMPERATURE_SET_SCHEMA, lifxSchemas, lifxValidator, OUTCOME_SCHEMA,
   registerLifxFamilies,
 } from './families.js';
 export type {LifxColorSetRequest, LifxLight, LifxTemperatureSetRequest} from './families.js';

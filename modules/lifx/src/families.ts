@@ -8,6 +8,7 @@ import {registerCoreFamilies} from '@jimmie-potts/event-contracts/v2/families';
 
 export const LIFX_LIGHT_SCHEMA = `${SCHEMA_BASE}lifx-light/2.0`;
 export const LIFX_LIGHT_LIMITS_SCHEMA = `${SCHEMA_BASE}lifx-light/2.1`;
+export const LIFX_ZONE_SCHEMA = `${SCHEMA_BASE}lifx-light/2.2`;
 export const LIFX_COLOR_SET_SCHEMA = `${SCHEMA_BASE}lifx-color-set/2.0`;
 export const LIFX_TEMPERATURE_SET_SCHEMA = `${SCHEMA_BASE}lifx-temperature-set/2.0`;
 export const DEVICE_SCHEMA = `${SCHEMA_BASE}device/2.0`;
@@ -19,7 +20,7 @@ export const KELVIN = {minimum: 1500, maximum: 9000} as const;
 /** `org.bunny.lifx-light.updated`: one bulb's color capabilities and its last color reading. */
 export type LifxLight = {
   id: string; revision: number;
-  capabilities: {color: {supported: boolean}; temperature: {supported: false} | {supported: true; minimum: number; maximum: number}};
+  capabilities: {multizone?: true; zoneCount?: {status: 'unknown'} | {status: 'known'; value: number}; color: {supported: boolean}; temperature: {supported: false} | {supported: true; minimum: number; maximum: number}};
   observed: {status: 'unknown'} | {status: 'known'; observedAtMs: number; hue: number; saturation: number; brightness: number; kelvin: number};
 };
 export type LifxColorSetRequest = {requestId: string; hue: number; saturation: number; expectedConfigurationRevision?: number; expectedGeneration?: {epoch: string; sequence: number}};
@@ -35,15 +36,22 @@ const command = (id: string, description: string, required: string[], properties
 });
 
 const kelvin = {type: 'integer', ...KELVIN};
-const lightSchema = (id: string, ranged: boolean): object => ({
+const lightSchema = (id: string, ranged: boolean, zones = false): object => ({
     $schema: 'https://json-schema.org/draft/2020-12/schema', $id: id,
     description: 'State: one LIFX bulb\'s color capabilities and its last color reading (Hub #928), beside its device record. The subject is the bulb\'s routing ID. Only a LightGet answer is a reading: hue in degrees, saturation and brightness in percent and kelvin as the bulb reported them. It carries no address.',
     type: 'object', additionalProperties: false, required: ['id', 'revision', 'capabilities', 'observed'],
     properties: {
       id: block('routingId'), revision: block('revision'),
       capabilities: {
-        type: 'object', additionalProperties: false, required: ['color', 'temperature'],
+        type: 'object', additionalProperties: false, required: ['color', 'temperature', ...(zones ? ['multizone', 'zoneCount'] : [])],
         properties: {
+          ...zones ? {
+            multizone: {const: true},
+            zoneCount: {oneOf: [block('unknown'), {
+              type: 'object', additionalProperties: false, required: ['status', 'value'],
+              properties: {status: {const: 'known'}, value: {type: 'integer', minimum: 1, maximum: 82}},
+            }]},
+          } : {},
           color: {type: 'object', additionalProperties: false, required: ['supported'], properties: {supported: {type: 'boolean'}}},
           temperature: {oneOf: [unsupported, {
             type: 'object', additionalProperties: false, required: ['supported', 'minimum', 'maximum'],
@@ -64,6 +72,7 @@ const lightSchema = (id: string, ranged: boolean): object => ({
 /** The module's payload schemas by `dataschema`. They reference the shared blocks and the device family's command guards. */
 export const lifxSchemas: Readonly<Record<string, object>> = {
   [LIFX_LIGHT_SCHEMA]: lightSchema(LIFX_LIGHT_SCHEMA, false),
+  [LIFX_ZONE_SCHEMA]: lightSchema(LIFX_ZONE_SCHEMA, true, true),
   [LIFX_LIGHT_LIMITS_SCHEMA]: lightSchema(LIFX_LIGHT_LIMITS_SCHEMA, true),
   [LIFX_COLOR_SET_SCHEMA]: command(LIFX_COLOR_SET_SCHEMA,
     'Command: set a qualified LIFX bulb\'s hue in degrees and saturation in percent (Hub #928), from the lifx-light 1.0.0 profile\'s lifx.color.set. The module reads the bulb, keeps its brightness and kelvin and writes one absolute color; it never turns the bulb on. The subject names the bulb.',
@@ -85,6 +94,7 @@ function lightReading(message: Message): string | undefined {
 
 const FAMILIES: Readonly<Record<string, {kind: Message['kind']; type: string; check: PayloadCheck}>> = {
   [LIFX_LIGHT_SCHEMA]: {kind: 'state', type: 'org.bunny.lifx-light.updated', check: lightReading},
+  [LIFX_ZONE_SCHEMA]: {kind: 'state', type: 'org.bunny.lifx-light.updated', check: lightReading},
   [LIFX_LIGHT_LIMITS_SCHEMA]: {kind: 'state', type: 'org.bunny.lifx-light.updated', check: lightReading},
   [LIFX_COLOR_SET_SCHEMA]: {kind: 'command', type: 'org.bunny.lifx-color.set.requested', check: message => routed(message)},
   [LIFX_TEMPERATURE_SET_SCHEMA]: {kind: 'command', type: 'org.bunny.lifx-temperature.set.requested', check: message => routed(message)},

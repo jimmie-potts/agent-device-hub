@@ -18,7 +18,7 @@ export type LifxBulbConfig = {
   id: string;
   /** Its unicast IPv4 address. It never appears in a message, a log record or health. */
   address: string;
-  /** The model evidence. Only LIFX A19 vendor 1, product 27 on firmware 2.90 is qualified; any other bulb gets no controls. */
+  /** The model evidence. Vendor 1 products 27 and 38 on firmware 2.90 are qualified; any other bulb gets no controls. */
   vendor?: number;
   product?: number;
   firmwareMajor?: number;
@@ -54,9 +54,9 @@ const onlyKeys = (value: Readonly<Record<string, unknown>>, keys: ReadonlySet<st
 const refuse = (detail: string): ErrorBody => errorBody('invalid-request', {detail});
 const isMode = (value: unknown): value is NativeMode => NATIVE_MODES.some(mode => mode === value);
 
-/** Whether the model evidence names the one qualified bulb, LIFX A19 vendor 1, product 27, firmware 2.90 (#17). */
+/** Qualification is specific to the A19 (#17) and Beam (#319) on this firmware. */
 export const qualified = (bulb: Pick<LifxBulbConfig, (typeof EVIDENCE)[number]>): boolean =>
-  bulb.vendor === 1 && bulb.product === 27 && bulb.firmwareMajor === 2 && bulb.firmwareMinor === 90;
+  bulb.vendor === 1 && (bulb.product === 27 || bulb.product === 38) && bulb.firmwareMajor === 2 && bulb.firmwareMinor === 90;
 
 /** Whether `id` is a routing ID the runtime and the device family accept. */
 export const routingId = (id: unknown): id is string => typeof id === 'string' && id.length <= 128 && ROUTING_ID.test(id);

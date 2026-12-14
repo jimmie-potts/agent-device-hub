@@ -23,7 +23,7 @@ export const PENDANT = {
   id: 'pendant-1', address: '192.0.2.40', vendor: 1, product: 27, firmwareMajor: 2, firmwareMinor: 90,
   status: {brightnessCapPercent: 50, quietCapPercent: 20},
 } as const;
-/** The Beam: product 38 is LIFX Beam, which is not qualified (#319), so it gets no controls. */
+/** The Beam: firmware 3.70 is unqualified for product 38 (#319), so it gets no controls. */
 export const BEAM = {id: 'beam', address: '192.0.2.41', vendor: 1, product: 38, firmwareMajor: 3, firmwareMinor: 70} as const;
 export const SECTION = {bulbs: [PENDANT, BEAM]};
 
@@ -327,7 +327,7 @@ export class World {
 
   /** The module's published records of one bulb, of one family, oldest first. */
   records<T>(family: 'device' | 'lifx-light', id: string): T[] {
-    return this.published.filter(message => message.dataschema === `https://bunny.invalid/events/${family}/2.0` && message.subject === id)
+    return this.published.filter(message => message.dataschema.startsWith(`https://bunny.invalid/events/${family}/2.`) && message.subject === id)
       .map(message => message.data as T);
   }
 

@@ -8,7 +8,7 @@ import type {ObservationBasis} from '@jimmie-potts/event-contracts/v2/assistant-
 import type {AssistantDispatch} from '@jimmie-potts/event-contracts/v2/assistant';
 import type {BrightnessSetRequest, DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import {createCompanionsModule} from '@jimmie-potts/companions';
-import {lifxSchemas} from '@jimmie-potts/lifx';
+import {createLifxModule, lifxSchemas, SimulatedLifx} from '@jimmie-potts/lifx';
 import {NANOLEAF_LINES_DEVICE} from '@jimmie-potts/event-contracts/v2/nanoleaf-shows';
 import {nanoleafSchemas, registration as nanoleafRegistration} from '@jimmie-potts/nanoleaf';
 import {pixooOwnSchemas, registration as pixooRegistration} from '@jimmie-potts/pixoo';
@@ -514,4 +514,25 @@ it('a real Conversation tool turn and MCP use the same writer and tracked admiss
   await waitFor(() => toolReceipts.length === 2 && companions.inspectAssistant()?.tasks[0]?.status === 'succeeded', 9000);
   assert.match(toolReceipts[1] ?? '', /^refused: revision-conflict/u);
   assert.equal(writes.length, 2, 'the same designated writer took exactly one request per admitted caller');
+});
+
+it('MCP lookup exposes only the four manual actions on a qualified Beam without the LAN address', async context => {
+  const clock = manualClock(1_700_000_000_000);
+  const beam = {id: 'beam', address: '192.0.2.41', vendor: 1, product: 38, firmwareMajor: 2, firmwareMinor: 90};
+  const files = await edgeConfig(context, [operator, reader], {mcp: true, modules: {lifx: {bulbs: [beam]}}});
+  const bulbs = new SimulatedLifx();
+  const {runtime} = await run(context, {
+    modules: [createCoreModule(), createLifxModule({transport: bulbs})],
+    configFile: files.config, clock, scheduler: clock.scheduler, edge: {schemas: lifxSchemas},
+  });
+  clock.advance(1);
+  await flush();
+  const caller = await client(context, runtime.url, operator.token);
+  const result = await caller.callTool({name: 'core_device_lookup', arguments: {target: 'id:beam'}});
+  assert.equal(result.isError, false);
+  const devices = (result.structuredContent as {data: {result: {devices: {id: string; actions: string[]}[]}}}).data.result.devices;
+  assert.deepEqual(devices.map(device => device.id), ['beam']);
+  assert.deepEqual(devices[0]?.actions.slice().sort(), ['brightness-set', 'lifx-color-set', 'lifx-temperature-set', 'power-set']);
+  assert.equal(JSON.stringify(result).includes(beam.address), false);
+  assert.ok(bulbs.state().packets.every(packet => packet.type === 101 || packet.type === 511));
 });
