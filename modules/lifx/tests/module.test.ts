@@ -898,3 +898,112 @@ it('stops after a later unacknowledged frame and never resumes on recovery', asy
   assert.equal(w.packets(BEAM.address, PACKET.setZones), 3);
   assert.equal((await w.send(patternRequest(w, 'restore'))).status, 'rejected');
 });
+it('preserves painted blacks and relative levels through zero and later motion frames', async () => {
+  const w = await open({section: {bulbs: [manualBeam]}});
+  await w.clock.advance(1);
+  const design = {...moving, effect: 'scroll', colors: moving.colors.map((_, i) =>
+    i === 1 ? '#000000' : i === 2 ? '#400000' : i % 2 ? '#008000' : '#800000')};
+  const levels = () => w.network.state().bulbs[BEAM.address]?.zones?.slice(0, 3).map(z => z.brightness);
+  for (const action of ['apply', 'play']) {
+    accepted(await w.send(patternRequest(w, action, design)));
+    await w.clock.advance(1);
+    for (const percent of [0, 20]) {
+      accepted(await w.send(command.brightness(BEAM.id, percent)));
+      await w.clock.advance(1);
+      const peak = Math.round(65535 * percent / 100);
+      const expected = [peak, 0, Math.round(peak / 2)];
+      assert.deepEqual(levels(), expected);
+      await w.clock.advance(500);
+      assert.deepEqual(levels(), expected);
+    }
+  }
+});
+
+it('a lost frame acknowledgment invalidates an already queued replacement before its turn', async () => {
+  const w = await open({section: {bulbs: [manualBeam]}});
+  await w.clock.advance(1);
+  accepted(await w.send(patternRequest(w, 'play', moving)));
+  await w.clock.advance(1);
+  w.network.loseNextAcknowledgment(BEAM.address);
+  await w.clock.advance(140);
+  assert.equal(w.packets(BEAM.address, PACKET.setZones), 2);
+  accepted(await w.send(patternRequest(w, 'apply', moving), {requestId: 'late-apply'}));
+  await w.clock.advance(1000);
+  assert.equal(outcome(w, 'late-apply')?.result, 'failed');
+  assert.equal(w.packets(BEAM.address, PACKET.setZones), 2);
+  assert.deepEqual(w.records<LifxLight>('lifx-light', BEAM.id).at(-1)?.pattern, {phase: 'uncertain', canRestore: false});
+});
+
+it('an outage during a manual color read retires playback even after the Beam comes back', async () => {
+  const w = await open({section: {bulbs: [manualBeam]}});
+  await w.clock.advance(1);
+  accepted(await w.send(patternRequest(w, 'play', moving)));
+  await w.clock.advance(1);
+  w.network.offline(BEAM.address);
+  accepted(await w.send(command.color(BEAM.id, 92, 70), {requestId: 'manual-offline'}));
+  await w.clock.advance(1010);
+  assert.equal(outcome(w, 'manual-offline')?.result, 'failed');
+  w.network.online(BEAM.address);
+  await w.clock.advance(60_000);
+  assert.equal(w.packets(BEAM.address, PACKET.setZones), 1);
+  assert.deepEqual(w.records<LifxLight>('lifx-light', BEAM.id).at(-1)?.pattern, {phase: 'unavailable', canRestore: false});
+});
+
+it('an expired replacement preserves the old run and an unchanged revision has stable evidence', async () => {
+  const network = new SimulatedLifx();
+  let blocked = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {release = resolve;});
+  const transport: LifxNetwork = {connect: address => ({
+    close() {},
+    async exchange(type, payload, expected, signal) {
+      const reply = await network.exchange(address, type, payload, expected, signal);
+      if (blocked && type === PACKET.getZones) await gate;
+      return reply;
+    },
+  })};
+  const w = await open({network, transport, section: {bulbs: [manualBeam]}});
+  await w.clock.advance(1);
+  accepted(await w.send(patternRequest(w, 'play', moving)));
+  await w.clock.advance(1);
+  const first = await synced(w, BEAM.id);
+  await w.clock.advance(300);
+  assert.deepEqual(await synced(w, BEAM.id), first);
+  blocked = true;
+  await w.clock.advance(110);
+  accepted(await w.send(patternRequest(w, 'apply', moving), {requestId: 'expired-apply', timeoutMs: 200}));
+  await w.clock.advance(220);
+  release();
+  await w.clock.advance(1);
+  assert.equal((outcome(w, 'expired-apply')?.error as {code?: string})?.code, 'expired');
+  assert.deepEqual(w.records<LifxLight>('lifx-light', BEAM.id).at(-1)?.pattern, {phase: 'playing', canRestore: true});
+  const paused = w.packets(BEAM.address, PACKET.setZones);
+  await w.clock.advance(300);
+  assert.ok(w.packets(BEAM.address, PACKET.setZones) > paused);
+});
+
+it('refuses a dim racing the first Play acknowledgment, then scales the acknowledged run', async () => {
+  const network = new SimulatedLifx();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {release = resolve;});
+  const transport: LifxNetwork = {connect: address => ({
+    close() {},
+    async exchange(type, payload, expected, signal) {
+      const reply = await network.exchange(address, type, payload, expected, signal);
+      if (type === PACKET.setZones) await gate;
+      return reply;
+    },
+  })};
+  const w = await open({network, transport, section: {bulbs: [manualBeam]}});
+  await w.clock.advance(1);
+  accepted(await w.send(patternRequest(w, 'play', moving)));
+  await w.clock.advance(1);
+  const busy = await w.send(command.brightness(BEAM.id, 17));
+  assert.equal(busy.status === 'rejected' && busy.error.error.code, 'capacity');
+  release();
+  await w.clock.advance(1);
+  accepted(await w.send(command.brightness(BEAM.id, 17)));
+  await w.clock.advance(300);
+  assert.deepEqual(w.records<LifxLight>('lifx-light', BEAM.id).at(-1)?.pattern, {phase: 'playing', canRestore: true});
+  assert.ok(w.packets(BEAM.address, PACKET.setZones) > 2);
+});

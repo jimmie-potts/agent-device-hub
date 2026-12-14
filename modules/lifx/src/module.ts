@@ -154,7 +154,7 @@ function outcomeOf(requestId: string, attempt: Attempt): CompletedOutcome {
     return {requestId, result: Outcome.uncertain, evidence: Outcome.none, error: errorBody('uncertain-result', {detail: 'the write went out and the bulb did not acknowledge it'}).error};
   }
   const failed = (code: ErrorCode, detail: string): CompletedOutcome => ({requestId, result: Outcome.failed, evidence: Outcome.none, error: errorBody(code, {detail}).error});
-  if (attempt.failure === 'changed') return failed('revision-conflict', 'The Beam changed. Refresh before drawing again.');
+  if (attempt.failure === 'stale' || attempt.failure === 'changed') return failed('revision-conflict', 'The Beam changed. Refresh before drawing again.');
   if (attempt.failure === 'cancelled') return failed('cancelled', 'the module stopped before the command reached the bulb');
   if (attempt.failure === 'expired') return failed('expired', 'the command\'s deadline passed before it reached the bulb');
   return failed('unavailable', 'the bulb did not answer');
@@ -453,8 +453,10 @@ class LifxRun {
     if (!this.#supports(bulb, family, data)) return errorBody('unsupported-capability', {detail: 'the bulb does not offer this operation'});
     if (bulb.queue === undefined) return errorBody('unavailable', {detail: LEASE_REASONS[bulb.leaseRefusal ?? Outcome.failed].detail});
     if (this.#closing) return errorBody('unavailable', {detail: 'the LIFX module is stopping'});
+    if (bulb.multizone && (family === 'brightness-set' || family === 'lifx-pattern-control') && bulb.pending.size > 0) {
+      return errorBody('capacity', {detail: 'A Beam command is still pending.'});
+    }
     if (family === 'lifx-pattern-control') {
-      if (bulb.pending.size > 0) return errorBody('capacity', {detail: 'A Beam command is still pending.'});
       const intent = data as PatternControl & {requestId: string};
       if (intent.action !== 'stop' && bulb.availability !== 'available') return errorBody('unavailable');
       if ('pattern' in intent && intent.pattern.colors.length !== bulb.zoneCount) return errorBody('revision-conflict');
@@ -465,6 +467,7 @@ class LifxRun {
     if (reservation === undefined) return errorBody('capacity', {detail: 'the bulb\'s queue is full'});
 
     // Store the accepted command before replying, with the record that shows it pending.
+    const admittedGeneration = bulb.generationSequence;
     const key = `${command.source} ${requestId}`;
     const before = {configurationRevision: bulb.configurationRevision, desired: bulb.desired};
     const refused = await this.#transaction(add => {
@@ -483,7 +486,7 @@ class LifxRun {
       reservation.release();
       return errorBody(refused, {detail: refused === 'capacity' ? 'the module\'s store is full' : 'the module could not store the command'});
     }
-    this.#track(this.#carryOut(bulb, family, command, reservation));
+    this.#track(this.#carryOut(bulb, family, command, reservation, admittedGeneration));
     return {status: 'accepted'};
   }
 
@@ -511,7 +514,7 @@ class LifxRun {
   }
 
   /** The accepted command's work, in its bulb's turn, and its outcome, stored with the records it changes. */
-  async #carryOut(bulb: Bulb, family: CommandFamily, command: Command<Record<string, unknown>>, reservation: Reservation): Promise<void> {
+  async #carryOut(bulb: Bulb, family: CommandFamily, command: Command<Record<string, unknown>>, reservation: Reservation, admittedGeneration: number): Promise<void> {
     const {log, trace} = this.#context;
     const {store} = this;
     const {requestId} = command.data;
@@ -554,8 +557,10 @@ class LifxRun {
           ? bulb.player.turn({action: 'dim', percent: Number(command.data.percent)}, now) : undefined;
       const operation = turn?.operation ?? (family === 'lifx-pattern-control' ? undefined : operationOf(family, command.data));
       if (!operation) throw new Error('missing Beam operation');
-      attempt = await reservation.run(operation, {...within, beforeWrite});
+      const current = (): boolean => !turn || (bulb.generationSequence === admittedGeneration && bulb.availability === 'available');
+      attempt = await reservation.run(operation, {...within, beforeWrite, current});
       if (turn) turn.finish(attempt);
+      else if (bulb.multizone && attempt.failure === 'unreachable') bulb.player.clear('unavailable');
       else if (bulb.multizone && attempt.effect !== 'none') bulb.player.clear();
       if (family === 'lifx-pattern-control' && command.data.action === 'stop' && attempt.failure === undefined) {
         call?.end();
@@ -604,7 +609,8 @@ class LifxRun {
     if (this.#closing) return;
     if (attempt.failure === 'unrecorded') {this.#scheduleFrame(bulb, parent); return;}
     frame.finish(attempt);
-    this.#observe(bulb, attempt, 'pattern', undefined, call.context);
+    // Keep the public transmission tied to its published revision between frames.
+    this.#observe(bulb, attempt, bulb.player.playing ? undefined : 'pattern', undefined, call.context);
     if (!bulb.player.playing) await this.#publish(bulb, true, call.context);
     else this.#scheduleFrame(bulb, parent);
   }

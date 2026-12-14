@@ -733,7 +733,7 @@ the result or use **Undo** to go back.
 
 Choose **Chase**, **Fade** or **Scroll** for the selected range. **Preview
 motion** runs in this browser. **Save copy** stores a named design in the
-core's private library, shared across dashboards. Reopen one to update it or
+core's private library of up to 24 designs, shared across dashboards. Reopen one to update it or
 give it another name to keep both. Neither action changes the light.
 
 **Apply** sends the painted colors once. **Play** starts motion at the

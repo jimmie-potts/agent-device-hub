@@ -132,7 +132,9 @@ inclusive range. The module waits at least 125 ms after a completed frame
 and samples elapsed time on the next turn. Busy turns skip frames. It reads
 power and every zone before each write. Stop freezes the last frame, and
 Restore checks that it still matches before replacing it with the original.
-Dimming scales the pattern. Power, color or temperature changes, an unexpected
+Dimming uses a fixed scale for the design, so dimming to zero and back
+preserves black zones and relative levels. Pattern and brightness commands
+refuse with `capacity` while a prior Beam command is still pending. Power, color or temperature changes, an unexpected
 reading, a missing reply or restart retire the pattern. The module never
 retries an unacknowledged zone write or starts playback on reconnect.
 

@@ -423,7 +423,9 @@ export class Gateway {
     if (method === 'POST' && commandFamily !== undefined) {
       noQuery();
       needs('control');
-      const input = actionInput(await readBody(request));
+      // A full library can contain 24 designs of 82 zones each, plus their UTF-8 names.
+      const maximum = commandFamily === 'beam-library-set' && principal.kind === 'browser' ? 32_768 : MAX_BODY_BYTES;
+      const input = actionInput(await readBody(request, maximum));
       const answer = await this.#dispatch(principal, commandFamily, input, request);
       return 'error' in answer ? json(statusOf(answer.error.code), answer) : json(200, {schema: 'command-reply/2.0', ...answer});
     }

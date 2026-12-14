@@ -9,16 +9,18 @@ type Session = {
   expected: Hsbk[];
   power: boolean;
   design: BeamPattern;
+  colors: string[];
+  peak: number;
   started: number;
   level: number;
 };
 
-function hsbk(hex: string, level: number, kelvin: number): Hsbk {
+function hsbk(hex: string, level: number, kelvin: number, peak: number): Hsbk {
   const [r = 0, g = 0, b = 0] = rgb(hex);
   const max = Math.max(r, g, b), diff = max - Math.min(r, g, b);
   const sector = diff === 0 ? 0 : max === r ? (g - b) / diff : max === g ? 2 + (b - r) / diff : 4 + (r - g) / diff;
   return {hue: Math.round((sector + 6) % 6 * 65535 / 6), saturation: max > 0 ? Math.round(diff * 65535 / max) : 0,
-    brightness: Math.round(level * max / 255), kelvin};
+    brightness: Math.round(level * max / peak), kelvin};
 }
 
 // A Beam can quantize the hue on a round trip. Compare in wire units, including the wrap at red.
@@ -68,29 +70,30 @@ export class BeamPlayer {
         const design = change.pattern;
         if (design.colors.length !== zones.length) return undefined;
         const level = Math.max(...zones.map(z => z.brightness));
-        next = {original: zones, expected: [], power, design, level, started: at};
+        // Scale against a single reference for the entire run, including when dimmed to zero.
+        const peak = design.effect === 'chase' && change.action === 'play' ? 255
+          : Math.max(1, ...design.colors.flatMap(rgb));
+        next = {original: zones, expected: [], power, design, level, started: at, colors: design.colors, peak};
         play = change.action === 'play';
       } else {
         if (!current || !matches(current, zones, power)) return undefined;
         if (change.action === 'restore') return current.original;
         if (change.action === 'dim') {
-          const peak = Math.max(...zones.map(z => z.brightness));
-          const level = Math.round(change.percent * 65535 / 100);
-          const expected = zones.map(z => ({...z, brightness: peak === 0 ? level : Math.round(z.brightness * level / peak)}));
-          next = {...current, level, expected};
+          next = {...current, level: Math.round(change.percent * 65535 / 100)};
           play = this.playing;
-          return expected;
+        } else {
+          if (!this.playing) return undefined;
+          next = {...current};
+          play = current.design.loop || at - current.started < current.design.durationMs;
         }
-        if (!this.playing) return undefined;
-        next = {...current};
-        play = current.design.loop || at - current.started < current.design.durationMs;
       }
-      const colors = change.action === 'apply' ? next.design.colors : beamFrame(next.design, at - next.started);
-      const level = next.level;
-      next.expected = colors.map((hex, i) => hsbk(hex, level, zones[i]?.kelvin ?? 3500));
+      if (change.action === 'frame' || change.action === 'play') next.colors = beamFrame(next.design, at - next.started);
+      const {colors, level, peak} = next;
+      next.expected = colors.map((hex, i) => hsbk(hex, level, zones[i]?.kelvin ?? 3500, peak));
       return next.expected;
     }};
     return {operation, finish: attempt => {
+      if (attempt.failure === 'expired' || attempt.failure === 'stale' || attempt.failure === 'unrecorded') return;
       this.cancel();
       if (attempt.effect === 'possible') this.clear(Outcome.uncertain);
       else if (attempt.failure === 'changed') this.clear('changed');

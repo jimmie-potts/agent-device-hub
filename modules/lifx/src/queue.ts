@@ -40,7 +40,7 @@ export type Attempt = {
    * Why the job did not complete: the bulb did not answer, the queue retired the job, the command's own deadline passed
    * before the job sent its first packet or its write, or the module could not record the work before the write.
    */
-  failure?: 'changed' | 'unreachable' | 'cancelled' | 'expired' | 'unrecorded';
+  failure?: 'stale' | 'changed' | 'unreachable' | 'cancelled' | 'expired' | 'unrecorded';
   /** The reading the job took, if it read the bulb. */
   observed?: Observation;
   /** Complete zone replies carry no whole-light power or reading timestamp. */
@@ -66,6 +66,8 @@ export type RunOptions = {
   beforeWrite?: () => boolean;
   /** Runs once, when the job's turn comes within its deadline, before it sends anything: its device work begins. */
   onTurn?: () => void;
+  /** Reject a command admitted before the preceding turn lost contact. */
+  current?: () => boolean;
 };
 
 /** A place in the queue, held before the job is known to run, such as while the module stores a command it accepts. */
@@ -187,13 +189,14 @@ export class BulbQueue {
     this.#draining = undefined;
   }
 
-  async #execute(operation: Operation, {deadlineMs, beforeWrite, onTurn}: RunOptions): Promise<Attempt> {
+  async #execute(operation: Operation, {deadlineMs, beforeWrite, onTurn, current}: RunOptions): Promise<Attempt> {
     const counter: Counter = {exchanges: 0};
     let written = false;
     const readings: Pick<Attempt, 'observed' | 'zoneCount' | 'zones'> = {};
     try {
       this.#live();
       this.#within(deadlineMs);
+      if (current !== undefined && !current()) return {effect: 'none', failure: 'stale', exchanges: 0};
       onTurn?.();
       if (operation.kind === 'turn') return {effect: 'none', exchanges: 0};
       if (operation.kind === 'read') {

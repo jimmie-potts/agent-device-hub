@@ -60,6 +60,9 @@ const ART_REQUESTERS: Readonly<Record<string, string>> = Object.freeze({
  * again asks as whoever handles the item, so the inbox reads the same rule (Hub #1657).
  */
 export function requesterRefusal(family: string, requestedBy: string, dataschema?: string): ErrorBody | undefined {
+  if ((family === 'lifx-pattern-control' || family === 'beam-library-set') && requestedBy !== DASHBOARD_SOURCE) {
+    return errorBody('forbidden', {detail: 'Beam patterns require a dashboard session'});
+  }
   if (family === 'art-request' && dataschema === CONVERSATION_ART_SCHEMA) {
     return requestedBy === 'bunny/modules/companions' ? undefined : errorBody('forbidden', {detail: 'Conversation artwork requires the companions owner'});
   }
