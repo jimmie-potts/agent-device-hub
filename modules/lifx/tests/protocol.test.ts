@@ -197,7 +197,9 @@ it('a partial, oversized, malformed or expired zone reply cannot begin a write',
         data.writeUInt16LE(total);
         data.writeUInt16LE(start, 2);
         data[4] = count;
-        if (expired) for (let index = 0; index < count; index += 1) data.writeUInt16LE(3500, 11 + 8 * index);
+        // A shape error must fail even when every complete slot has a valid color.
+        const slots = Math.min(total, Math.floor((length - 5) / 8));
+        for (let index = 0; index < slots; index += 1) data.writeUInt16LE(3500, 11 + 8 * index);
         if (expired) now = 2;
         return Promise.resolve(data);
       },
