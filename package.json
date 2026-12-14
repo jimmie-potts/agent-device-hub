@@ -179,6 +179,7 @@
     "test:deployment": "node --test scripts/tests/bunny-operations.test.mjs scripts/tests/bunny-deployment.test.mjs scripts/tests/mac-host.test.mjs",
     "test:runtime:container": "node scripts/runtime-container.mjs",
     "test:container": "node scripts/test-container.mjs",
+    "test:container:operator:built": "node --test scripts/tests/bunny.test.mjs scripts/tests/bunny-backup.test.mjs deploy/container/tests/context.test.mjs deploy/container/tests/entrypoint.test.mjs deploy/container/tests/runtime.test.mjs deploy/container/tests/provision-local.test.mjs deploy/container/tests/production-acceptance.test.mjs",
     "test:blisslights:built": "node --test modules/blisslights/dist/tests/*.test.js",
     "test:blisslights:browser": "node apps/runtime/dashboard/tests/blisslights.browser.ts",
     "test:microduck": "npm run build && npm run test:microduck:built",

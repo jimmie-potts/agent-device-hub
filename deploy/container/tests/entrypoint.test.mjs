@@ -648,3 +648,30 @@ test('enabled and disabled production control retain their respective owner and 
     } finally {await runtime.stop();}
   }
 });
+
+test('only production with device control and a Sky Lite section admits the Mac writer', async t => {
+  const runtime = await shippedRuntime();
+  const {CREDENTIALS_SCHEMA} = await import('../../../apps/runtime/dist/src/credentials.js');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bunny-sky-lite-')));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const file = join(root, 'edge.json');
+  const writer = {id: 'sky', source: 'bunny/parts/blisslights-mac', digest: 'c'.repeat(64), scopes: [], role: 'blisslights-mac'};
+  await writeFile(file, JSON.stringify({schema: CREDENTIALS_SCHEMA, credentials: [writer]}), {mode: 0o600});
+  const modules = {blisslights: {configurationRevision: 1}};
+  const config = {edge: {credentials: file}, modules};
+  const enabled = {control: 'enabled', access: 'production'};
+  assert.deepEqual(await entrypoint.checkConfiguredCredentials(config, enabled), {status: 'admitted', credentials: 1});
+  for (const options of [{...enabled, control: 'disabled'}, {access: 'private-proxy'}, {access: 'host-local'}]) {
+    await assert.rejects(entrypoint.checkConfiguredCredentials(config, options), {message: 'container-browser-config-refused'});
+  }
+  await assert.rejects(entrypoint.checkConfiguredCredentials({...config, modules: {}}, enabled), {message: 'container-browser-config-refused'});
+  const production = {modules, edge: productionEdge()};
+  assert.throws(() => entrypoint.productionModules(production, runtime, checkConfiguration, {control: 'disabled'}));
+  const selection = entrypoint.productionModules(production, runtime, checkConfiguration, enabled);
+  assert.deepEqual(selection.factories.map(({name}) => name), ['core', 'blisslights']);
+  const {startRuntime} = await import('../../../apps/runtime/dist/src/runtime.js');
+  const server = await startRuntime({modules: selection.modules, config: {modules}, stateDir: root, port: 0, log: () => {}});
+  try {
+    assert.deepEqual(server.health().modules.map(({name, state}) => [name, state]), [['core', 'running'], ['blisslights', 'running']]);
+  } finally {await server.stop();}
+});

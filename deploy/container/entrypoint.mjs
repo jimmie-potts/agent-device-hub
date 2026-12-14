@@ -40,9 +40,10 @@ export function containerOptions(env) {
 const privateRoles = ['coding-worker', 'music-producer', 'music-playback-producer'];
 
 // Input has already passed the shared credential parser. This profile narrows its grants further.
-export function checkLocalBrowserCredentials(credentials, ingestSource, access = 'host-local') {
+export function checkLocalBrowserCredentials(credentials, ingestSource, access = 'host-local', skyLite = false) {
   if (access === 'private-proxy') {
-    if (credentials.some(credential => (credential.role !== undefined && (!privateRoles.includes(credential.role) || credential.scopes.length !== 0)) || credential.robotId !== undefined
+    const roles = skyLite ? [...privateRoles, 'blisslights-mac'] : privateRoles;
+    if (credentials.some(credential => (credential.role !== undefined && (!roles.includes(credential.role) || credential.scopes.length !== 0)) || credential.robotId !== undefined
       || credential.scopes.some(scope => !['read', 'control', 'ingest'].includes(scope)))) throw new Error('container-browser-config-refused');
     if (ingestSource !== undefined) checkLocalBrowserCredentials(credentials.filter(credential => credential.source === ingestSource), ingestSource);
     return;
@@ -201,7 +202,9 @@ export async function checkConfiguredCredentials(config, options) {
   if (!['host-local', 'private-proxy', 'production'].includes(options.access)) throw new Error('container-command-refused');
   const {readEdgeCredentials} = await import('../../apps/runtime/dist/src/credentials.js');
   const credentials = await readEdgeCredentials(config.edge?.credentials);
-  checkLocalBrowserCredentials(credentials, options.ingestSource, options.access === 'production' ? 'private-proxy' : options.access);
+  const production = options.access === 'production';
+  const skyLite = production && options.control === 'enabled' && Object.hasOwn(config.modules ?? {}, 'blisslights');
+  checkLocalBrowserCredentials(credentials, options.ingestSource, production ? 'private-proxy' : options.access, skyLite);
   return {status: 'admitted', credentials: credentials.length};
 }
 

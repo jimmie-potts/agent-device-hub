@@ -3859,7 +3859,7 @@ hosted model or physical device.
 Use Node 24 and `npm ci`. Run `npm run build`, `npm run typecheck` and
 `npm run lint:js`. Apply the Mac or PC test rules above to these npm scripts.
 
-- `test:blisslights:built` and `test:blisslights:browser`
+- `test:blisslights:built`, `test:blisslights:browser` and the Linux suite `test:container:operator:built`
 - `test:events:built`, `test:sdk:built`, `test:runtime:built`,
   `test:runtime:scenarios:built` and `test:runtime-dashboard:built`
 - `check:workflow` and `test:workflow`

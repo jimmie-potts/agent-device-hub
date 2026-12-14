@@ -1,3 +1,5 @@
+import {simulation, simulatedProjector} from './simulation.js';
+export {simulatedProjector};
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
@@ -202,25 +204,6 @@ class Owner {
   }
 }
 
-export function simulatedProjector(loseFirstReadback = false): Projector {
-  let effect = [44, 20, 0, 7, 135, 33, 0];
-  let written = false;
-  return {connect() {
-    return Promise.resolve({
-      identify: () => Promise.resolve({type: 104, firmware: 'v001.13'}),
-      read() {
-        if (written && loseFirstReadback) {
-          loseFirstReadback = false;
-          return Promise.reject(new Error('Synthetic disconnect'));
-        }
-        return Promise.resolve([...effect]);
-      },
-      write(fields: readonly number[]) {effect = [...fields]; written = true; return Promise.resolve();},
-      close: () => Promise.resolve(),
-    });
-  }};
-}
-
 export function createModule(simulation?: Projector): BunnyModule<Config> {
   let instance: Owner;
   return {manifest: {name: 'blisslights', apiVersion: '1.3', configure(section) {
@@ -234,5 +217,5 @@ export function createModule(simulation?: Projector): BunnyModule<Config> {
   stop: () => instance?.stop()};
 }
 
-export const registration: ModuleRegistration = {name: 'blisslights', order: 661, shipped: true, schemas, registerFamilies,
+export const registration: ModuleRegistration = {name: 'blisslights', order: 661, shipped: true, simulation: simulation(createModule), schemas, registerFamilies,
   create: () => createModule(), simulate: () => createModule(simulatedProjector()), simulatedSection: {config: {configurationRevision: 1}}};
