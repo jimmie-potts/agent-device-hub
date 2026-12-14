@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type {BrowserContext, Page} from 'playwright';
 import type {PreferenceLibrary} from '@jimmie-potts/companions';
+import {importBeforeReload} from './companion-import.ts';
 import {feed, type World} from './harness.ts';
 
 /** Uses the real authenticated dashboard and its controls, with synthetic private text. */
@@ -51,7 +52,7 @@ export async function preferencesJourney(world: World, page: Page, context: Brow
   const imported = library.getByRole('article', {name: 'Imported preference', exact: true});
   await imported.getByText('Inactive', {exact: true}).waitFor();
   await entry.getByText('Inactive', {exact: true}).waitFor(); await entry.getByText('SYNTHETIC_PREFERENCE_CURRENT', {exact: true}).first().waitFor();
-  await importButton.click();
+  await importBeforeReload(page, 'preferences', library, importButton, entry.getByRole('button', {name: 'Reactivate', exact: true}));
   await page.reload(); await feed(page, 'connected');
   await imported.getByText('Inactive', {exact: true}).waitFor();
   assert.equal(await library.getByRole('article').count(), 2);
