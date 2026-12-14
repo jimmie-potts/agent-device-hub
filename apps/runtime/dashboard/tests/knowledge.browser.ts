@@ -47,7 +47,20 @@ export async function knowledgeJourney(world: World, page: Page, context: Browse
   await older.getByText('SYNTHETIC_KNOWLEDGE_CORRECTED', {exact: true}).waitFor(); assert.equal(await latest.count(), 0);
   await older.getByText('Intended meaning / translation. MicroDuck audio is quacks only.', {exact: true}).waitFor();
   await region.getByLabel('Companion archive file', {exact: true}).setInputFiles({name: 'archive.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(exported))});
-  await region.getByRole('button', {name: 'Import missing companion records', exact: true}).click();
+  // The preceding removal already says "Completed: succeeded." while the archive file is being read.
+  // Hold this upload until its pending status replaces that receipt, even on a fast local runtime.
+  const upload = (url: URL): boolean => url.pathname === '/api/v2/modules/companions/upload' && url.searchParams.get('target') === 'knowledge';
+  let release!: () => void;
+  const held = new Promise<void>(resolve => {release = resolve;});
+  await page.route(upload, async route => {await held; await route.fallback();}, {times: 1});
+  try {
+    await Promise.all([
+      page.waitForRequest(request => request.method() === 'POST' && upload(new URL(request.url()))),
+      region.getByRole('button', {name: 'Import missing companion records', exact: true}).click(),
+    ]);
+    await region.getByText('Requested. Waiting for acceptance.', {exact: true}).waitFor();
+    assert.equal(await older.getByRole('button', {name: 'Correct message', exact: true}).isDisabled(), true);
+  } finally {release();}
   await region.getByText('Completed: succeeded.', {exact: false}).waitFor();
   await page.reload(); await feed(page, 'connected');
   await region.getByLabel('Companion', {exact: true}).selectOption('microduck'); await select.selectOption(conversationId);
