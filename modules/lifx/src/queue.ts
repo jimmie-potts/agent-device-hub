@@ -15,7 +15,7 @@ export interface QueueScheduler {
 }
 
 /** A reading taken from the bulb, with the runtime-clock instant it arrived. */
-export type Observation = {state: LightState; atMs: number; zoneCount?: number};
+export type Observation = {state: LightState; atMs: number};
 
 /** What a job does on the bulb. `paint` is the module's own status paint: one write, no LightGet, no power change. */
 export type Operation =
@@ -42,6 +42,8 @@ export type Attempt = {
   failure?: 'unreachable' | 'cancelled' | 'expired' | 'unrecorded';
   /** The reading the job took, if it read the bulb. */
   observed?: Observation;
+  /** Complete zone replies carry no whole-light power or reading timestamp. */
+  zoneCount?: number;
   /** When the write's acknowledgment arrived. */
   transmittedAtMs?: number;
   /** How many packets the job sent, retries included. */
@@ -186,15 +188,16 @@ export class BulbQueue {
   async #execute(operation: Operation, {deadlineMs, beforeWrite, onTurn}: RunOptions): Promise<Attempt> {
     const counter: Counter = {exchanges: 0};
     let written = false;
-    let observed: Observation | undefined;
+    const readings: Pick<Attempt, 'observed' | 'zoneCount'> = {};
     try {
       this.#live();
       this.#within(deadlineMs);
       onTurn?.();
       if (operation.kind === 'turn') return {effect: 'none', exchanges: 0};
       if (operation.kind === 'read') {
-        observed = await this.#read(counter, deadlineMs, this.#multizone);
-        return {effect: 'none', observed, exchanges: counter.exchanges};
+        readings.observed = await this.#read(counter, deadlineMs);
+        if (this.#multizone) readings.zoneCount = (await this.#zones(counter, deadlineMs)).length;
+        return {effect: 'none', ...readings, exchanges: counter.exchanges};
       }
       let type: number;
       let payload: Buffer;
@@ -203,14 +206,16 @@ export class BulbQueue {
         payload = encodePower(operation.on);
       } else if (this.#multizone && operation.kind === 'brightness') {
         type = PACKET.setZones;
-        payload = encodeZoneBrightness(await this.#zones(counter, deadlineMs), operation.percent);
+        const colors = await this.#zones(counter, deadlineMs);
+        readings.zoneCount = colors.length;
+        payload = encodeZoneBrightness(colors, operation.percent);
       } else if (operation.kind === 'paint') {
         type = PACKET.setColor;
         payload = encodeColor(operation.hsbk);
       } else {
         // Read, then write one absolute color that keeps the fields this command does not change.
-        observed = await this.#read(counter, deadlineMs);
-        const color = {...observed.state.color};
+        readings.observed = await this.#read(counter, deadlineMs);
+        const color = {...readings.observed.state.color};
         if (operation.kind === 'brightness') color.brightness = Math.round((operation.percent * 65535) / 100);
         else if (operation.kind === 'color') {
           color.hue = Math.round((operation.hue * 65535) / 360);
@@ -228,9 +233,9 @@ export class BulbQueue {
       if (beforeWrite !== undefined && !beforeWrite()) throw new Unrecorded();
       written = true;
       await this.#exchange(type, payload, PACKET.acknowledgment, counter, deadlineMs);
-      return {effect: 'sent', ...(observed === undefined ? {} : {observed}), transmittedAtMs: this.#now(), exchanges: counter.exchanges};
+      return {effect: 'sent', ...readings, transmittedAtMs: this.#now(), exchanges: counter.exchanges};
     } catch (error) {
-      return {effect: written ? 'possible' : 'none', failure: this.#failure(error, written), ...(observed === undefined ? {} : {observed}), exchanges: counter.exchanges};
+      return {effect: written ? 'possible' : 'none', failure: this.#failure(error, written), ...readings, exchanges: counter.exchanges};
     }
   }
 
@@ -253,11 +258,9 @@ export class BulbQueue {
     return decodeZones(await this.#exchange(PACKET.getZones, Buffer.alloc(0), PACKET.stateZones, counter, deadlineMs));
   }
 
-  async #read(counter: Counter, deadlineMs: number | undefined, countZones = false): Promise<Observation> {
+  async #read(counter: Counter, deadlineMs: number | undefined): Promise<Observation> {
     const raw = await this.#exchange(PACKET.lightGet, Buffer.alloc(0), PACKET.lightState, counter, deadlineMs);
     const observation: Observation = {state: decodeState(raw), atMs: this.#now()};
-    const count = countZones ? (await this.#zones(counter, deadlineMs)).length : this.observation?.zoneCount;
-    if (count !== undefined) observation.zoneCount = count;
     this.observation = observation;
     return observation;
   }

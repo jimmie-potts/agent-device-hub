@@ -6,6 +6,8 @@ import {LIFX_COLOR_PARAMETERS} from '@jimmie-potts/event-contracts/v2/assistant-
 import {registerDeviceFamilies} from '@jimmie-potts/event-contracts/v2/devices';
 import {registerCoreFamilies} from '@jimmie-potts/event-contracts/v2/families';
 
+import {KELVIN} from './protocol.js';
+
 export const LIFX_LIGHT_SCHEMA = `${SCHEMA_BASE}lifx-light/2.0`;
 export const LIFX_LIGHT_LIMITS_SCHEMA = `${SCHEMA_BASE}lifx-light/2.1`;
 export const LIFX_ZONE_SCHEMA = `${SCHEMA_BASE}lifx-light/2.2`;
@@ -14,8 +16,7 @@ export const LIFX_TEMPERATURE_SET_SCHEMA = `${SCHEMA_BASE}lifx-temperature-set/2
 export const DEVICE_SCHEMA = `${SCHEMA_BASE}device/2.0`;
 export const OUTCOME_SCHEMA = `${SCHEMA_BASE}outcome/2.0`;
 
-/** The color temperatures a qualified bulb takes, in kelvin. */
-export const KELVIN = {minimum: 1500, maximum: 9000} as const;
+export {KELVIN};
 
 /** `org.bunny.lifx-light.updated`: one bulb's color capabilities and its last color reading. */
 export type LifxLight = {

@@ -197,6 +197,7 @@ it('a partial, oversized, malformed or expired zone reply cannot begin a write',
         data.writeUInt16LE(total);
         data.writeUInt16LE(start, 2);
         data[4] = count;
+        if (expired) for (let index = 0; index < count; index += 1) data.writeUInt16LE(3500, 11 + 8 * index);
         if (expired) now = 2;
         return Promise.resolve(data);
       },
@@ -214,4 +215,26 @@ it('raising an all-dark Beam keeps its colors and assigns each zone the requeste
   const dark = {brightness: 0, hue: 1, saturation: 2, kelvin: 3500};
   const update = encodeZoneBrightness([dark, {...dark, hue: 3}], 100);
   assert.equal(update.subarray(8, 24).toString('hex'), '01000200ffffac0d03000200ffffac0d');
+});
+
+it('an invalid temperature in any active zone stops brightness before the write marker', async () => {
+  const clock = manualClock();
+  for (const kelvin of [0, 1499, 9001, 65535]) {
+    const packets: number[] = [];
+    const zones = Buffer.alloc(661);
+    zones.writeUInt16LE(2);
+    zones[4] = 2;
+    zones.writeUInt16LE(9000, 11);
+    zones.writeUInt16LE(kelvin, 19);
+    const queue = new BulbQueue({multizone: true, now: clock.now, scheduler: clock.scheduler, transport: {
+      close() {},
+      exchange(type) { packets.push(type); return Promise.resolve(zones); },
+    }});
+    let begun = false;
+    const result = await queue.run({kind: 'brightness', percent: 20}, {beforeWrite: () => { begun = true; return true; }});
+    assert.equal(result?.effect, 'none');
+    assert.equal(begun, false);
+    assert.deepEqual(packets, [511]);
+    await queue.close();
+  }
 });

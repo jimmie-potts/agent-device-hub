@@ -5,6 +5,9 @@ import {randomBytes} from 'node:crypto';
 import dgram, {type Socket} from 'node:dgram';
 import {isIPv4} from 'node:net';
 
+/** Catalog limits for both qualified models. */
+export const KELVIN = {minimum: 1500, maximum: 9000} as const;
+
 /** Absolute hue, saturation, brightness and kelvin in LIFX wire units, each an integer from 0 to 65535. */
 export interface Hsbk {
   hue: number;
@@ -57,7 +60,10 @@ export function decodeZones(payload: Buffer): Hsbk[] {
   if (payload.length !== 661) throw new Error('invalid-zone-state');
   const count = payload.readUInt16LE(0);
   if (count < 1 || count > 82 || payload.readUInt16LE(2) !== 0 || payload[4] !== count) throw new Error('incomplete-zone-state');
-  return Array.from({length: count}, (_, index) => readColor(payload, 5 + index * 8));
+  // Only active slots carry colors. The unused slots are zero padding.
+  const colors = Array.from({length: count}, (_, index) => readColor(payload, 5 + index * 8));
+  if (colors.some(color => color.kelvin < KELVIN.minimum || color.kelvin > KELVIN.maximum)) throw new Error('invalid-zone-temperature');
+  return colors;
 }
 
 export function readColor(data: Buffer, offset: number): Hsbk {

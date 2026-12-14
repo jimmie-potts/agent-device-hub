@@ -107,8 +107,8 @@ Brightness reads the complete pattern with GetExtendedColorZones (511) in the
 same queue turn. The brightest zone reaches the requested percentage. Other
 zones scale in proportion and keep hue, saturation and kelvin. From an entirely
 dark pattern, each zone takes the requested level and retains its color.
-A partial or invalid reading, including a layout larger than 82 zones, prevents
-the write. The module sends SetExtendedColorZones (510) once. A missing
+A partial reading, a layout larger than 82 zones or an active zone outside
+1500 to 9000 K prevents the write. The module sends SetExtendedColorZones (510) once. A missing
 acknowledgment leaves the result uncertain.
 
 ## Records and commands
@@ -120,9 +120,10 @@ own devices, so a consumer syncs it from this module by name, with
 `{owner: 'bunny/modules/lifx'}` (#967). `lifx-light` holds the color capabilities (color, and 1500 to 9000 K)
 and the last LightGet reading in degrees, percent and kelvin.
 The qualified Beam publishes version 2.2, with `capabilities.multizone` true and
-`capabilities.zoneCount` unknown until a complete snapshot reads it. A Beam
-snapshot adds an extended zone read to LightGet. Only the count leaves the
-module. Other lights keep version 2.0. Version 2.1 remains accepted.
+`capabilities.zoneCount` unknown until a complete zone read.
+Both snapshots and brightness commands refresh the count independently of the
+LightGet timestamp, even when a write goes unacknowledged. A snapshot adds an
+extended zone read to LightGet. Only the count leaves the module. Other lights keep version 2.0. Version 2.1 remains accepted.
 
 | Family | Key | Device work | Outcome type |
 | --- | --- | --- | --- |

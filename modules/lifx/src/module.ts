@@ -20,7 +20,7 @@ import {highestStatus, readSession, type SessionView} from '@jimmie-potts/event-
 import {recordLog, DeviceAvailability, errorType, fullDisk, Outbox, type AddMessage, type BunnyModule, type Cancel, type Command, type LogFields, type ModuleContext,
   type Reply, type Snapshot, type Span, type StateDraft, type SyncChange, type SyncedCopy, type TraceContext, Outcome} from '@jimmie-potts/sdk';
 import {configureLifx, NATIVE_MODES, qualified, type LifxBulbConfig, type LifxConfig, type NativeMode, type StatusCaps} from './configuration.js';
-import {DEVICE_SCHEMA, LIFX_COLOR_SET_SCHEMA, LIFX_LIGHT_SCHEMA, LIFX_ZONE_SCHEMA, LIFX_TEMPERATURE_SET_SCHEMA, lifxValidator, OUTCOME_SCHEMA, type LifxLight} from './families.js';
+import {DEVICE_SCHEMA, KELVIN, LIFX_COLOR_SET_SCHEMA, LIFX_LIGHT_SCHEMA, LIFX_ZONE_SCHEMA, LIFX_TEMPERATURE_SET_SCHEMA, lifxValidator, OUTCOME_SCHEMA, type LifxLight} from './families.js';
 import {acquireLease, type Lease, type LeaseRefusal} from './lease.js';
 import {UdpTransport, type Hsbk} from './protocol.js';
 import {BulbQueue, type Attempt, type Observation, type Operation, type Reservation} from './queue.js';
@@ -103,6 +103,9 @@ type Bulb = {
    */
   deviceSeen: Observation | undefined;
   lightSeen: Observation | undefined;
+  /** A complete zone read can arrive independently of a LightGet, including before a lost acknowledgment. */
+  zoneCount: number | undefined;
+  publishedZoneCount: number | undefined;
   /** Accepted commands without an outcome, by `<source> <requestId>`. */
   readonly pending: Map<string, CommandFamily>;
   lastOutcome: CompletedOutcome | undefined;
@@ -137,7 +140,7 @@ const deviceReading = (observed: Observation | undefined): string =>
 const lightReading = (observed: Observation | undefined): string => {
   if (observed === undefined) return '';
   const {hue, saturation, brightness, kelvin} = observed.state.color;
-  return JSON.stringify([Math.round((hue * 360) / 65535), percentOf(saturation), percentOf(brightness), kelvin, observed.zoneCount]);
+  return JSON.stringify([Math.round((hue * 360) / 65535), percentOf(saturation), percentOf(brightness), kelvin]);
 };
 
 /** The outcome of a command's device work, by ADR 0012 and MAPPING.md's receipt rule. */
@@ -297,6 +300,7 @@ class LifxRun {
     return {
       config, qualified: isQualified, multizone, capabilities, caps: supportsModes ? config.status : undefined, queue, lease, leaseRefusal, availability: lease === undefined ? 'unavailable' : 'unknown',
       generationSequence: 0, configurationRevision: row?.configurationRevision ?? 0, mode: supportsModes ? row?.mode ?? config.initialMode ?? 'free' : undefined,
+      zoneCount: undefined, publishedZoneCount: undefined,
       shown: row?.shown, desired: {power: UNKNOWN, brightness: UNKNOWN}, observed: undefined, deviceSeen: undefined, lightSeen: undefined, pending: new Map(), lastOutcome: undefined,
       lastTransmission: UNKNOWN, deviceRevision: this.#revision, lightRevision: this.#revision, readAtMs: undefined, probe: undefined,
       probeDelayMs: PROBE_FIRST_MS,
@@ -329,8 +333,8 @@ class LifxRun {
     const light: LifxLight = {
       id: bulb.config.id, revision: bulb.lightRevision,
       capabilities: {
-        color: {supported: bulb.qualified}, temperature: bulb.qualified ? {supported: true, minimum: 1500, maximum: 9000} : UNSUPPORTED,
-        ...bulb.multizone ? {multizone: true, zoneCount: seen?.zoneCount === undefined ? UNKNOWN : known(seen.zoneCount)} : {},
+        color: {supported: bulb.qualified}, temperature: bulb.qualified ? {supported: true, ...KELVIN} : UNSUPPORTED,
+        ...bulb.multizone ? {multizone: true, zoneCount: bulb.publishedZoneCount === undefined ? UNKNOWN : known(bulb.publishedZoneCount)} : {},
       },
       observed: color === undefined || seen === undefined ? UNKNOWN : {
         status: 'known', observedAtMs: seen.atMs, hue: Math.round((color.hue * 360) / 65535), saturation: percentOf(color.saturation),
@@ -372,6 +376,7 @@ class LifxRun {
     if (light) {
       bulb.lightRevision = this.#revision;
       bulb.lightSeen = bulb.observed;
+      bulb.publishedZoneCount = bulb.zoneCount;
       add(`bunny.state.lifx-light.${bulb.config.id}`, {kind: 'state', ...this.#light(bulb)}, options);
     }
   }
@@ -567,7 +572,7 @@ class LifxRun {
       bulb.pending.delete(key);
       bulb.lastOutcome = outcome;
       store.setBulb(this.#row(bulb));
-      this.#records(add, bulb, light, command);
+      this.#records(add, bulb, light || bulb.zoneCount !== bulb.publishedZoneCount, command);
       add(`bunny.event.${family}.${bulb.config.id}`, {
         kind: 'outcome', type: `${COMMANDS[family].entity}.completed`, subject: bulb.config.id, dataschema: OUTCOME_SCHEMA, data: outcome,
       }, {parent: command});
@@ -616,6 +621,7 @@ class LifxRun {
   /** Applies what a job saw: the reading, a transmission, and whether the bulb answered. */
   #observe(bulb: Bulb, attempt: Attempt, sent: string | undefined, requestId: string | undefined, trace: TraceContext): void {
     if (attempt.observed !== undefined) bulb.observed = attempt.observed;
+    if (attempt.zoneCount !== undefined) bulb.zoneCount = attempt.zoneCount;
     if (attempt.effect === 'sent' && attempt.transmittedAtMs !== undefined && sent !== undefined) {
       bulb.lastTransmission = {status: 'known', ...(requestId === undefined ? {} : {requestId}), transmittedAtMs: attempt.transmittedAtMs, operationIds: [sent]};
     }
@@ -650,7 +656,7 @@ class LifxRun {
     // Only what a record shows counts as a change: a reading with the same values publishes nothing (ADR 0012,
     // "Repetition"), and nor does an unanswered read of a bulb already known to be unavailable.
     const device = before !== bulb.availability || deviceReading(bulb.observed) !== deviceReading(bulb.deviceSeen);
-    const light = lightReading(bulb.observed) !== lightReading(bulb.lightSeen);
+    const light = bulb.zoneCount !== bulb.publishedZoneCount || lightReading(bulb.observed) !== lightReading(bulb.lightSeen);
     if (device || light) await this.#publish(bulb, light, call.context, device);
     return attempt.failure === undefined;
   }

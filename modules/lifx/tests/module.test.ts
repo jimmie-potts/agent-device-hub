@@ -695,3 +695,41 @@ it('a missing Beam zone read has no write and an unacknowledged update stays unc
   assert.equal(world.packets(BEAM.address, 510), 1);
   assert.equal(writes(world, BEAM.address), 0, 'never falls back to a uniform write');
 });
+
+it('a complete zone read publishes a changed count independently of the light reading and write acknowledgment', async () => {
+  const network = new SimulatedLifx();
+  let count = 61;
+  const transport: LifxNetwork = {connect: address => ({
+    close() {},
+    async exchange(type, payload, expected, signal) {
+      if (type === 510) {
+        assert.equal(payload[7], count);
+        if (count === 51) throw new Error('lost reply');
+        return Buffer.alloc(0);
+      }
+      const data = await network.exchange(address, type, payload, expected, signal);
+      if (type === 511) {
+        data.writeUInt16LE(count);
+        data[4] = count;
+      }
+      return data;
+    },
+  })};
+  const world = await open({network, transport, section: {bulbs: [manualBeam]}});
+  await world.clock.advance(1);
+  const latest = () => world.records<LifxLight>('lifx-light', BEAM.id).at(-1);
+  const reading = latest()?.observed;
+  assert.equal(reading?.status, 'known');
+  for (const total of [41, 51]) {
+    count = total;
+    const requestId = 'resize-' + String(count);
+    accepted(await world.send(command.brightness(BEAM.id, 60), {requestId}));
+    await world.clock.advance(1);
+    assert.equal(outcome(world, requestId)?.result, total === 51 ? 'uncertain' : 'succeeded');
+    assert.deepEqual(latest()?.capabilities.zoneCount, {status: 'known', value: total});
+    assert.deepEqual(latest()?.observed, reading);
+  }
+  accepted(await world.send(command.temperature(BEAM.id, 3000)));
+  await world.clock.advance(1);
+  assert.deepEqual(latest()?.capabilities.zoneCount, {status: 'known', value: 51});
+});
