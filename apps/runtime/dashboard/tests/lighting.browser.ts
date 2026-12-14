@@ -199,6 +199,36 @@ try {
   console.log(JSON.stringify({journey: 'reusable-lighting', stationaryArtwork: true, keyboard: true, groupSends: 3, roomReloadSecondBrowserRestart: true, uncertainNoReplay: true, layoutLostReplyNoReplay: true, hiddenRegroup: true, physical: false}));
   await context.close();
 } catch (error) { await browser.close(); throw error; } finally { await world.close(); }
+// Keep the unqualified Beam above as a negative control. This section uses the qualified firmware.
+const beamWorld = await startWorld({lighting: true, qualifiedBeam: true});
+try {
+  const context = await openJourneyContext(browser, {viewport: {width: 1440, height: 1000}});
+  const page = await context.newPage();
+  page.setDefaultTimeout(15_000);
+  await page.goto(beamWorld.url);
+  await feed(page, 'connected');
+  await (await directoryLink(page, 'Lighting', 'LIFX overview')).click();
+  const card = page.getByRole('region', {name: 'LIFX lights', exact: true}).locator('[data-light-card="beam"]');
+  await card.getByRole('tab', {name: 'Color', exact: true}).click();
+  assert.ok(await card.getByLabel('Hue', {exact: true}).isEnabled());
+  assert.ok(await card.getByLabel('Saturation', {exact: true}).isEnabled());
+  const temperature = card.getByRole('slider', {name: 'Temperature', exact: true});
+  assert.ok(await temperature.isEnabled());
+  assert.equal(await temperature.getAttribute('min'), '1500');
+  assert.equal(await temperature.getAttribute('max'), '9000');
+  await card.getByRole('tab', {name: 'Power', exact: true}).click();
+  assert.ok(await card.getByRole('button', {name: 'Off', exact: true}).isEnabled());
+  const slider = card.getByRole('slider', {name: 'Brightness · observed', exact: true});
+  const request = page.waitForResponse(response => response.url().endsWith('/brightness-set'));
+  await slider.press('ArrowLeft');
+  assert.ok((await request).ok());
+  await page.waitForFunction(() => document.querySelector<HTMLButtonElement>('[data-light-card="beam"] .light-power button')?.disabled === false);
+  const writes = beamWorld.lifxState().packets.filter(packet => [21, 102, 510].includes(packet.type));
+  assert.deepEqual(writes, [{address: '192.0.2.41', type: 510}]);
+  console.log(JSON.stringify({journey: 'qualified-beam', zoneWrites: writes.length, physical: false}));
+  await context.close();
+} catch (error) { await browser.close(); throw error; } finally { await beamWorld.close(); }
+
 // The ring dial on Home's Small square (#1931), on a fresh world so earlier holds and requests do not carry over.
 const dialWorld = await startWorld({lighting: true, nanoleaf: true});
 try {

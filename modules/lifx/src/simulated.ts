@@ -3,7 +3,7 @@
 // LightSetColor or DeviceSetPower with an acknowledgment after applying it. Like real bulbs, they keep their state when
 // the runtime restarts. A test can switch a bulb off the network, make it lose its next acknowledgment after applying
 // the write, or change it as the LIFX app would.
-import {PACKET, type Hsbk, type LightState, type Transport} from './protocol.js';
+import {PACKET, readColor, type Hsbk, type LightState, type Transport} from './protocol.js';
 
 /** How the module reaches its bulbs: one transport per configured address, which opens no socket until it exchanges a packet. */
 export interface LifxNetwork {
@@ -11,7 +11,7 @@ export interface LifxNetwork {
 }
 
 /** One simulated bulb, as plain data. */
-export type SimulatedBulb = {online: boolean; power: boolean; color: Hsbk};
+export type SimulatedBulb = {online: boolean; power: boolean; color: Hsbk; zones?: Hsbk[]};
 /** What the simulated bulbs show, as plain data so a disposable run can report it: each bulb by address, and every packet it got. */
 export type LifxDeviceState = {bulbs: Record<string, SimulatedBulb>; packets: {address: string; type: number}[]};
 
@@ -52,9 +52,25 @@ export class SimulatedLifx implements LifxNetwork {
     if (!bulb.online) return silent();
     const data = Buffer.from(payload);
     if (type === PACKET.lightGet) return Promise.resolve(lightState(bulb));
+    if (type === PACKET.getZones) {
+      bulb.zones ??= Array.from({length: 61}, () => ({...bulb.color}));
+      const reply = Buffer.alloc(661);
+      reply.writeUInt16LE(bulb.zones.length);
+      reply[4] = bulb.zones.length;
+      bulb.zones.forEach((color, index) => {
+        lightState({power: bulb.power, color}).copy(reply, 5 + index * 8, 0, 8);
+      });
+      return Promise.resolve(reply);
+    }
     if (type === PACKET.setPower) bulb.power = data.readUInt16LE(0) !== 0;
     else if (type === PACKET.setColor) {
-      bulb.color = {hue: data.readUInt16LE(1), saturation: data.readUInt16LE(3), brightness: data.readUInt16LE(5), kelvin: data.readUInt16LE(7)};
+      this.change(address, {color: readColor(data, 1)});
+    } else if (type === PACKET.setZones) {
+      if (data.length !== 664 || data[4] !== 1 || data.readUInt16LE(5) !== 0 || bulb.zones === undefined || bulb.zones.length === 0 || data[7] !== bulb.zones.length) {
+        return Promise.reject(new Error('invalid extended write'));
+      }
+      bulb.zones = bulb.zones.map((_, index) => readColor(data, 8 + index * 8));
+      bulb.color = {...(bulb.zones[0] ?? bulb.color)};
     } else return Promise.reject(new Error('the bulb does not answer that packet'));
     if (this.#loseNext.delete(address)) return silent();
     return Promise.resolve(Buffer.alloc(0));
@@ -79,12 +95,15 @@ export class SimulatedLifx implements LifxNetwork {
   change(address: string, change: Partial<LightState>): void {
     const bulb = this.#bulb(address);
     if (change.power !== undefined) bulb.power = change.power;
-    if (change.color !== undefined) bulb.color = {...change.color};
+    if (change.color !== undefined) {
+      bulb.color = {...change.color};
+      if (bulb.zones) bulb.zones = bulb.zones.map(() => ({...bulb.color}));
+    }
   }
 
   state(): LifxDeviceState {
     return {
-      bulbs: Object.fromEntries([...this.#bulbs].map(([address, bulb]) => [address, {...bulb, color: {...bulb.color}}])),
+      bulbs: Object.fromEntries([...this.#bulbs].map(([address, bulb]) => [address, structuredClone(bulb)])),
       packets: this.#packets.map(packet => ({...packet})),
     };
   }

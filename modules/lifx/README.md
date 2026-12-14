@@ -18,7 +18,7 @@ The runtime ships it after the core (`apps/runtime/src/modules.ts`), through
 [configuration file](../../apps/runtime/README.md#configuration) refuses the module
 with `not-found` and runs on. The factory's `simulatedSection`,
 `LIFX_SIMULATED_SECTION`, configures the simulated build with `pendant-1` and the
-Beam at documentation addresses; the `shipped` disposable run uses it.
+unqualified Beam on firmware 3.70 at documentation addresses; the `shipped` disposable run uses it.
 
 ## Provenance
 
@@ -48,7 +48,7 @@ The module's section of the runtime's configuration file:
   "bulbs": [
     {"id": "pendant-1", "address": "192.168.1.40", "vendor": 1, "product": 27, "firmwareMajor": 2, "firmwareMinor": 90,
      "status": {"brightnessCapPercent": 50, "quietCapPercent": 20}, "initialMode": "work"},
-    {"id": "beam", "address": "192.168.1.41", "vendor": 1, "product": 38, "firmwareMajor": 3, "firmwareMinor": 70}
+    {"id": "beam", "address": "192.0.2.41", "vendor": 1, "product": 38, "firmwareMajor": 2, "firmwareMinor": 90}
   ],
   "timeoutMs": 500, "retries": 1, "maxPending": 8
 }
@@ -57,14 +57,16 @@ The module's section of the runtime's configuration file:
 - `bulbs`: 1 to 32, each with a routing `id` (lowercase letters and digits with
   single hyphens, unique across modules) and a unicast IPv4 `address`. The
   runtime refuses a module that names a device another module named.
-- The model evidence decides the controls. Only LIFX A19 vendor 1, product 27 on
-  firmware 2.90 is qualified ([#17](https://github.com/jimmie-potts/agent-device-hub/issues/17)).
-  Any other bulb, such as the Beam, is listed with no controls and never reached.
-  Never infer a model from a bulb's informal name.
-- `status`: the bulb shows automatic agent status, with its caps (integers 1 to
+- The module accepts two vendor 1 models on firmware 2.90 for control, the
+  [A19 (product 27)](https://github.com/jimmie-potts/agent-device-hub/issues/17)
+  and the [Beam (product 38)](https://github.com/jimmie-potts/agent-device-hub/issues/319#issuecomment-7702791109).
+  Any other combination is listed without controls and receives no packets.
+  Use verified model evidence and a private address for each light. A firmware
+  change requires a fresh qualification check.
+- `status`: the A19 shows automatic agent status, with its caps (integers 1 to
   100, defaults 50 and 20). Without it the bulb is never painted, as the old host's
   per-bulb `status` block decided.
-- `initialMode`: the mode a qualified bulb starts in when the module's database has
+- `initialMode`: the mode a qualified A19 starts in when the module's database has
   none yet (default `free`). After that, the database holds the mode.
 - `timeoutMs` (10 to 5000), `retries` (0 to 3) and `maxPending` (1 to 32) bound
   each bulb's queue, as before.
@@ -83,7 +85,7 @@ or invalid JSON reads as Free, which is the mode the old controller started that
 bulb in. The selected [fresh setup](../../apps/runtime/SETUP.md) uses manually
 selected configuration and does not run either utility. The optional conversion:
 
-- keeps every bulb's address and model evidence, and a qualified bulb's mode as
+- keeps every bulb's address and model evidence, and a qualified A19's mode as
   `initialMode` (`Work` becomes `work`);
 - keeps a bulb's `status` caps only when the block also configured the status feed,
   since the old host painted only with both;
@@ -94,19 +96,39 @@ selected configuration and does not run either utility. The optional conversion:
 - checks the result with the module's own `configure`, so it refuses what the
   runtime would refuse.
 
+## Beam controls
+
+The Beam supports manual power, brightness, color and temperature. It ignores
+`status` and `initialMode` and refuses mode commands. Color and temperature apply
+one color across the whole Beam. Temperature preserves saturation, so choose
+white first for a visible white temperature change.
+
+Brightness reads the complete pattern with GetExtendedColorZones (511) in the
+same queue turn. The brightest zone reaches the requested percentage. Other
+zones scale in proportion and keep hue, saturation and kelvin. From an entirely
+dark pattern, each zone takes the requested level and retains its color.
+A partial reading, a layout larger than 82 zones or an active zone outside
+1500 to 9000 K prevents the write. The module sends SetExtendedColorZones (510) once. A missing
+acknowledgment leaves the result uncertain.
+
 ## Records and commands
 
 Each bulb publishes its `device/2.0` record (#918) on `bunny.state.device.<id>`
-and its `lifx-light/2.0` record on `bunny.state.lifx-light.<id>`, and serves both
+and its `lifx-light` record on `bunny.state.lifx-light.<id>`, and serves both
 through sync. `device` is a shared family that every device module serves for its
 own devices, so a consumer syncs it from this module by name, with
 `{owner: 'bunny/modules/lifx'}` (#967). `lifx-light` holds the color capabilities (color, and 1500 to 9000 K)
 and the last LightGet reading in degrees, percent and kelvin.
+The qualified Beam publishes version 2.2, with `capabilities.multizone` true and
+`capabilities.zoneCount` unknown until a complete zone read.
+Both snapshots and brightness commands refresh the count independently of the
+LightGet timestamp, even when a write goes unacknowledged. A snapshot adds an
+extended zone read to LightGet. Only the count leaves the module. Other lights keep version 2.0. Version 2.1 remains accepted.
 
 | Family | Key | Device work | Outcome type |
 | --- | --- | --- | --- |
 | `power-set` | `bunny.cmd.power-set.<id>` | DeviceSetPower | `org.bunny.power.set.completed` |
-| `brightness-set` | `bunny.cmd.brightness-set.<id>` | LightGet, then LightSetColor | `org.bunny.brightness.set.completed` |
+| `brightness-set` | `bunny.cmd.brightness-set.<id>` | A19 uses LightGet and LightSetColor. Beam uses extended zones. | `org.bunny.brightness.set.completed` |
 | `device-mode-set` | `bunny.cmd.device-mode-set.<id>` | none: the mode commits in the module's database | `org.bunny.device-mode.set.completed` |
 | `lifx-color-set` | `bunny.cmd.lifx-color-set.<id>` | LightGet, then LightSetColor with hue and saturation | `org.bunny.lifx-color.set.completed` |
 | `lifx-temperature-set` | `bunny.cmd.lifx-temperature-set.<id>` | LightGet, then LightSetColor with kelvin | `org.bunny.lifx-temperature.set.completed` |
@@ -169,7 +191,7 @@ outcome once the core, and only the core, says it recorded it.
 
 ## Automatic agent status
 
-The module syncs the core's `session` family and paints each qualified bulb with a
+The module syncs the core's `session` family and paints each qualified A19 with a
 `status` block through its own queue: one absolute, zero-duration LightSetColor,
 with no LightGet and no change to power.
 
@@ -265,7 +287,7 @@ status colors:
   its last color when it comes back, until the next status change or mode
   command: a failed paint is not repeated.
 
-The Beam is not qualified: it must never change, and its record shows no controls.
+The catalog scenario uses unqualified Beam firmware 3.70. Its record shows no controls and it receives no packets.
 
 ## Checks
 
@@ -282,10 +304,8 @@ See [LIFX module checks](../../docs/development.md#lifx-module-checks).
 
 ## Deferred
 
-- The Beam's qualification: [#319](https://github.com/jimmie-potts/agent-device-hub/issues/319),
-  [#320](https://github.com/jimmie-potts/agent-device-hub/issues/320) and
-  [#327](https://github.com/jimmie-potts/agent-device-hub/issues/327), now against
-  this module.
+- [Beam installation and physical verification](https://github.com/jimmie-potts/agent-device-hub/issues/320).
+- [Per-session zone runs](https://github.com/jimmie-potts/agent-device-hub/issues/327).
 - Detecting changes made outside the module:
   [#362](https://github.com/jimmie-potts/agent-device-hub/issues/362).
   `externalControl` stays `unknown`.

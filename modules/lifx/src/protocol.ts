@@ -5,6 +5,9 @@ import {randomBytes} from 'node:crypto';
 import dgram, {type Socket} from 'node:dgram';
 import {isIPv4} from 'node:net';
 
+/** Catalog limits for both qualified models. */
+export const KELVIN = {minimum: 1500, maximum: 9000} as const;
+
 /** Absolute hue, saturation, brightness and kelvin in LIFX wire units, each an integer from 0 to 65535. */
 export interface Hsbk {
   hue: number;
@@ -29,7 +32,7 @@ export interface Transport {
 }
 
 /** LightGet, its LightState answer, DeviceSetPower, LightSetColor and their acknowledgment. */
-export const PACKET = {setPower: 21, acknowledgment: 45, lightGet: 101, setColor: 102, lightState: 107} as const;
+export const PACKET = {setPower: 21, acknowledgment: 45, lightGet: 101, setColor: 102, lightState: 107, setZones: 510, getZones: 511, stateZones: 512} as const;
 
 /** Each request type the transport sends: its payload size, the answer it expects and that answer's payload size. */
 const requests: ReadonlyMap<number, readonly [number, number, number]> = new Map([
@@ -38,6 +41,8 @@ const requests: ReadonlyMap<number, readonly [number, number, number]> = new Map
   [32, [0, 33, 12]],
   [101, [0, 107, 52]],
   [102, [13, 45, 0]],
+  [PACKET.getZones, [0, PACKET.stateZones, 661]],
+  [PACKET.setZones, [664, PACKET.acknowledgment, 0]],
 ]);
 
 const HSBK_FIELDS = ['hue', 'saturation', 'brightness', 'kelvin'] as const;
@@ -48,6 +53,39 @@ export function encodeColor(color: Hsbk): Buffer {
   const buffer = Buffer.alloc(13);
   [color.hue, color.saturation, color.brightness, color.kelvin].forEach((value, index) => buffer.writeUInt16LE(value, 1 + index * 2));
   return buffer;
+}
+
+/** A brightness command must see the entire pattern in one extended response. */
+export function decodeZones(payload: Buffer): Hsbk[] {
+  if (payload.length !== 661) throw new Error('invalid-zone-state');
+  const count = payload.readUInt16LE(0);
+  if (count < 1 || count > 82 || payload.readUInt16LE(2) !== 0 || payload[4] !== count) throw new Error('incomplete-zone-state');
+  // Only active slots carry colors. The unused slots are zero padding.
+  const colors = Array.from({length: count}, (_, index) => readColor(payload, 5 + index * 8));
+  if (colors.some(color => color.kelvin < KELVIN.minimum || color.kelvin > KELVIN.maximum)) throw new Error('invalid-zone-temperature');
+  return colors;
+}
+
+export function readColor(data: Buffer, offset: number): Hsbk {
+  return {
+    hue: data.readUInt16LE(offset), saturation: data.readUInt16LE(offset + 2),
+    brightness: data.readUInt16LE(offset + 4), kelvin: data.readUInt16LE(offset + 6),
+  };
+}
+
+/** Set the peak to the requested value. From black there is no relative intensity to preserve. */
+export function encodeZoneBrightness(colors: readonly Hsbk[], percent: number): Buffer {
+  if (colors.length < 1 || colors.length > 82 || !Number.isInteger(percent) || percent < 0 || percent > 100) throw new Error('invalid-zone-update');
+  const peak = Math.max(...colors.map(color => color.brightness));
+  const level = Math.round(percent * 65535 / 100);
+  const data = Buffer.alloc(664);
+  data[4] = 1; // APPLY now, duration and first index both zero.
+  data[7] = colors.length;
+  colors.forEach((color, index) => {
+    const brightness = peak === 0 ? level : Math.round(color.brightness * level / peak);
+    encodeColor({...color, brightness}).copy(data, 8 + index * 8, 1, 9);
+  });
+  return data;
 }
 
 /** A DeviceSetPower payload. */
@@ -62,7 +100,7 @@ export function decodeState(payload: Uint8Array): LightState {
   if (payload.byteLength !== 52) throw new Error('invalid-light-state');
   const buffer = Buffer.from(payload);
   return {
-    color: {hue: buffer.readUInt16LE(0), saturation: buffer.readUInt16LE(2), brightness: buffer.readUInt16LE(4), kelvin: buffer.readUInt16LE(6)},
+    color: readColor(buffer, 0),
     power: buffer.readUInt16LE(10) !== 0,
   };
 }
@@ -103,8 +141,8 @@ export class UdpTransport implements Transport {
     packet.writeUInt16LE(0x1400, 2);
     packet.writeUInt32LE(source, 4);
     this.#target.copy(packet, 8);
-    // Ask for an acknowledgment of the two writes.
-    packet.writeUInt8(type === 21 || type === 102 ? 2 : 0, 22);
+    // Ask for an acknowledgment on writes only.
+    packet.writeUInt8(expected === PACKET.acknowledgment ? 2 : 0, 22);
     packet.writeUInt8(sequence, 23);
     packet.writeUInt16LE(type, 32);
     Buffer.from(payload).copy(packet, 36);

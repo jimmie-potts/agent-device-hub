@@ -633,3 +633,103 @@ it('the module records each device call as a span in its command\'s trace, and g
   assert.equal(call.attributes['bunny.module'], 'lifx');
   assert.equal(world.logs('command.executing').filter(entry => entry.fields['bunny.request.id'] === 'req-span').length, 1);
 });
+
+const manualBeam = {...BEAM, firmwareMajor: 2, firmwareMinor: 90, status: {}, initialMode: 'work'};
+
+it('the qualified Beam reports 61 zones, accepts only manual controls and never paints status', async () => {
+  const world = await open({section: {bulbs: [manualBeam]}});
+  await world.clock.advance(1);
+  await world.session('session-beam', 'working');
+  await world.clock.advance(1);
+  const device = world.device(BEAM.id);
+  assert.equal(device?.availability, 'available');
+  assert.equal(device.capabilities.power.supported, true);
+  assert.equal(device.capabilities.brightness.supported, true);
+  assert.equal(device.capabilities.modes.supported, false);
+  assert.deepEqual(world.records<LifxLight>('lifx-light', BEAM.id).at(-1)?.capabilities, {
+    color: {supported: true}, temperature: {supported: true, minimum: 1500, maximum: 9000}, multizone: true, zoneCount: {status: 'known', value: 61},
+  });
+  const mode = await world.send(command.mode(BEAM.id, 'work'));
+  assert.equal(mode.status === 'rejected' && mode.error.error.code, 'unsupported-capability');
+  assert.equal(writes(world, BEAM.address), 0);
+  accepted(await world.send(command.power(BEAM.id, false)));
+  accepted(await world.send(command.color(BEAM.id, 120, 100)));
+  accepted(await world.send(command.temperature(BEAM.id, 2700)));
+  accepted(await world.send(command.brightness(BEAM.id, 40)));
+  await world.clock.advance(1);
+  assert.deepEqual(shownColor(world.network, BEAM.address), {power: false, hue: 120, saturation: 100, kelvin: 2700, brightness: 40});
+  const zones = world.network.state().bulbs[BEAM.address]?.zones;
+  assert.equal(zones?.length, 61);
+  for (const zone of zones) assert.deepEqual(zone, {hue: 21845, saturation: 65535, kelvin: 2700, brightness: 26214});
+  assert.equal(world.packets(BEAM.address, 510), 1);
+  assert.equal(world.packets(BEAM.address, 102), 2);
+  assert.equal(world.packets(BEAM.address, 21), 1);
+});
+
+it('other Beam products, vendors and firmware remain unreachable by commands', async () => {
+  const bulbs = [{product: 56}, {product: 119}, {product: 120}, {firmwareMajor: 3}, {firmwareMinor: 89}, {vendor: 2}].map((change, index) =>
+    ({...manualBeam, ...change, id: 'other-' + String(index), address: '192.0.2.' + String(70 + index)}));
+  const world = await open({section: {bulbs}});
+  await world.clock.advance(1);
+  for (const bulb of bulbs) {
+    const result = await world.send(command.brightness(bulb.id, 50));
+    assert.equal(result.status === 'rejected' && result.error.error.code, 'unsupported-capability');
+  }
+  assert.deepEqual(world.network.state().packets, []);
+});
+
+it('a missing Beam zone read has no write and an unacknowledged update stays uncertain', async () => {
+  const world = await open({section: {bulbs: [manualBeam], retries: 1}});
+  await world.clock.advance(1);
+  world.network.offline(BEAM.address);
+  accepted(await world.send(command.brightness(BEAM.id, 60), {requestId: 'no-zones'}));
+  await world.clock.advance(1010);
+  assert.equal(outcome(world, 'no-zones')?.result, 'failed');
+  assert.equal(world.packets(BEAM.address, 510), 0);
+  world.network.online(BEAM.address);
+  world.network.loseNextAcknowledgment(BEAM.address);
+  accepted(await world.send(command.brightness(BEAM.id, 30), {requestId: 'lost-zone-ack'}));
+  await world.clock.advance(510);
+  assert.equal(outcome(world, 'lost-zone-ack')?.result, 'uncertain');
+  assert.equal(outcome(world, 'lost-zone-ack')?.evidence, 'none');
+  assert.equal(world.packets(BEAM.address, 510), 1);
+  assert.equal(writes(world, BEAM.address), 0, 'never falls back to a uniform write');
+});
+
+it('a complete zone read publishes a changed count independently of the light reading and write acknowledgment', async () => {
+  const network = new SimulatedLifx();
+  let count = 61;
+  const transport: LifxNetwork = {connect: address => ({
+    close() {},
+    async exchange(type, payload, expected, signal) {
+      if (type === 510) {
+        assert.equal(payload[7], count);
+        if (count === 51) throw new Error('lost reply');
+        return Buffer.alloc(0);
+      }
+      const data = await network.exchange(address, type, payload, expected, signal);
+      if (type === 511) {
+        data.writeUInt16LE(count);
+        data[4] = count;
+      }
+      return data;
+    },
+  })};
+  const world = await open({network, transport, section: {bulbs: [manualBeam]}});
+  await world.clock.advance(1);
+  const latest = () => world.records<LifxLight>('lifx-light', BEAM.id).at(-1);
+  const reading = latest()?.observed;
+  assert.equal(reading?.status, 'known');
+  for (const total of [41, 51]) {
+    count = total;
+    const requestId = 'resize-' + String(count);
+    accepted(await world.send(command.brightness(BEAM.id, 60), {requestId}));
+    await world.clock.advance(1);
+    assert.equal(outcome(world, requestId)?.result, total === 51 ? 'uncertain' : 'succeeded');
+    assert.deepEqual(latest()?.capabilities.zoneCount, {status: 'known', value: total});
+    assert.deepEqual(latest()?.observed, reading);
+  }
+  accepted(await world.send(command.temperature(BEAM.id, 3000)));
+  await world.clock.advance(1);
+  assert.deepEqual(latest()?.capabilities.zoneCount, {status: 'known', value: 51});
+});

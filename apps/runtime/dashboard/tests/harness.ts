@@ -119,6 +119,7 @@ export type WorldOptions = {
   devices?: boolean;
   /** Three qualified synthetic lamps and an unsupported Beam for reusable lighting acceptance. */
   lighting?: boolean;
+  qualifiedBeam?: boolean;
   /** Adds the real Nanoleaf module over synthetic Lines for module editor and Automation journeys. */
   nanoleaf?: boolean;
   /** With `nanoleaf`, also a synthetic NL22 Light Panels controller as the light `nl22` (#1272). */
@@ -295,8 +296,8 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
   let loseWriteReplies = false;
   const network = {connect: (address: string) => ({
     exchange: async (packet: number, payload: Uint8Array, expected: number, signal: AbortSignal): Promise<Buffer> => {
-      if (packet !== PACKET.lightGet && heldWrite !== undefined) await heldWrite;
-      if (packet !== PACKET.lightGet && loseWriteReplies) bulbs.loseNextAcknowledgment(address);
+      if (packet !== PACKET.lightGet && packet !== PACKET.getZones && heldWrite !== undefined) await heldWrite;
+      if (packet !== PACKET.lightGet && packet !== PACKET.getZones && loseWriteReplies) bulbs.loseNextAcknowledgment(address);
       return bulbs.exchange(address, packet, payload, expected, signal);
     }, close: () => {},
   })};
@@ -320,7 +321,9 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
     ...options.volcano===true?{volcano:VOLCANO_SIMULATED_SECTION}:{},
     ...options.presence===true?{'presence-pro':{sensors:PRESENCE_SECTION.sensors.map((sensor,index)=>({...sensor,roomId:'studio',zones:sensor.zones.map(zone=>({...zone,roomId:'reading'})),calibration:{...sensor.calibration,tx:index===0?2:4}}))}}:{},
     ...(wisprConfig === undefined ? {} : {wispr: {...wisprConfig, shareTextAggregates: options.wispr?.shareTextAggregates ?? false}}),
-    ...withDevices ? {lifx: options.lighting === true ? {bulbs: [...['a', 'b', 'c'].map((suffix, index) => ({...LIFX_SIMULATED_SECTION.bulbs[0], id: `lamp-${suffix}`, address: `192.0.2.${42 + index}`})), LIFX_SIMULATED_SECTION.bulbs[1]]} : LIFX_SIMULATED_SECTION, sign: {...SIGN_SECTION, secrets: {token: signToken}}} : {},
+    ...withDevices ? {lifx: options.lighting === true ? {bulbs: [...['a', 'b', 'c'].map((suffix, index) => ({...LIFX_SIMULATED_SECTION.bulbs[0], id: `lamp-${suffix}`, address: `192.0.2.${42 + index}`})), options.qualifiedBeam === true
+      ? {...LIFX_SIMULATED_SECTION.bulbs[1], firmwareMajor: 2, firmwareMinor: 90}
+      : LIFX_SIMULATED_SECTION.bulbs[1]]} : LIFX_SIMULATED_SECTION, sign: {...SIGN_SECTION, secrets: {token: signToken}}} : {},
     ...options.nanoleaf === true ? {nanoleaf: {...NANOLEAF_SECTION, devices: [...NANOLEAF_SECTION.devices,
       ...options.nanoleafPanels === true ? [{id: 'nl22', kind: 'panels', address: PANELS_ADDRESS, secret: 'token'}] : []],
       qualifiedSources: [...NANOLEAF_SECTION.qualifiedSources,

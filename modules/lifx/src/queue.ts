@@ -2,11 +2,11 @@
 // 483d3a93 and converted to the module boundary: the controller v1 envelope, admission and receipts are gone (the module
 // answers 2.0 commands itself), and each attempt's deadline runs on the module's scheduler instead of `setTimeout`, so it
 // follows the runtime's clock and ends when the module stops. What it keeps: one job at a time per bulb, a bounded
-// number of jobs, a LightGet before every brightness, color or temperature write that keeps the other observed HSBK
+// number of jobs, a fresh read before each brightness, color or temperature write that keeps the other observed HSBK
 // fields, an absolute zero-duration write, a bounded number of attempts per packet with the same absolute payload, a
 // write without an acknowledgment reported as possibly applied, and a closed queue that cancels what waits in it
 // without sending anything.
-import {decodeState, encodeColor, encodePower, PACKET, type Hsbk, type LightState, type Transport} from './protocol.js';
+import {decodeState, decodeZones, encodeColor, encodePower, encodeZoneBrightness, PACKET, type Hsbk, type LightState, type Transport} from './protocol.js';
 
 export type Cancel = () => void;
 /** The module's timers: `after` runs `callback` once after `delayMs` and returns what cancels it. */
@@ -42,6 +42,8 @@ export type Attempt = {
   failure?: 'unreachable' | 'cancelled' | 'expired' | 'unrecorded';
   /** The reading the job took, if it read the bulb. */
   observed?: Observation;
+  /** Complete zone replies carry no whole-light power or reading timestamp. */
+  zoneCount?: number;
   /** When the write's acknowledgment arrived. */
   transmittedAtMs?: number;
   /** How many packets the job sent, retries included. */
@@ -74,6 +76,7 @@ export interface Reservation {
 
 export type QueueOptions = {
   transport: Transport;
+  multizone?: boolean;
   /** How long one attempt waits for an answer. Defaults to 500 ms. */
   timeoutMs?: number;
   /** How many more attempts a packet gets after the first. Defaults to 1. */
@@ -97,6 +100,7 @@ export class BulbQueue {
   /** The last reading, kept through later failures. */
   observation: Observation | undefined;
   readonly #transport: Transport;
+  readonly #multizone: boolean;
   readonly #timeoutMs: number;
   readonly #retries: number;
   readonly #maxPending: number;
@@ -108,8 +112,9 @@ export class BulbQueue {
   #active: AbortController | undefined;
   #closed = false;
 
-  constructor({transport, timeoutMs = 500, retries = 1, maxPending = 8, now, scheduler}: QueueOptions) {
+  constructor({transport, multizone = false, timeoutMs = 500, retries = 1, maxPending = 8, now, scheduler}: QueueOptions) {
     this.#transport = transport;
+    this.#multizone = multizone;
     this.#timeoutMs = timeoutMs;
     this.#retries = retries;
     this.#maxPending = maxPending;
@@ -183,28 +188,34 @@ export class BulbQueue {
   async #execute(operation: Operation, {deadlineMs, beforeWrite, onTurn}: RunOptions): Promise<Attempt> {
     const counter: Counter = {exchanges: 0};
     let written = false;
-    let observed: Observation | undefined;
+    const readings: Pick<Attempt, 'observed' | 'zoneCount'> = {};
     try {
       this.#live();
       this.#within(deadlineMs);
       onTurn?.();
       if (operation.kind === 'turn') return {effect: 'none', exchanges: 0};
       if (operation.kind === 'read') {
-        observed = await this.#read(counter, deadlineMs);
-        return {effect: 'none', observed, exchanges: counter.exchanges};
+        readings.observed = await this.#read(counter, deadlineMs);
+        if (this.#multizone) readings.zoneCount = (await this.#zones(counter, deadlineMs)).length;
+        return {effect: 'none', ...readings, exchanges: counter.exchanges};
       }
       let type: number;
       let payload: Buffer;
       if (operation.kind === 'power') {
         type = PACKET.setPower;
         payload = encodePower(operation.on);
+      } else if (this.#multizone && operation.kind === 'brightness') {
+        type = PACKET.setZones;
+        const colors = await this.#zones(counter, deadlineMs);
+        readings.zoneCount = colors.length;
+        payload = encodeZoneBrightness(colors, operation.percent);
       } else if (operation.kind === 'paint') {
         type = PACKET.setColor;
         payload = encodeColor(operation.hsbk);
       } else {
         // Read, then write one absolute color that keeps the fields this command does not change.
-        observed = await this.#read(counter, deadlineMs);
-        const color = {...observed.state.color};
+        readings.observed = await this.#read(counter, deadlineMs);
+        const color = {...readings.observed.state.color};
         if (operation.kind === 'brightness') color.brightness = Math.round((operation.percent * 65535) / 100);
         else if (operation.kind === 'color') {
           color.hue = Math.round((operation.hue * 65535) / 360);
@@ -222,9 +233,9 @@ export class BulbQueue {
       if (beforeWrite !== undefined && !beforeWrite()) throw new Unrecorded();
       written = true;
       await this.#exchange(type, payload, PACKET.acknowledgment, counter, deadlineMs);
-      return {effect: 'sent', ...(observed === undefined ? {} : {observed}), transmittedAtMs: this.#now(), exchanges: counter.exchanges};
+      return {effect: 'sent', ...readings, transmittedAtMs: this.#now(), exchanges: counter.exchanges};
     } catch (error) {
-      return {effect: written ? 'possible' : 'none', failure: this.#failure(error, written), ...(observed === undefined ? {} : {observed}), exchanges: counter.exchanges};
+      return {effect: written ? 'possible' : 'none', failure: this.#failure(error, written), ...readings, exchanges: counter.exchanges};
     }
   }
 
@@ -241,9 +252,15 @@ export class BulbQueue {
     if (deadlineMs !== undefined && this.#now() >= deadlineMs) throw new Expired();
   }
 
+  async #zones(counter: Counter, deadlineMs: number | undefined): Promise<Hsbk[]> {
+    this.#live();
+    this.#within(deadlineMs);
+    return decodeZones(await this.#exchange(PACKET.getZones, Buffer.alloc(0), PACKET.stateZones, counter, deadlineMs));
+  }
+
   async #read(counter: Counter, deadlineMs: number | undefined): Promise<Observation> {
     const raw = await this.#exchange(PACKET.lightGet, Buffer.alloc(0), PACKET.lightState, counter, deadlineMs);
-    const observation = {state: decodeState(raw), atMs: this.#now()};
+    const observation: Observation = {state: decodeState(raw), atMs: this.#now()};
     this.observation = observation;
     return observation;
   }
@@ -281,7 +298,8 @@ export class BulbQueue {
         });
       } catch {
         this.#live();
-        if (attempt >= this.#retries) throw new Error('unanswered');
+        // Never replay a pattern over a possible manual change after a lost acknowledgment.
+        if (type === PACKET.setZones || attempt >= this.#retries) throw new Error('unanswered');
       } finally {
         cancelTimer();
         abort.abort();
