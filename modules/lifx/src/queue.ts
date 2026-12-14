@@ -6,7 +6,7 @@
 // fields, an absolute zero-duration write, a bounded number of attempts per packet with the same absolute payload, a
 // write without an acknowledgment reported as possibly applied, and a closed queue that cancels what waits in it
 // without sending anything.
-import {decodeState, decodeZones, encodeColor, encodePower, encodeZoneBrightness, PACKET, type Hsbk, type LightState, type Transport} from './protocol.js';
+import {decodeState, decodeZones, encodeColor, encodePower, encodeZones, encodeZoneBrightness, PACKET, type Hsbk, type LightState, type Transport} from './protocol.js';
 
 export type Cancel = () => void;
 /** The module's timers: `after` runs `callback` once after `delayMs` and returns what cancels it. */
@@ -20,6 +20,7 @@ export type Observation = {state: LightState; atMs: number};
 /** What a job does on the bulb. `paint` is the module's own status paint: one write, no LightGet, no power change. */
 export type Operation =
   | {kind: 'read'}
+  | {kind: 'pattern'; render(zones: Hsbk[], power: boolean): Hsbk[] | undefined}
   | {kind: 'power'; on: boolean}
   | {kind: 'brightness'; percent: number}
   | {kind: 'color'; hue: number; saturation: number}
@@ -39,11 +40,12 @@ export type Attempt = {
    * Why the job did not complete: the bulb did not answer, the queue retired the job, the command's own deadline passed
    * before the job sent its first packet or its write, or the module could not record the work before the write.
    */
-  failure?: 'unreachable' | 'cancelled' | 'expired' | 'unrecorded';
+  failure?: 'changed' | 'unreachable' | 'cancelled' | 'expired' | 'unrecorded';
   /** The reading the job took, if it read the bulb. */
   observed?: Observation;
   /** Complete zone replies carry no whole-light power or reading timestamp. */
   zoneCount?: number;
+  zones?: Hsbk[];
   /** When the write's acknowledgment arrived. */
   transmittedAtMs?: number;
   /** How many packets the job sent, retries included. */
@@ -188,7 +190,7 @@ export class BulbQueue {
   async #execute(operation: Operation, {deadlineMs, beforeWrite, onTurn}: RunOptions): Promise<Attempt> {
     const counter: Counter = {exchanges: 0};
     let written = false;
-    const readings: Pick<Attempt, 'observed' | 'zoneCount'> = {};
+    const readings: Pick<Attempt, 'observed' | 'zoneCount' | 'zones'> = {};
     try {
       this.#live();
       this.#within(deadlineMs);
@@ -196,7 +198,10 @@ export class BulbQueue {
       if (operation.kind === 'turn') return {effect: 'none', exchanges: 0};
       if (operation.kind === 'read') {
         readings.observed = await this.#read(counter, deadlineMs);
-        if (this.#multizone) readings.zoneCount = (await this.#zones(counter, deadlineMs)).length;
+        if (this.#multizone) {
+          readings.zones = await this.#zones(counter, deadlineMs);
+          readings.zoneCount = readings.zones.length;
+        }
         return {effect: 'none', ...readings, exchanges: counter.exchanges};
       }
       let type: number;
@@ -204,6 +209,15 @@ export class BulbQueue {
       if (operation.kind === 'power') {
         type = PACKET.setPower;
         payload = encodePower(operation.on);
+      } else if (operation.kind === 'pattern') {
+        if (!this.#multizone) return {effect: 'none', failure: 'changed', exchanges: 0};
+        readings.observed = await this.#read(counter, deadlineMs);
+        const zones = await this.#zones(counter, deadlineMs);
+        readings.zoneCount = zones.length;
+        const next = operation.render(zones, readings.observed.state.power);
+        if (!next || next.length !== zones.length) return {effect: 'none', failure: 'changed', ...readings, exchanges: counter.exchanges};
+        type = PACKET.setZones;
+        payload = encodeZones(next);
       } else if (this.#multizone && operation.kind === 'brightness') {
         type = PACKET.setZones;
         const colors = await this.#zones(counter, deadlineMs);

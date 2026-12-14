@@ -76,7 +76,7 @@ test('each member that is never bookkeeping is refused, at the top, nested, and 
 });
 
 test('a settings family declares no bookkeeping member', () => {
-  for (const family of ['mode', 'lighting-layout', 'playback-layout', 'home-layout', 'art-schedule', 'preference-state']) {
+  for (const family of ['mode', 'beam-library', 'lighting-layout', 'playback-layout', 'home-layout', 'art-schedule', 'preference-state']) {
     assert.ok(SETTINGS_FAMILIES.includes(family));
     assert.deepEqual(bookkeeping[family], []);
   }

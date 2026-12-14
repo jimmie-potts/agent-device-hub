@@ -944,6 +944,9 @@ export class Gateway {
       return errorBody('forbidden', {detail: 'a Conversation attachment requires the Art binary upload'});
     }
     if (family === 'art-upload-stage' && uploadOwner !== 'art') return errorBody('forbidden', {detail: 'a local GIF requires the Art binary upload'});
+    if ((family === 'beam-library-set' || family === 'lifx-pattern-control') && principal.kind !== 'browser') {
+      return errorBody('forbidden', {detail: 'Beam patterns require a dashboard session'});
+    }
     if (family.startsWith('blisslights-') && principal.kind !== 'browser') return errorBody('forbidden');
     if (family.startsWith('microduck-') && principal.kind !== 'browser') return errorBody('forbidden', {detail: 'MicroDuck controls require the operator dashboard session'});
     const command = this.#command(principal.source, family, input);
@@ -971,7 +974,7 @@ export class Gateway {
     const actions = OPERATOR_ACTIONS.includes(family) ? this.#options.operatorActions : this.#options.actions;
     if (actions === undefined) return errorBody('unavailable', {detail: 'this runtime hosts no core to send actions'});
     // Mode requests and the admitted upload boundary continue their trace in the tracker's existing request span.
-    const incoming = (family === 'mode-set' || family === 'mode-override-set' || family === 'art-show' || family === 'art-attachment-edit') || family === 'lighting-layout-set' || family === 'playback-layout-set' || family === 'home-layout-set' ? request?.headers.traceparent : undefined;
+    const incoming = (family === 'mode-set' || family === 'mode-override-set' || family === 'art-show' || family === 'art-attachment-edit') || family === 'beam-library-set' || family === 'lifx-pattern-control' || family === 'lighting-layout-set' || family === 'playback-layout-set' || family === 'home-layout-set' ? request?.headers.traceparent : undefined;
     const candidate = typeof incoming === 'string' ? {traceparent: incoming} : undefined;
     const parent = (request === undefined ? undefined : this.#dashboardTraces.get(request))
       ?? (candidate !== undefined && traceFields(candidate) !== undefined ? candidate : undefined);

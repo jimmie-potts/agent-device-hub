@@ -6,10 +6,13 @@ import {LIFX_COLOR_PARAMETERS} from '@jimmie-potts/event-contracts/v2/assistant-
 import {registerDeviceFamilies} from '@jimmie-potts/event-contracts/v2/devices';
 import {registerCoreFamilies} from '@jimmie-potts/event-contracts/v2/families';
 
+import {validSelection, type PatternControl, type PatternStatus} from '@jimmie-potts/event-contracts/v2/beam';
 import {KELVIN} from './protocol.js';
 
 export const LIFX_LIGHT_SCHEMA = `${SCHEMA_BASE}lifx-light/2.0`;
 export const LIFX_LIGHT_LIMITS_SCHEMA = `${SCHEMA_BASE}lifx-light/2.1`;
+export const PATTERN_CONTROL = `${SCHEMA_BASE}lifx-pattern-control/2.0`;
+export const PATTERN_LIGHT = `${SCHEMA_BASE}lifx-light/2.3`;
 export const LIFX_ZONE_SCHEMA = `${SCHEMA_BASE}lifx-light/2.2`;
 export const LIFX_COLOR_SET_SCHEMA = `${SCHEMA_BASE}lifx-color-set/2.0`;
 export const LIFX_TEMPERATURE_SET_SCHEMA = `${SCHEMA_BASE}lifx-temperature-set/2.0`;
@@ -21,6 +24,7 @@ export {KELVIN};
 /** `org.bunny.lifx-light.updated`: one bulb's color capabilities and its last color reading. */
 export type LifxLight = {
   id: string; revision: number;
+  pattern?: PatternStatus;
   capabilities: {multizone?: true; zoneCount?: {status: 'unknown'} | {status: 'known'; value: number}; color: {supported: boolean}; temperature: {supported: false} | {supported: true; minimum: number; maximum: number}};
   observed: {status: 'unknown'} | {status: 'known'; observedAtMs: number; hue: number; saturation: number; brightness: number; kelvin: number};
 };
@@ -37,11 +41,15 @@ const command = (id: string, description: string, required: string[], properties
 });
 
 const kelvin = {type: 'integer', ...KELVIN};
-const lightSchema = (id: string, ranged: boolean, zones = false): object => ({
+const lightSchema = (id: string, ranged: boolean, zones = false, playback = false): object => ({
     $schema: 'https://json-schema.org/draft/2020-12/schema', $id: id,
     description: 'State: one LIFX bulb\'s color capabilities and its last color reading (Hub #928), beside its device record. The subject is the bulb\'s routing ID. Only a LightGet answer is a reading: hue in degrees, saturation and brightness in percent and kelvin as the bulb reported them. It carries no address.',
-    type: 'object', additionalProperties: false, required: ['id', 'revision', 'capabilities', 'observed'],
+    type: 'object', additionalProperties: false, required: ['id', 'revision', 'capabilities', 'observed', ...(playback ? ['pattern'] : [])],
     properties: {
+      ...playback ? {pattern: {
+        type: 'object', additionalProperties: false, required: ['phase', 'canRestore'],
+        properties: {phase: {enum: ['idle', 'playing', 'stopped', 'changed', 'unavailable', 'uncertain']}, canRestore: {type: 'boolean'}},
+      }} : {},
       id: block('routingId'), revision: block('revision'),
       capabilities: {
         type: 'object', additionalProperties: false, required: ['color', 'temperature', ...(zones ? ['multizone', 'zoneCount'] : [])],
@@ -73,6 +81,14 @@ const lightSchema = (id: string, ranged: boolean, zones = false): object => ({
 /** The module's payload schemas by `dataschema`. They reference the shared blocks and the device family's command guards. */
 export const lifxSchemas: Readonly<Record<string, object>> = {
   [LIFX_LIGHT_SCHEMA]: lightSchema(LIFX_LIGHT_SCHEMA, false),
+  [PATTERN_LIGHT]: lightSchema(PATTERN_LIGHT, true, true, true),
+  [PATTERN_CONTROL]: command(PATTERN_CONTROL, 'Guarded control of a single Beam pattern (Hub #2231).',
+    ['action', 'expectedConfigurationRevision', 'expectedGeneration'], {
+      expectedConfigurationRevision: block('revision'),
+      expectedGeneration: block('ticket'),
+      action: {enum: ['apply', 'play', 'stop', 'restore']},
+      pattern: {$ref: 'https://bunny.invalid/events/beam-library/2.0#/$defs/pattern'},
+    }),
   [LIFX_ZONE_SCHEMA]: lightSchema(LIFX_ZONE_SCHEMA, true, true),
   [LIFX_LIGHT_LIMITS_SCHEMA]: lightSchema(LIFX_LIGHT_LIMITS_SCHEMA, true),
   [LIFX_COLOR_SET_SCHEMA]: command(LIFX_COLOR_SET_SCHEMA,
@@ -95,6 +111,14 @@ function lightReading(message: Message): string | undefined {
 
 const FAMILIES: Readonly<Record<string, {kind: Message['kind']; type: string; check: PayloadCheck}>> = {
   [LIFX_LIGHT_SCHEMA]: {kind: 'state', type: 'org.bunny.lifx-light.updated', check: lightReading},
+  [PATTERN_LIGHT]: {kind: 'state', type: 'org.bunny.lifx-light.updated', check: lightReading},
+  [PATTERN_CONTROL]: {kind: 'command', type: 'org.bunny.lifx-pattern.control.requested', check: message => {
+    const control = message.data as PatternControl;
+    if (control.action === 'apply' || control.action === 'play') {
+      if (control.pattern === undefined || !validSelection(control.pattern) || (control.action === 'play' && control.pattern.effect === 'still')) return 'invalid pattern selection';
+    } else if ('pattern' in control) return 'unexpected pattern';
+    return routed(message);
+  }},
   [LIFX_ZONE_SCHEMA]: {kind: 'state', type: 'org.bunny.lifx-light.updated', check: lightReading},
   [LIFX_LIGHT_LIMITS_SCHEMA]: {kind: 'state', type: 'org.bunny.lifx-light.updated', check: lightReading},
   [LIFX_COLOR_SET_SCHEMA]: {kind: 'command', type: 'org.bunny.lifx-color.set.requested', check: message => routed(message)},

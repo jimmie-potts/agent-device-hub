@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bunny.invalid/events/beam-library-set/2.0",
+  "description": "Private Beam designs for the dashboard. Saving never dispatches device commands (Hub #2231).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "requestId",
+    "expectedRevision",
+    "designs"
+  ],
+  "properties": {
+    "requestId": {
+      "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+    },
+    "expectedRevision": {
+      "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+    },
+    "designs": {
+      "$ref": "https://bunny.invalid/events/beam-library/2.0#/$defs/designs"
+    }
+  }
+}

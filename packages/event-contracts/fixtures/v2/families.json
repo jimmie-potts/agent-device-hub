@@ -1236,6 +1236,43 @@
   },
   "expiresat": "2026-10-06T12:00:05.000Z"
  },
+ "beam-library": {
+  "specversion": "1.0",
+  "bunnyprofile": "2.0",
+  "id": "msg-beam-library",
+  "source": "bunny/core",
+  "type": "org.bunny.beam-library.updated",
+  "subject": "patterns",
+  "time": "2026-10-06T12:00:00.000Z",
+  "kind": "state",
+  "datacontenttype": "application/json",
+  "dataschema": "https://bunny.invalid/events/beam-library/2.0",
+  "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "data": {
+   "id": "patterns",
+   "revision": 1,
+   "designs": []
+  }
+ },
+ "beam-library-set": {
+  "specversion": "1.0",
+  "bunnyprofile": "2.0",
+  "id": "msg-beam-library-set",
+  "source": "bunny/core",
+  "type": "org.bunny.beam-library.set.requested",
+  "subject": "patterns",
+  "time": "2026-10-06T12:00:00.000Z",
+  "kind": "command",
+  "datacontenttype": "application/json",
+  "dataschema": "https://bunny.invalid/events/beam-library-set/2.0",
+  "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "data": {
+   "requestId": "beam-library-set-test",
+   "expectedRevision": 0,
+   "designs": []
+  },
+  "expiresat": "2026-10-06T12:00:05.000Z"
+ },
  "lighting-layout": {
   "specversion": "1.0",
   "bunnyprofile": "2.0",

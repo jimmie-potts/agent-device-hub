@@ -717,11 +717,30 @@ new explicit save; lost replies retain their request identity without replay.
 
 Only declared module capabilities enable controls. The qualified LIFX model
 supports color and temperature; temperature preserves saturation, so Use white
-is a separate explicit color command. Beam remains unsupported. Scenes are
+is a separate explicit color command. Scenes are
 native IDs common to every member in its current mode; no sample mood is sent
 to hardware. The Timer tab explains that off timers are unavailable. Nanoleaf
 exports its read-only artwork component through the public frontend entry and
 uses saved geometry. Other artwork and missing geometry use labelled placeholders.
+
+### Beam patterns
+
+Open **Patterns** on a qualified Beam card. Choose a brush and drag across
+numbered zones, or set **From** and **To** and choose **Fill range**. **Flip
+view** puts the first zone at the other end of the preview. Choose colors and
+band width before selecting **Bands**, **Gradient** or **Repeat**. Paint over
+the result or use **Undo** to go back.
+
+Choose **Chase**, **Fade** or **Scroll** for the selected range. **Preview
+motion** runs in this browser. **Save copy** stores a named design in the
+core's private library, shared across dashboards. Reopen one to update it or
+give it another name to keep both. Neither action changes the light.
+
+**Apply** sends the painted colors once. **Play** starts motion at the
+selected cycle length. Neither changes power. **Stop** leaves the last frame
+in place. **Restore** can return to the state before the last Apply or Play
+while the module still has a complete, matching snapshot. A manual color
+or power change takes precedence. Brightness scales the design.
 
 ## Module interfaces
 

@@ -39,12 +39,13 @@ export const STATE_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'art-targets/2.0': [],
   'art-show-effects/2.0': [],
   'assistant-state/2.0': [], 'assistant-state/2.1': [], 'assistant-state/2.2': [], 'assistant-state/2.3': [], 'assistant-state/2.4': [],
+  'beam-library/2.0': [],
   'lighting-layout/2.0': [], 'lighting-layout/2.1': [],
   'playback-layout/2.0': [],
   'home-layout/2.0': [], 'home-layout/2.1': [], 'home-layout/2.2': [],
   'art/2.0': [], 'art/2.1': [],
   // Each module's own families.
-  'lifx-light/2.0': ['/observed/observedAtMs'], 'lifx-light/2.1': ['/observed/observedAtMs'], 'lifx-light/2.2': ['/observed/observedAtMs'],
+  'lifx-light/2.0': ['/observed/observedAtMs'], 'lifx-light/2.1': ['/observed/observedAtMs'], 'lifx-light/2.3': ['/observed/observedAtMs'], 'lifx-light/2.2': ['/observed/observedAtMs'],
   'pixoo-display/2.0': ['/monitor/page'], 'pixoo-display/2.1': ['/monitor/page'],
   'pixoo-rendition/2.0': [], 'pixoo-rendition/2.1': [],
   'pixoo-playlist/2.0': [],
@@ -63,7 +64,7 @@ export const STATE_FAMILIES: Readonly<Record<string, readonly string[]>> = {
 
 /** Each module's own families that are not state: commands and occurrences, so that a new one is classified too. */
 export const OTHER_MODULE_FAMILIES: readonly string[] = [
-  'lifx-color-set/2.0', 'lifx-temperature-set/2.0',
+  'lifx-pattern-control/2.0', 'lifx-color-set/2.0', 'lifx-temperature-set/2.0',
   'blisslights-control/2.0', 'blisslights-result/2.0', 'blisslights-work/2.0',
   'microduck-gesture/2.0', 'microduck-stop/2.0', 'microduck-control/2.0', 'microduck-auto/2.0',
   'nanoleaf-reactive-preset-save/2.0', 'nanoleaf-show-save/2.0', 'nanoleaf-show-generate/2.0', 'nanoleaf-show-generate-cancel/2.0',

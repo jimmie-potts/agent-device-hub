@@ -226,6 +226,76 @@ try {
   const writes = beamWorld.lifxState().packets.filter(packet => [21, 102, 510].includes(packet.type));
   assert.deepEqual(writes, [{address: '192.0.2.41', type: 510}]);
   console.log(JSON.stringify({journey: 'qualified-beam', zoneWrites: writes.length, physical: false}));
+  const writesAfterSetup = () => beamWorld.lifxState().packets.filter(packet => [21, 102, 510].includes(packet.type)).length;
+  const baseline = writesAfterSetup();
+  for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
+    await page.setViewportSize({width, height});
+    await card.getByRole('button', {name: 'Patterns', exact: true}).click();
+    const editor = page.getByRole('dialog', {name: 'Beam patterns'});
+    const button = (name: string) => editor.getByRole('button', {name, exact: true});
+    await editor.waitFor();
+    assert.ok(await editor.evaluate(e => e.scrollWidth <= e.clientWidth + 1), 'editor fits its viewport');
+    if (width === 390) {
+      await editor.getByLabel('Saved patterns', {exact: true}).selectOption({label: 'Sunset 1440'});
+      assert.equal(await editor.getByLabel('Pattern name').inputValue(), 'Sunset 1440');
+      assert.equal(await button('Chase').getAttribute('aria-pressed'), 'true');
+    }
+    await button('Bands').click();
+    const zone = button('Paint zone 4');
+    const background = () => zone.evaluate(el => getComputedStyle(el).backgroundColor);
+    const before = await background();
+    await zone.click();
+    assert.notEqual(await background(), before);
+    await button('Undo').click();
+    assert.equal(await background(), before);
+    await button('Redo').click();
+    await zone.scrollIntoViewIfNeeded();
+    const first = await button('Paint zone 5').boundingBox();
+    const last = await button('Paint zone 8').boundingBox();
+    assert.ok(first && last);
+    await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(last.x + last.width / 2, last.y + last.height / 2, {steps: 3});
+    await page.mouse.up();
+    const middle = button('Paint zone 6');
+    assert.equal(await middle.evaluate(el => getComputedStyle(el).backgroundColor), await background());
+    await button('Undo').click();
+    assert.notEqual(await middle.evaluate(el => getComputedStyle(el).backgroundColor), await background());
+    await editor.getByLabel('From', {exact: true}).selectOption({value: '12'});
+    await editor.getByLabel('To', {exact: true}).selectOption({value: '37'});
+    await button('Fill range').click();
+    assert.equal(await button('Paint zone 24').evaluate(el => getComputedStyle(el).backgroundColor), await background());
+    await button('Chase').click();
+    await button('Preview motion').click();
+    await button('End preview').click();
+    await editor.getByLabel('Pattern name').fill('Sunset ' + String(width));
+    await button('Save copy').click();
+    await editor.getByText('Pattern saved.').waitFor();
+    await button('Close').click();
+    await page.reload();
+    await feed(page, 'connected');
+    await card.getByRole('button', {name: 'Patterns', exact: true}).click();
+    await editor.getByLabel('Saved patterns', {exact: true}).selectOption({label: 'Sunset ' + String(width)});
+    assert.equal(await editor.getByLabel('From', {exact: true}).inputValue(), '12');
+    assert.equal(await editor.getByLabel('To', {exact: true}).inputValue(), '37');
+    assert.equal(await button('Chase').getAttribute('aria-pressed'), 'true');
+    assert.equal(writesAfterSetup(), baseline, 'draft and library operations sent no device writes');
+    if (width === 390) {
+      await button('Apply').click();
+      await editor.getByText('Static', {exact: true}).waitFor();
+      assert.equal(writesAfterSetup(), baseline + 1);
+      await button('Play').click();
+      await editor.getByText('Playing', {exact: true}).waitFor();
+      await button('Stop').click();
+      await editor.getByText('Static', {exact: true}).waitFor();
+      await button('Restore').click();
+      await editor.getByText('Ready', {exact: true}).waitFor();
+      const sent = beamWorld.lifxState().packets.filter(p => [21, 102, 510].includes(p.type)).slice(baseline);
+      assert.ok(sent.length >= 3 && sent.every(p => p.type === 510 && p.address === '192.0.2.41'));
+    }
+    await button('Close').click();
+  }
+  console.log(JSON.stringify({journey: 'beam-patterns', desktop: true, phone: true, previewWrites: 0, physical: false}));
   await context.close();
 } catch (error) { await browser.close(); throw error; } finally { await beamWorld.close(); }
 

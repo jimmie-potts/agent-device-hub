@@ -11,6 +11,8 @@
 // outcome is stored with the change it reports and goes out through the outbox, so a crash never loses it. A command
 // whose work a stop or a crash cut short is reported at the next start as `uncertain` when its write may have begun,
 // and `failed` otherwise. Nothing is ever sent again, and a restart writes nothing to a bulb.
+import type {PatternControl} from '@jimmie-potts/event-contracts/v2/beam';
+import {BeamPlayer, FRAME_MS} from './pattern.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {errorBody, SCHEMA_BASE, type ErrorBody, type ErrorCode, type Message} from '@jimmie-potts/event-contracts/v2';
@@ -20,7 +22,7 @@ import {highestStatus, readSession, type SessionView} from '@jimmie-potts/event-
 import {recordLog, DeviceAvailability, errorType, fullDisk, Outbox, type AddMessage, type BunnyModule, type Cancel, type Command, type LogFields, type ModuleContext,
   type Reply, type Snapshot, type Span, type StateDraft, type SyncChange, type SyncedCopy, type TraceContext, Outcome} from '@jimmie-potts/sdk';
 import {configureLifx, NATIVE_MODES, qualified, type LifxBulbConfig, type LifxConfig, type NativeMode, type StatusCaps} from './configuration.js';
-import {DEVICE_SCHEMA, KELVIN, LIFX_COLOR_SET_SCHEMA, LIFX_LIGHT_SCHEMA, LIFX_ZONE_SCHEMA, LIFX_TEMPERATURE_SET_SCHEMA, lifxValidator, OUTCOME_SCHEMA, type LifxLight} from './families.js';
+import {DEVICE_SCHEMA, KELVIN, LIFX_COLOR_SET_SCHEMA, LIFX_LIGHT_SCHEMA, PATTERN_LIGHT, PATTERN_CONTROL, LIFX_TEMPERATURE_SET_SCHEMA, lifxValidator, OUTCOME_SCHEMA, type LifxLight} from './families.js';
 import {acquireLease, type Lease, type LeaseRefusal} from './lease.js';
 import {UdpTransport, type Hsbk} from './protocol.js';
 import {BulbQueue, type Attempt, type Observation, type Operation, type Reservation} from './queue.js';
@@ -40,13 +42,14 @@ const RESYNC_FIRST_MS = 1000;
 const RESYNC_MAX_MS = 60_000;
 
 /** The command families each bulb answers on `bunny.cmd.<family>.<bulb id>`. */
-export const COMMAND_FAMILIES = ['power-set', 'brightness-set', 'device-mode-set', 'lifx-color-set', 'lifx-temperature-set'] as const;
+export const COMMAND_FAMILIES = ['power-set', 'brightness-set', 'device-mode-set', 'lifx-color-set', 'lifx-temperature-set', 'lifx-pattern-control'] as const;
 export type CommandFamily = (typeof COMMAND_FAMILIES)[number];
 const COMMANDS: Readonly<Record<CommandFamily, {dataschema: string; entity: string; operation?: 'power' | 'brightness' | 'mode'; sent: string}>> = {
   'power-set': {dataschema: `${SCHEMA_BASE}power-set/2.0`, entity: 'org.bunny.power.set', operation: 'power', sent: 'power'},
   'brightness-set': {dataschema: `${SCHEMA_BASE}brightness-set/2.0`, entity: 'org.bunny.brightness.set', operation: 'brightness', sent: 'brightness'},
   'device-mode-set': {dataschema: `${SCHEMA_BASE}device-mode-set/2.0`, entity: 'org.bunny.device-mode.set', operation: 'mode', sent: 'mode'},
   'lifx-color-set': {dataschema: LIFX_COLOR_SET_SCHEMA, entity: 'org.bunny.lifx-color.set', sent: 'color'},
+  'lifx-pattern-control': {dataschema: PATTERN_CONTROL, entity: 'org.bunny.lifx-pattern.control', sent: 'pattern'},
   'lifx-temperature-set': {dataschema: LIFX_TEMPERATURE_SET_SCHEMA, entity: 'org.bunny.lifx-temperature.set', sent: 'temperature'},
 };
 const isFamily = (value: string): value is CommandFamily => COMMAND_FAMILIES.some(family => family === value);
@@ -103,6 +106,7 @@ type Bulb = {
    */
   deviceSeen: Observation | undefined;
   lightSeen: Observation | undefined;
+  readonly player: BeamPlayer;
   /** A complete zone read can arrive independently of a LightGet, including before a lost acknowledgment. */
   zoneCount: number | undefined;
   publishedZoneCount: number | undefined;
@@ -150,13 +154,14 @@ function outcomeOf(requestId: string, attempt: Attempt): CompletedOutcome {
     return {requestId, result: Outcome.uncertain, evidence: Outcome.none, error: errorBody('uncertain-result', {detail: 'the write went out and the bulb did not acknowledge it'}).error};
   }
   const failed = (code: ErrorCode, detail: string): CompletedOutcome => ({requestId, result: Outcome.failed, evidence: Outcome.none, error: errorBody(code, {detail}).error});
+  if (attempt.failure === 'changed') return failed('revision-conflict', 'The Beam changed. Refresh before drawing again.');
   if (attempt.failure === 'cancelled') return failed('cancelled', 'the module stopped before the command reached the bulb');
   if (attempt.failure === 'expired') return failed('expired', 'the command\'s deadline passed before it reached the bulb');
   return failed('unavailable', 'the bulb did not answer');
 }
 
 /** What the device work of a command is. A mode change sends nothing: it waits for its turn, then commits. */
-function operationOf(family: CommandFamily, data: Record<string, unknown>): Operation {
+function operationOf(family: Exclude<CommandFamily, 'lifx-pattern-control'>, data: Record<string, unknown>): Operation {
   switch (family) {
     case 'power-set': return {kind: 'power', on: data.on === true};
     case 'brightness-set': return {kind: 'brightness', percent: Number(data.percent)};
@@ -263,6 +268,7 @@ class LifxRun {
     this.#closing = true;
     this.#cancel(this.#resync);
     for (const bulb of this.#bulbs.values()) {
+      bulb.player.clear();
       this.#cancel(bulb.probe);
       if (bulb.queue !== undefined) this.#track(bulb.queue.close());
     }
@@ -300,7 +306,7 @@ class LifxRun {
     return {
       config, qualified: isQualified, multizone, capabilities, caps: supportsModes ? config.status : undefined, queue, lease, leaseRefusal, availability: lease === undefined ? 'unavailable' : 'unknown',
       generationSequence: 0, configurationRevision: row?.configurationRevision ?? 0, mode: supportsModes ? row?.mode ?? config.initialMode ?? 'free' : undefined,
-      zoneCount: undefined, publishedZoneCount: undefined,
+      player: new BeamPlayer(), zoneCount: undefined, publishedZoneCount: undefined,
       shown: row?.shown, desired: {power: UNKNOWN, brightness: UNKNOWN}, observed: undefined, deviceSeen: undefined, lightSeen: undefined, pending: new Map(), lastOutcome: undefined,
       lastTransmission: UNKNOWN, deviceRevision: this.#revision, lightRevision: this.#revision, readAtMs: undefined, probe: undefined,
       probeDelayMs: PROBE_FIRST_MS,
@@ -332,6 +338,7 @@ class LifxRun {
     const color = seen?.state.color;
     const light: LifxLight = {
       id: bulb.config.id, revision: bulb.lightRevision,
+      ...(bulb.multizone ? {pattern: bulb.player.status} : {}),
       capabilities: {
         color: {supported: bulb.qualified}, temperature: bulb.qualified ? {supported: true, ...KELVIN} : UNSUPPORTED,
         ...bulb.multizone ? {multizone: true, zoneCount: bulb.publishedZoneCount === undefined ? UNKNOWN : known(bulb.publishedZoneCount)} : {},
@@ -341,7 +348,7 @@ class LifxRun {
         brightness: percentOf(color.brightness), kelvin: color.kelvin,
       },
     };
-    return {type: 'org.bunny.lifx-light.updated', subject: bulb.config.id, dataschema: bulb.multizone ? LIFX_ZONE_SCHEMA : LIFX_LIGHT_SCHEMA, data: light};
+    return {type: 'org.bunny.lifx-light.updated', subject: bulb.config.id, dataschema: bulb.multizone ? PATTERN_LIGHT : LIFX_LIGHT_SCHEMA, data: light};
   }
 
   /**
@@ -446,6 +453,14 @@ class LifxRun {
     if (!this.#supports(bulb, family, data)) return errorBody('unsupported-capability', {detail: 'the bulb does not offer this operation'});
     if (bulb.queue === undefined) return errorBody('unavailable', {detail: LEASE_REASONS[bulb.leaseRefusal ?? Outcome.failed].detail});
     if (this.#closing) return errorBody('unavailable', {detail: 'the LIFX module is stopping'});
+    if (family === 'lifx-pattern-control') {
+      if (bulb.pending.size > 0) return errorBody('capacity', {detail: 'A Beam command is still pending.'});
+      const intent = data as PatternControl & {requestId: string};
+      if (intent.action !== 'stop' && bulb.availability !== 'available') return errorBody('unavailable');
+      if ('pattern' in intent && intent.pattern.colors.length !== bulb.zoneCount) return errorBody('revision-conflict');
+      if (intent.action === 'restore' && !bulb.player.status.canRestore) return errorBody('invalid-state');
+      if (intent.action === 'stop' && !bulb.player.playing) return errorBody('invalid-state');
+    }
     const reservation = bulb.queue.reserve();
     if (reservation === undefined) return errorBody('capacity', {detail: 'the bulb\'s queue is full'});
 
@@ -484,6 +499,7 @@ class LifxRun {
   #supports(bulb: Bulb, family: CommandFamily, data: Record<string, unknown>): boolean {
     const capabilities = bulb.capabilities;
     switch (family) {
+      case 'lifx-pattern-control': return bulb.multizone;
       case 'lifx-color-set':
       case 'lifx-temperature-set':
         return bulb.qualified;
@@ -531,7 +547,21 @@ class LifxRun {
           return false;
         }
       };
-      attempt = await reservation.run(operationOf(family, command.data), {...within, beforeWrite});
+      const now = (): number => this.#context.clock.now();
+      const turn = family === 'lifx-pattern-control'
+        ? bulb.player.turn(command.data as PatternControl & {requestId: string}, now)
+        : family === 'brightness-set' && bulb.player.status.canRestore
+          ? bulb.player.turn({action: 'dim', percent: Number(command.data.percent)}, now) : undefined;
+      const operation = turn?.operation ?? (family === 'lifx-pattern-control' ? undefined : operationOf(family, command.data));
+      if (!operation) throw new Error('missing Beam operation');
+      attempt = await reservation.run(operation, {...within, beforeWrite});
+      if (turn) turn.finish(attempt);
+      else if (bulb.multizone && attempt.effect !== 'none') bulb.player.clear();
+      if (family === 'lifx-pattern-control' && command.data.action === 'stop' && attempt.failure === undefined) {
+        call?.end();
+        await this.#complete(bulb, family, command, {requestId, result: Outcome.succeeded, evidence: Outcome.observed}, true);
+        return;
+      }
       call?.end(attempt.failure === undefined ? 'unset' : 'error');
       this.#observe(bulb, attempt, spec.sent, requestId, call?.context ?? trace.span(command));
       if (attempt.failure === 'unrecorded') {
@@ -544,7 +574,39 @@ class LifxRun {
       await this.#changeMode(bulb, command);
       return;
     }
-    await this.#complete(bulb, family, command, outcomeOf(requestId, attempt), attempt.observed !== undefined);
+    const committed = await this.#complete(bulb, family, command, outcomeOf(requestId, attempt), bulb.multizone || attempt.observed !== undefined);
+    if (!committed) bulb.player.clear('unavailable');
+    else this.#scheduleFrame(bulb, trace.span(command));
+  }
+
+  // A timer is armed after each completed frame. A busy queue skips its slot instead of building a backlog.
+  #scheduleFrame(bulb: Bulb, parent: TraceContext): void {
+    if (this.#closing || !bulb.player.playing || bulb.player.timer !== undefined) return;
+    bulb.player.timer = this.#context.scheduler.after(FRAME_MS, () => {
+      bulb.player.timer = undefined;
+      if (this.#closing || !bulb.player.playing) return;
+      if (bulb.pending.size > 0 || (bulb.queue?.load ?? 0) > 0) {
+        this.#scheduleFrame(bulb, parent);
+        return;
+      }
+      this.#track(this.#frame(bulb, parent));
+    });
+  }
+
+  async #frame(bulb: Bulb, parent: TraceContext): Promise<void> {
+    const {trace, clock} = this.#context;
+    const frame = bulb.player.turn({action: 'frame'}, () => clock.now());
+    const run = bulb.queue?.run(frame.operation, {beforeWrite: () => !this.#closing && bulb.pending.size === 0 && bulb.player.playing});
+    if (!run) {this.#scheduleFrame(bulb, parent); return;}
+    const call = trace.start('bunny.device.call', {kind: 'client', parent, attributes: {'bunny.device.id': bulb.config.id}});
+    const attempt = await run;
+    call.end(attempt.failure === undefined ? 'unset' : 'error');
+    if (this.#closing) return;
+    if (attempt.failure === 'unrecorded') {this.#scheduleFrame(bulb, parent); return;}
+    frame.finish(attempt);
+    this.#observe(bulb, attempt, 'pattern', undefined, call.context);
+    if (!bulb.player.playing) await this.#publish(bulb, true, call.context);
+    else this.#scheduleFrame(bulb, parent);
   }
 
   /** A mode change and its outcome commit together; entering any mode paints the current status once, as before. */
@@ -652,11 +714,14 @@ class LifxRun {
     call.end(attempt.failure === undefined ? 'unset' : 'error');
     if (attempt.failure === 'cancelled') return false;
     const before = bulb.availability;
+    const phase = bulb.player.status.phase;
+    if (attempt.zones && attempt.observed) bulb.player.verify(attempt.zones, attempt.observed.state.power);
+    else if (attempt.failure !== undefined && bulb.player.status.canRestore) bulb.player.clear('unavailable');
     this.#observe(bulb, attempt, undefined, undefined, call.context);
     // Only what a record shows counts as a change: a reading with the same values publishes nothing (ADR 0012,
     // "Repetition"), and nor does an unanswered read of a bulb already known to be unavailable.
     const device = before !== bulb.availability || deviceReading(bulb.observed) !== deviceReading(bulb.deviceSeen);
-    const light = bulb.zoneCount !== bulb.publishedZoneCount || lightReading(bulb.observed) !== lightReading(bulb.lightSeen);
+    const light = phase !== bulb.player.status.phase || bulb.zoneCount !== bulb.publishedZoneCount || lightReading(bulb.observed) !== lightReading(bulb.lightSeen);
     if (device || light) await this.#publish(bulb, light, call.context, device);
     return attempt.failure === undefined;
   }
