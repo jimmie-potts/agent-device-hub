@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import type {Action, Result} from './contract.js';
+import {rotationOf, type Action, type Result, type Settings} from './contract.js';
 
 export interface Session {
   identify(): Promise<{type: number; firmware: string}>;
@@ -10,9 +10,15 @@ export interface Session {
 }
 export interface Projector {connect(deadline: number): Promise<Session>}
 
-function active(fields: number[]): boolean {
-  return fields.length === 7 && fields.every(n => Number.isInteger(n) && n >= 0 && n <= 255)
-    && fields.slice(0, 4).some(Boolean) && Boolean(fields[5]) && fields[6] === 0;
+function complete(fields: number[]): fields is [number, number, number, number, number, number, number] {
+  if (fields.length !== 7) return false;
+  for (const byte of fields) if (!Number.isInteger(byte) || byte < 0 || byte > 255) return false;
+  return true;
+}
+function settingsOf(fields: number[]): Settings | undefined {
+  if (!complete(fields)) return undefined;
+  const [red, green, blue, stars, motor, brightness, breathing] = fields;
+  return {red, green, blue, stars, motor, brightness, breathing};
 }
 const same = (a: number[], b: number[]) => a.length === b.length && a.every((n, i) => n === b[i]);
 
@@ -55,9 +61,10 @@ export class Rotation {
       const model = await session.identify();
       if (model.type !== 0x68 || model.firmware !== 'v001.13') return {code: 'invalid-state'};
       const fields = await session.read();
-      if (!active(fields)) {
+      const settings = settingsOf(fields);
+      if (!settings || rotationOf(settings) === 'unknown') {
         this.db.exec('UPDATE rotation SET motor=NULL, fingerprint=NULL');
-        return {code: 'invalid-state'};
+        if (!settings || action !== 'refresh') return {code: 'invalid-state'};
       }
       const prior = this.#prior(fields);
       if (action !== 'refresh') {
@@ -79,17 +86,18 @@ export class Rotation {
         possible = true;
         await session.write(fresh);
         const verified = await session.read();
-        if (!same(verified, fresh)) {
+        if (!same(fresh, verified)) {
           this.db.exec('UPDATE rotation SET motor=NULL, fingerprint=NULL');
           return {code: 'uncertain-result'};
         }
         if (expired()) return {code: 'uncertain-result'};
-        fields[4] = fresh[4];
+        fields[4] = desired;
+        settings.motor = desired;
       }
       if (expired()) return {code: possible ? 'uncertain-result' : 'expired'};
       const resumable = this.#prior(fields) !== undefined;
       this.db.exec('UPDATE rotation SET interrupted=0');
-      return {rotation: fields[4] === 0 ? 'paused' : 'rotating', resumable, observedAtMs: this.now()};
+      return {rotation: rotationOf(settings), settings, resumable, observedAtMs: this.now()};
     } catch {
       return {code: possible ? 'uncertain-result' : expired() ? 'expired' : 'unavailable'};
     } finally {

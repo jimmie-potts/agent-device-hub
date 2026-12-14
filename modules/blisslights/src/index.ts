@@ -6,7 +6,7 @@ import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import type {CompletedOutcome, DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import {Outbox, fullDisk, Outcome, recordLog, type BunnyModule, type Cancel, type Command, type Keyed, type ModuleContext,
   type ModuleRegistration, type Reply, type StateDraft} from '@jimmie-potts/sdk';
-import {controlKey, freshMs, helper, owner, resultKey, schema, target, workKey,
+import {controlKey, freshMs, helper, owner, resultKey, rotationOf, schema, settingsResult, settingsState, target, workKey,
   type Action, type Control, type Report, type Result, type State} from './contract.js';
 import {registerFamilies, schemas, validatorForModule} from './families.js';
 import {serveWriter} from './link.js';
@@ -30,7 +30,7 @@ function drafts({state, last}: Snapshot): StateDraft<Keyed>[] {
     lastOutcome: last ? {status: 'known', outcome: last} : unknown, lastTransmission: unknown};
   return [
     {type: 'org.bunny.device.updated', subject: id, dataschema: 'https://bunny.invalid/events/device/2.1', data: device},
-    {type: 'org.bunny.blisslights-state.updated', subject: id, dataschema: schema('blisslights-state'), data: state},
+    {type: 'org.bunny.blisslights-state.updated', subject: id, dataschema: state.reading?.settings ? settingsState : schema('blisslights-state'), data: state},
   ];
 }
 
@@ -101,10 +101,13 @@ class Owner {
     }
     await sdk.subscribe<Report>(resultKey, message => {
       if (message.source !== (this.#snapshot.state.simulated ? owner : helper) ||
-          message.dataschema !== schema('blisslights-result') || !this.#validator.validate(message).ok) return;
+          (message.dataschema !== schema('blisslights-result') && message.dataschema !== settingsResult) ||
+          !this.#validator.validate(message).ok) return;
       const job = this.#snapshot.job;
       if (!job || job.traceparent.slice(3, 35) !== message.traceparent.slice(3, 35)) return;
       const {requestId, result} = message.data;
+      if (!('error' in result) && ((result.settings && rotationOf(result.settings) !== result.rotation) ||
+          (result.resumable && result.rotation !== 'paused'))) return;
       return this.#finish(requestId, 'error' in result ? result.error : result);
     });
     await sdk.respond<Control>(controlKey, command => this.#exclusive(() => this.#accept(command))
