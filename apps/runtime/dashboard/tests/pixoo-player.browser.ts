@@ -119,12 +119,20 @@ try {
     assert.equal(liveRestart.session.playlist.name, 'Saved player changes');
     await page.getByRole('heading', {name: 'Saved player changes', exact: true, level: 3}).waitFor();
     await page.getByText(`Session revision ${saved.playlistRevision + 1} · Saved revision ${saved.playlistRevision + 1}`, {exact: true}).waitFor();
-    await page.getByRole('button', {name: 'Stop', exact: true}).click();
-    const stopped = await waitState('idle'); assert.equal(stopped.state.intent, 'stopped'); assert.ok(stopped.session);
-    // The status base rests on the display after a stop (ADR 0014) and paints its dashboard; let that settle, since only
-    // the reload below must add nothing.
-    let afterStop = world.pixooState().sent;
-    for (let attempt = 0, quiet = 0; quiet < 5 && attempt < 100; attempt++) { await delay(100); const now = world.pixooState().sent; quiet = now === afterStop ? quiet + 1 : 0; afterStop = now; }
+    // Stop and Clear return the display to its status dashboard (ADR 0014). That paint triggers another
+    // player read, which temporarily disables the controls. Let the browser see it before acting again.
+    const returnToStatus = async (name: 'Stop' | 'Clear session'): Promise<Reading> => {
+      const before = world.pixooState().sent;
+      await Promise.all([
+        page.waitForRequest(request => new URL(request.url()).pathname === '/modules/pixoo/content/player'
+          && world.pixooState().sent > before),
+        advanced.getByRole('button', {name, exact: true}).click(),
+      ]);
+      await advanced.getByText('Current', {exact: true}).waitFor();
+      return waitState('idle');
+    };
+    const stopped = await returnToStatus('Stop'); assert.equal(stopped.state.intent, 'stopped'); assert.ok(stopped.session);
+    const afterStop = world.pixooState().sent;
     await page.reload(); await feed(page, 'connected');
     await page.getByText('Advanced player', {exact: true}).click();
     await page.getByRole('heading', {name: 'Player', exact: true, level: 2}).waitFor();
@@ -133,8 +141,9 @@ try {
     const restarted = await waitState('playing'); assert.ok(restarted.session);
     assert.notEqual(restarted.session.id, started.session.id);
     assert.equal(restarted.session.playlist.name, 'Saved player changes'); assert.equal(restarted.session.playlist.revision, saved.playlistRevision + 1);
-    await page.getByRole('button', {name: 'Clear session', exact: true}).click();
-    const cleared = await waitState('idle'); assert.equal(cleared.session, null);
+    await advanced.getByText(/^Estimated remaining: [0-9.]+ seconds$/).waitFor();
+    await advanced.getByRole('img', {name: 'Effective preview', exact: true}).waitFor();
+    const cleared = await returnToStatus('Clear session'); assert.equal(cleared.session, null);
     await page.getByText('No active session.', {exact: true}).waitFor();
     // The Pixoo takes the Hub's modes as its own (ADR 0014); the native setting is still sent directly.
     await page.getByRole('combobox', {name: 'Display mode', exact: true}).selectOption('work');
