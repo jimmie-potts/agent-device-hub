@@ -1,0 +1,79 @@
+import type {BunnyModule, DeviceAction, DeviceLink, DeviceSimulation} from '@jimmie-potts/sdk';
+import type {Projector} from './rotation.js';
+
+class SimulatedProjector implements Projector {
+  #effect = [44, 20, 0, 7, 135, 33, 0];
+  #writes = 0;
+  #pending = false;
+  constructor(private loseNext = false) {}
+
+  act(action: DeviceAction): void {
+    if (action.action === 'lose-readback') this.loseNext = true;
+    if (action.action === 'manual-change') this.#effect[0] = this.#effect[0] === 44 ? 12 : 44;
+  }
+  state() {return {rotating: this.#effect[4] !== 0, writes: this.#writes};}
+  read(): number[] {
+    if (this.#pending && this.loseNext) {
+      this.loseNext = false;
+      throw new Error('Synthetic disconnect');
+    }
+    this.#pending = false;
+    return [...this.#effect];
+  }
+  write(fields: readonly number[]): void {
+    this.#effect = [...fields];
+    this.#writes++;
+    this.#pending = true;
+  }
+  connect() {
+    return Promise.resolve({...session,
+      read: () => Promise.resolve(this.read()),
+      write: (fields: readonly number[]) => Promise.resolve(this.write(fields)),
+    });
+  }
+}
+
+const session = {
+  identify: () => Promise.resolve({type: 104, firmware: 'v001.13'}),
+  close: () => Promise.resolve(),
+};
+export const simulatedProjector = (loseFirstReadback = false): Projector => new SimulatedProjector(loseFirstReadback);
+
+function remote(link: DeviceLink): Projector {
+  const call = async (method: string, args?: unknown) => {
+    const answer = await link.call(method, args);
+    if (answer.status !== 'answered') throw new Error('Synthetic link unavailable');
+    return answer.value;
+  };
+  return {connect: () => Promise.resolve({...session,
+    async read() {
+      const fields = await call('read');
+      if (!Array.isArray(fields) || !fields.every(Number.isInteger)) throw new Error('Invalid simulated effect');
+      return fields as number[];
+    },
+    async write(fields: readonly number[]) {await call('write', fields);},
+  })};
+}
+
+/** The supervisor retains the simulated effect when a disposable runtime restarts. */
+export function simulation(build: (device: Projector) => BunnyModule): DeviceSimulation<SimulatedProjector, SimulatedProjector> {
+  const device = {
+    create: () => new SimulatedProjector(),
+    state: (light: SimulatedProjector) => light.state(),
+    act: (light: SimulatedProjector, action: DeviceAction) => light.act(action),
+  };
+  return {
+    actions: ['lose-readback', 'manual-change'],
+    memory: {...device, build},
+    run: {...device,
+      serve(light, {method, args}) {
+        if (method === 'read') return light.read();
+        if (method !== 'write' || !Array.isArray(args) || args.length !== 7 || !args.every(Number.isInteger))
+          throw new Error('Invalid simulated operation');
+        light.write(args as number[]);
+        return true;
+      },
+      remote: link => build(remote(link)),
+    },
+  };
+}

@@ -1,0 +1,80 @@
+import React, {useEffect, useState} from 'react';
+import type {FrontendCommand, FrontendContext, FrontendContribution} from '@jimmie-potts/sdk/frontend';
+import {followCopy} from '@jimmie-potts/sdk/remote';
+import {freshMs, target, type Action, type State} from '../contract.js';
+import './rotation.css';
+
+function ageLabel(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes > 0) return minutes === 1 ? '1 minute ago' : minutes + ' minutes ago';
+  return seconds === 0 ? 'just now' : seconds === 1 ? '1 second ago' : seconds + ' seconds ago';
+}
+
+function Page({context}: {context: FrontendContext}): React.JSX.Element {
+  const {api, connected, ui: {Command}} = context;
+  const [view, setView] = useState<{api: FrontendContext['api']; state: State}>();
+  const [reads, setReads] = useState(() => [crypto.randomUUID()]);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, []);
+  useEffect(() => {
+    const lost = () => setView(undefined);
+    lost();
+    if (!connected) return;
+    const show = (state?: State) => {setNow(Date.now()); setView(state ? {api, state} : undefined);};
+    return followCopy<State>((changed, options) => api.sync<State>(['blisslights-state'], changed, options), {
+      changed(change) {
+        if (change.type === 'removed') lost();
+        else if (change.type !== 'synced') show(change.message.data);
+      },
+      current: copy => show(copy.states()[0]?.data), refused: lost, restarted: lost,
+    });
+  }, [api, connected]);
+  const state = connected && view?.api === api ? view.state : undefined;
+  const reading = state?.reading;
+  const age = reading ? now - reading.observedAtMs : 0;
+  const stale = age >= freshMs || age < 0;
+  const ready = Boolean(state && context.control && context.operationsLive && !state.pending);
+  const fresh = ready && !stale && state?.available === true && !state.uncertain;
+  const label = reading?.rotation === 'rotating' ? 'Rotating' : 'Paused';
+  function send(command: FrontendCommand, action: Action) {
+    if (!ready || !state || command.locked || (action !== 'refresh' && !fresh)) return;
+    const attempt = command.run({family: 'blisslights-control', target, requestId: crypto.randomUUID(),
+      data: {action, expectedConfigurationRevision: state.configurationRevision, expectedGeneration: state.generation}});
+    // A refresh has no effect. Keep its receipt while allowing a new explicit read even if HTTP lost the first one.
+    if (action === 'refresh') void attempt.finally(() => {
+      const next = crypto.randomUUID();
+      setReads(previous => [...previous.slice(-1), next]);
+    });
+  }
+  return <section className="sky-lite" aria-label="Projector controls">
+    <h2>Sky Lite 2.0{state?.simulated === true ? ' · Simulator' : ''}</h2>
+    <div className="sky-lite-status">
+      <strong>{!state ? 'Unavailable' : !reading ? 'No reading yet' : stale ? 'Stale' : !state.available ? 'Unavailable' : label}</strong>
+      {reading && <span>{(stale || state?.available !== true) && 'Last reading · ' + label + ' · '}
+        {age >= 0 ? 'Observed ' + ageLabel(Math.floor(age / 1000)) : 'Check the clock'}</span>}
+    </div>
+    {state?.uncertain === true && <p role="alert">Rotation may have changed. Refresh to check before making another change.</p>}
+    {state?.available === true && reading?.rotation === 'paused' && !reading.resumable &&
+      <p>The previous speed is unknown. Use the projector or the BlissLights app to resume.</p>}
+    <div className="sky-lite-actions">
+      {reads.map((read, index) => <Command key={read} context={context} target={target} attemptKey={'module:blisslights:read:' + read}>
+        {command => <>
+          {index === reads.length - 1 &&
+            <button disabled={!ready || command.locked} onClick={() => send(command, 'refresh')}>Refresh</button>}
+          {command.requestId !== undefined && (command.phase?.kind !== 'completed' || command.phase.code !== undefined) && <span role="status">{command.text}</span>}
+        </>}
+      </Command>)}
+      <Command context={context} target={target}
+        attemptKey={'module:blisslights:rotation:' + state?.generation.epoch + ':' + state?.observationRevision}>{command => <>
+        <button disabled={!fresh || command.locked || reading?.rotation !== 'rotating'} onClick={() => send(command, 'pause')}>Pause rotation</button>
+        <button disabled={!fresh || command.locked || reading?.resumable !== true} onClick={() => send(command, 'resume')}>Resume rotation</button>
+        {command.requestId !== undefined && <span role="status">{command.text}</span>}
+      </>}</Command>
+    </div>
+    <p>{state?.pending === true ? 'Checking the projector…' : 'Refresh to check the current effect. Close the BlissLights app if the projector is busy.'}</p>
+  </section>;
+}
+export const frontend: FrontendContribution = {module: 'blisslights', pages: [{id: 'controls', Component: Page}]};

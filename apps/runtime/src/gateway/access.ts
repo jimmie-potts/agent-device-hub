@@ -66,6 +66,11 @@ export const CONTROL_KEYS: readonly string[] = DIRECT_COMMANDS.map(family => `bu
  * authority.
  */
 export function edgePermissions(principal: Principal): EdgePrincipal {
+  if (principal.kind === 'credential' && principal.role === 'blisslights-mac' &&
+      principal.source === 'bunny/parts/blisslights-mac' && principal.scopes.size === 0) {
+    return {id: principal.id, source: principal.source, calls: ['respond', 'publish'],
+      keys: ['bunny.cmd.blisslights-work.sky-lite', 'bunny.event.blisslights-result.sky-lite'], publishes: ['blisslights-result']};
+  }
   if (principal.kind === 'credential' && principal.role === 'music-playback-producer' && principal.source === MUSIC_PLAYBACK_SOURCE && principal.scopes.size === 0) {
     return {id: principal.id, source: principal.source, calls: [], keys: [], publishes: [],
       endpoint: {respond: ['music-playback-work'], publish: ['music-playback-observation', 'music-playback-result'], request: ['music-playback-endpoint']}};

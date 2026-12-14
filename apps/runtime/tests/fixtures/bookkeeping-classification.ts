@@ -49,6 +49,7 @@ export const STATE_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'pixoo-rendition/2.0': [], 'pixoo-rendition/2.1': [],
   'pixoo-playlist/2.0': [],
   'roborock-vacuum/2.0': ['/observedAtMs/value'],
+  'blisslights-state/2.0': [],
   'microduck-state/2.0': [],
   'reachy-state/2.0': [],
   'nanoleaf-wall/2.0': [],
@@ -63,6 +64,7 @@ export const STATE_FAMILIES: Readonly<Record<string, readonly string[]>> = {
 /** Each module's own families that are not state: commands and occurrences, so that a new one is classified too. */
 export const OTHER_MODULE_FAMILIES: readonly string[] = [
   'lifx-color-set/2.0', 'lifx-temperature-set/2.0',
+  'blisslights-control/2.0', 'blisslights-result/2.0', 'blisslights-work/2.0',
   'microduck-gesture/2.0', 'microduck-stop/2.0', 'microduck-control/2.0', 'microduck-auto/2.0',
   'nanoleaf-reactive-preset-save/2.0', 'nanoleaf-show-save/2.0', 'nanoleaf-show-generate/2.0', 'nanoleaf-show-generate-cancel/2.0',
   'nanoleaf-wall-edit/2.0', 'nanoleaf-machine-edit/2.0',
