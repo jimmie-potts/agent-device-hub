@@ -48,6 +48,22 @@ may be empty or contain up to three source slots. `held`, `settings` and
 `calibration` are optional. Without interpretable settings, targets have no usable
 coordinates; without calibration, apartment positions remain unknown.
 
+For a repeatable bias confined to one area, add an optional `local` object to
+that sensor's calibration and increment its revision. For example, this
+synthetic correction shifts the inner rectangle by a quarter meter on X and
+half a meter toward negative Z. The [projection rules](../../docs/presence-pro-interface.md)
+define the taper and the bounds check.
+
+```json
+{"x":[2,3,5,6],"z":[0,1,3,4],"dx":0.25,"dz":-0.5}
+```
+
+After restarting, check the new revision, both work positions, a nearby empty
+area and a distant reference. Rooms opens with Sensors on. Choose one Pro to
+inspect its reported positions or turn Sensors off to see an eligible combined
+estimate. Recheck placement after a move. To remove the correction, omit
+`local`, advance the revision again and repeat those checks.
+
 Bind the selected Native API **numeric keys**, checking discovered entity types
 each connection. API 1.14 can omit `objectId`; an optional exact `objectId` check
 is available only when the device advertises it. YAML source IDs and display

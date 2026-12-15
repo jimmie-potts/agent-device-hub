@@ -142,6 +142,22 @@ X = tx + cos(yaw) * x + sin(yaw) * forward
 Z = tz - sin(yaw) * x + cos(yaw) * forward
 ```
 
+A sensor can optionally apply one local correction to this projected point.
+In the private `calibration.local` object, `x` and `z` each give four strictly
+increasing meter coordinates in the order outer start, inner start, inner end,
+outer end. Each axis weight rises linearly from zero to one between the starts,
+stays at one inside and falls linearly to zero between the ends. Outside the
+outer interval it is zero. Multiply the two weights computed at the original
+projected point. Add that product times `dx` and `dz` to X and Z respectively.
+The corrected point is the apartment estimate for all readers. The raw axes,
+receipt times, holds, device masks, room mappings and occupancy are unchanged.
+
+Each offset divided in absolute value by the margin it points toward gives
+the maximum compression on that axis. Their sum must be less than one so a
+walk along the offset direction cannot double back on the map. Invalid entries
+fail configuration. Keep the entire outer footprint clear of areas that must
+stay unchanged.
+
 Positive yaw rotates +X toward −Z, matching apartment preparation. Height is
 unknown; a floor marker is presentation, not measured target Y. Tilted/ceiling
 mounts need their own manual projection check. Keep the private transform/settings
@@ -150,7 +166,7 @@ room geometry changes. An artwork-only/model-content edit does not invalidate
 geometry automatically. Use a new calibration revision when the transform changes;
 unusable/missing calibration leaves the apartment point unknown.
 
-Synthetic check: `tx = 2`, `tz = 3`, `yaw = π/2`; raw `(1000, 2000)` mm becomes
+For a synthetic check without a local correction, `tx = 2`, `tz = 3`, `yaw = π/2`; raw `(1000, 2000)` mm becomes
 `(1, 2)` m and apartment `(4, 2)` m. Inverting the transform recovers `(1, 2)`.
 Against fictional reference `(3.8, 2.1)`, errors are `+0.20 m` on X,
 `−0.10 m` on Z and radial `0.224 m`. This verifies arithmetic, not device accuracy.

@@ -80,6 +80,9 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     await apartment.locator('canvas[data-rendered=true]').waitFor();
     const layer=apartment.getByRole('button',{name:'Sensors',exact:true});
     await layer.waitFor();
+    assert.equal(await layer.getAttribute('aria-pressed'),'true');
+    await apartment.getByRole('button',{name:'Both',exact:true,pressed:true}).waitFor();
+    await layer.click();
     assert.equal(await layer.getAttribute('aria-pressed'),'false');
     assert.equal(await panel(page).count(),0);
     assert.equal(await marker(page).count(),0);
@@ -241,8 +244,8 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     assert.equal(reloaded?.status(),200,'the restarted runtime serves the dashboard document');
     await feed(page,'connected');
     await layer.waitFor();
-    assert.equal(await layer.getAttribute('aria-pressed'),'false','reload starts with a quiet map');
-    await openSensorLayer(page);
+    assert.equal(await layer.getAttribute('aria-pressed'),'true','reload restores Sensors');
+    await page.getByText('Sensor details',{exact:true}).click();
     await apartment.getByRole('button',{name:'Edit Couch',exact:true}).waitFor();
     await apartment.getByRole('button',{name:'Edit Kitchen work area',exact:true}).waitFor();
     await studio.locator('strong').getByText('Studio · vacant',{exact:true}).waitFor();
@@ -255,7 +258,7 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
       const local=JSON.stringify({couch:{roomId:'studio',start:[1,1],end:[2,2]}});
       await other.addInitScript(({key,local})=>localStorage.setItem(key,local),{key,local});
       await other.goto(world.url+'/#/rooms');await feed(other,'connected');
-      await other.getByRole('button',{name:'Sensors',exact:true}).tap();
+      await other.getByRole('button',{name:'Sensors',exact:true,pressed:true}).waitFor();
       const mobileButton=(name:string)=>other.getByRole('button',{name,exact:true});
       const desktopButton=(name:string)=>apartment.getByRole('button',{name,exact:true});
       const input=other.getByRole('textbox',{name:'Zone name'});
@@ -328,7 +331,7 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     const fallback=await desktop.newPage();await fallback.addInitScript(()=>{HTMLCanvasElement.prototype.getContext=()=>null;});
     const fallbackSent=changes(fallback);await fallback.goto(world.url+'/#/rooms');await feed(fallback,'connected');
     await fallback.getByText('3D rendering is unavailable. The fixture list and lighting controls remain available.',{exact:true}).waitFor();
-    await openSensorLayer(fallback);
+    await fallback.getByText('Sensor details',{exact:true}).click();
     await panel(fallback).getByText('Studio · vacant',{exact:true}).waitFor();
     assert.equal(fallbackSent.length,0);await fallback.close();assert.deepEqual(errors,[]);
     run.step('Expire an overlap across a wall-clock correction');
@@ -337,6 +340,7 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     await clockPage.goto(world.url+'/#/rooms');
     await feed(clockPage,'connected');
     await clockPage.locator('canvas[data-rendered=true]').waitFor();
+    await clockPage.getByRole('button',{name:'Sensors',exact:true,pressed:true}).click();
     const clockDot=clockPage.locator('[data-presence-combined]');
     refreshOverlap();
     await clockDot.waitFor({state:'visible'});
@@ -357,7 +361,8 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
   const phoneContext=await run.newContext({viewport: viewport.phone,isMobile:true,hasTouch:true});
   try{
     const phone=await run.page(phoneContext, 'controls'),sent=changes(phone);
-    await phone.goto(world.url+'/#/rooms');await feed(phone,'connected');await openSensorLayer(phone);
+    await phone.goto(world.url+'/#/rooms');await feed(phone,'connected');await phone.getByRole('button',{name:'Sensors',exact:true,pressed:true}).waitFor();
+    await phone.getByText('Sensor details',{exact:true}).click();
     await phone.getByRole('button',{name:'Edit Console',exact:true}).waitFor();
     await panel(phone).getByText('Studio · vacant',{exact:true}).waitFor();
     await phone.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]:not([hidden])').length===2);

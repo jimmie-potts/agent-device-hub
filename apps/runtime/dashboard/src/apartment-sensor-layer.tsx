@@ -17,7 +17,7 @@ const zoneLabels:Record<ZoneTracking,string>={tracked:'Tracked point',none:'No t
 
 export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentPresence,room:string|null,
   focusFloor:(id:string|null)=>void,{connection,connected,copies}:Sync){
-  const [enabled,setEnabled]=useState(false),[filter,setFilter]=useState<Filter>(null);
+  const [enabled,setEnabled]=useState(true),[filter,setFilter]=useState<Filter>(null);
   const [draft,setDraft]=useState<Draft|null>(null),[error,setError]=useState('');
   const [attempt,setAttempt]=useState<Attempt|null>(null);
   const busy=useRef(false);

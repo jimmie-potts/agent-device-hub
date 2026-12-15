@@ -120,7 +120,12 @@ data nor recalibrate, change prepared geometry or send commands.
 
 ### Requirement: Optional Rooms sensor zone layer
 
-The apartment SHALL keep Sensors hidden by default. It SHALL support operator-named floor rectangles shared by authenticated clients for the active plan. It SHALL distinguish tracked, absent and unavailable positions under the selected sensor filter without changing reported occupancy.
+The apartment SHALL show Sensors with both sources selected on open and reload. It SHALL support operator-named floor rectangles shared by authenticated clients for the active plan. It SHALL distinguish tracked, absent and unavailable positions under the selected sensor filter without changing reported occupancy.
+
+#### Scenario: Default layer on desktop and phone
+
+- **WHEN** an operator opens or reloads the apartment
+- **THEN** the sensor layer is visible, can be hidden and makes no device changes
 
 #### Scenario: Open and filter the layer
 
@@ -170,13 +175,13 @@ limits. It SHALL NOT establish identity, occupancy or measured accuracy.
 
 #### Scenario: Two compatible projections
 
-- **WHEN** both Pros have nearby current points and each supplies one usable candidate
+- **WHEN** Sensors is hidden and both Pros have nearby current points and each supplies one usable candidate
 - **THEN** the Dollhouse and Overhead views display one combined dot at their midpoint
 
 #### Scenario: Incompatible or expired projections
 
 - **WHEN** a compatible pair is unavailable because of geometry, multiple candidates, known hold, stale receipts or connection loss
-- **THEN** the default view has no combined dot and the Sensors layer can still show its source evidence under its existing rules
+- **THEN** the view with Sensors hidden has no combined dot and the Sensors layer can still show its source evidence under its existing rules
 
 #### Scenario: Inspect source dots
 

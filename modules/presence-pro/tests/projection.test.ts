@@ -124,3 +124,49 @@ void test('missing calibration keeps only raw reports; changed placement recalcu
   moved.report({key: 8, value: 5}, 1001); moved.report({key: 2, value: 1000}, 1002); moved.report({key: 3, value: 2000}, 1003);
   assert.equal(point(moved)?.status, 'unknown');
 });
+
+const correction = {x: [2, 3, 5, 6], z: [0, 1, 3, 4], dx: .25, dz: -.5};
+const withCorrection = (local: unknown) => configurePresence({sensors: [{
+  ...SYNTHETIC_SENSOR, calibration: {...SYNTHETIC_SENSOR.calibration, revision: 2, local},
+}]});
+
+void test('local calibration rejects malformed, non-finite or folding offsets', () => {
+  for (const local of [null, {}, {...correction, x: [1, 2, 3]}, {...correction, z: [1, 1, 3, 4]},
+    {...correction, z: [1, 3, 2, 4]}, {...correction, x: [1, 2, 3, Infinity]}, {...correction, dx: NaN},
+    {...correction, other: true}, {...correction, dz: -.75}, {...correction, dx: -1}]) {
+    assert.ok('error' in withCorrection(local));
+  }
+});
+
+void test('local calibration uses uncorrected apartment axes once and preserves remote points and reports', () => {
+  const configured = withCorrection(correction);
+  assert.ok('config' in configured);
+  const sensor = configured.config.sensors[0]; assert.ok(sensor);
+  const projection = new Projection(sensor);
+  projection.connected();
+  for (const report of reports()) projection.report(report, 1000);
+  assert.deepEqual(point(projection), known({x: 4.25, z: 1.5}));
+  const target = projection.current.targets[0];
+  assert.deepEqual(target?.calibrationRevision, known(2));
+  assert.deepEqual(target?.rawMm, ready().current.targets[0]?.rawMm);
+  assert.deepEqual(point(ready()), known({x: 4, z: 2}));
+  projection.report({key: 5, value: true}, 1100);
+  assert.deepEqual(projection.current.held.value, known(true));
+  assert.deepEqual(point(projection), known({x: 4.25, z: 1.5}));
+  projection.report({key: 3, value: 3500}, 1200);
+  const margin = point(projection);
+  assert.ok(margin?.status === 'known' && margin.value.x === 5.625 && Math.abs(margin.value.z - 1.75) < 1e-9);
+  projection.report({key: 2, value: 2500}, 1300);
+  const corner = point(projection);
+  assert.ok(corner?.status === 'known');
+  assert.ok(Math.abs(corner.value.x - 5.5625) < 1e-9 && Math.abs(corner.value.z - .375) < 1e-9);
+  projection.report({key: 3, value: 4000}, 1400);
+  const edge = point(projection);
+  assert.ok(edge?.status === 'known' && edge.value.x === 6 && Math.abs(edge.value.z - .5) < 1e-9);
+  projection.report({key: 3, value: 4500}, 1500);
+  assert.equal(projection.current.occupancy.value, 'occupied');
+  const remote = point(projection);
+  assert.ok(remote?.status === 'known' && remote.value.x === 6.5);
+  projection.report({key: 8, value: 10}, 1600);
+  assert.deepEqual(point(projection), {status: 'unknown'});
+});
