@@ -34,7 +34,7 @@ export type EdgeCredential = {
    * Explicit ownership roles that carry no ordinary scopes: the BB-8 transport bound to the Windows helper source, and
    * the coding worker and Music producer on dedicated endpoints, and the Sky Lite writer on two fixed SDK keys.
    */
-  readonly role?: 'blisslights-mac' | 'bb8-link' | 'coding-worker' | 'music-producer' | 'music-playback-producer';
+  readonly role?: 'reachy-mac' | 'blisslights-mac' | 'bb8-link' | 'coding-worker' | 'music-producer' | 'music-playback-producer';
   readonly robotId?: string;
 };
 
@@ -87,6 +87,11 @@ export function parseCredentials(document: unknown): EdgeCredential[] {
     if (typeof digest !== 'string' || !DIGEST.test(digest)) throw invalid(`gives ${id} a digest that is not a lowercase hexadecimal SHA-256`);
     const known = (scope: unknown): scope is Scope => typeof scope === 'string' && (SCOPES as readonly string[]).includes(scope);
     if (!Array.isArray(scopes) || !scopes.every(known) || new Set(scopes).size !== scopes.length) throw invalid(`gives ${id} scopes other than distinct read, control, ingest and admin`);
+    if (entry.role === 'reachy-mac' || source === 'bunny/parts/reachy-mac') {
+      if (entry.role !== 'reachy-mac' || source !== 'bunny/parts/reachy-mac' || scopes.length !== 0 || entry.robotId !== undefined)
+        throw invalid('has an invalid reachy-mac role');
+      return {id, source, digest, scopes: [], role: 'reachy-mac'};
+    }
     if (entry.role === 'blisslights-mac' || source === 'bunny/parts/blisslights-mac') {
       if (entry.role !== 'blisslights-mac' || source !== 'bunny/parts/blisslights-mac' || scopes.length !== 0 || entry.robotId !== undefined)
         throw invalid('has an invalid blisslights-mac role');

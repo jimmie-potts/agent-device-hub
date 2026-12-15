@@ -5,3 +5,4 @@ export {SimulatedReachy} from './simulated.js';
 export {HttpReachy} from './transport.js';
 export type {ReachyState, Gesture} from './contracts.js';
 export type {ReachyTransport} from './transport.js';
+export {serveUsb} from './usb-helper.js';

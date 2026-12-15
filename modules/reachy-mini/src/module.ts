@@ -8,6 +8,7 @@ import {Outbox, Outcome, fullDisk, recordLog, type AddMessage, type BunnyModule,
 import {configureReachy, type ReachyConfig} from './configuration.js';
 import {families, gestures, controls, stages, schemaOf, typeOf, type Family, type Gesture, type Control, type Guards, type Observation, type ReachyState} from './contracts.js';
 import {reachyValidator, stateSchema} from './families.js';
+import {UsbRoute, type Execution} from './usb-route.js';
 import {ReachyStore, type Row} from './store.js';
 import {BeforeSendError, HttpReachy, type ReachyTransport, type MoveEvent} from './transport.js';
 type Action = {kind: 'gesture'; gesture: Gesture; automatic: boolean; opportunityId?: string} | {kind: 'control'; action: Control} | {kind: 'stop'};
@@ -22,14 +23,15 @@ export function createReachyModule(options: {transport?: ReachyTransport} = {}):
   let owner: Owner | undefined;
   return {manifest: {name: 'reachy-mini', apiVersion: '1.3', configure: configureReachy,
     pages: [{id: 'controls', title: 'Reachy robot', presentation: 'react'}],
-    tools: [{name: 'status', description: 'Read cached Reachy simulator availability, ownership and task evidence. Reading never moves the robot. Task cancellation and simulator pose do not establish physical stopping.',
+    tools: [{name: 'status', description: 'Read cached simulator or Mini Lite USB availability, ownership and task evidence. Reading never moves the robot. Cancellation cannot establish physical rest.',
       input: {type: 'object', additionalProperties: false, properties: {}}, output: stateSchema, read: () => owner?.status() ?? errorBody('unavailable')}],
   }, start: async context => {owner = new Owner(context, options.transport); await owner.start();}, stop: () => owner?.stop()};
 }
 class Owner {
   readonly #context: ModuleContext<ReachyConfig>;
   readonly #config: ReachyConfig;
-  readonly #transport: ReachyTransport;
+  readonly #transport: ReachyTransport | undefined;
+  readonly #usb: UsbRoute | undefined;
   readonly #store: ReachyStore;
   readonly #validator = reachyValidator();
   readonly #outbox: Outbox;
@@ -54,17 +56,22 @@ class Owner {
   #connectionAttempt = 0;
   constructor(context: ModuleContext<ReachyConfig>, transport?: ReachyTransport) {
     if (context.config === undefined) throw new Error('Reachy needs configuration');
-    this.#context = context; this.#config = context.config; this.#transport = transport ?? new HttpReachy(context.config.endpoint);
+    this.#context = context; this.#config = context.config;
+    if ('backend' in this.#config) {
+      if (transport !== undefined) throw new Error('USB mode refuses simulated transports');
+      this.#usb = new UsbRoute(context, this.#config);
+    } else this.#transport = transport ?? new HttpReachy(this.#config.endpoint);
     this.#store = new ReachyStore(context.database());this.#lastAutoAt=this.#store.lastAutomaticAt()??-Infinity;
     const prior = this.#store.state();
+    if (prior && (prior.simulated !== (this.#usb === undefined) || prior.id !== this.#config.id)) throw new Error('Reachy state belongs to another target');
     this.#state = {id: this.#config.id, revision: prior?.revision ?? 0, configurationRevision: this.#config.configurationRevision,
-      generation: {epoch: randomUUID(), sequence: 0}, simulated: true, connection: 'unknown', enabled: prior?.enabled ?? false,
+      generation: {epoch: randomUUID(), sequence: 0}, simulated: this.#usb === undefined, connection: 'unknown', enabled: this.#usb === undefined && (prior?.enabled ?? false),
       takeover: prior !== undefined, observation: null, active: null, pending: 0, held: prior?.held ?? null, lastRecovery:prior?.lastRecovery??null, lastOutcome: prior?.lastOutcome ?? null, lastTransmission: prior?.lastTransmission ?? unknown};
     this.#outbox = new Outbox({...context, database: context.database(), validator: this.#validator});
   }
   status(): ReachyState {return structuredClone(this.#state);}
   #device(): DeviceRecord {
-    return {id: this.#state.id, kind: 'reachy-mini-simulated', revision: this.#state.revision, configurationRevision: this.#config.configurationRevision,
+    return {id: this.#state.id, kind: this.#state.simulated ? 'reachy-mini-simulated' : 'reachy-mini-usb', revision: this.#state.revision, configurationRevision: this.#config.configurationRevision,
       generation: this.#state.generation, availability: this.#state.connection === 'available' ? this.#state.held === null ? 'available' : 'degraded' : 'unavailable',
       ...(this.#state.held === null ? {} : {held: {requestId: this.#state.held.requestId, heldAtMs: this.#state.held.heldAtMs}}),
       capabilities: {power: unsupported, brightness: unsupported, modes: unsupported, moments: unsupported, media: unsupported, scenes: unsupported, zones: unsupported, preview: unsupported},
@@ -94,7 +101,10 @@ class Owner {
       states: this.#drafts().filter(draft => request.data.families.includes(draft.type === 'org.bunny.device.updated' ? 'device' : 'reachy-state'))}));
     for (const row of this.#store.unfinished()) await this.#finish(row, {requestId: row.requestId, result: row.started ? Outcome.uncertain : Outcome.failed, evidence: Outcome.none, error: errorBody(row.started ? 'uncertain-result' : 'cancelled').error});
     await this.#change(() => {}); await this.#outbox.republish();
-    this.#context.scheduler.after(0, () => {void this.#connect(); void this.#follow();});
+    if (this.#usb !== undefined) await this.#usb.listen({
+      state: value => this.#observe(value), event: () => {}, lost: () => this.#lost('unavailable'),
+    }, this.#abort.signal);
+    this.#context.scheduler.after(0, () => {if (this.#transport !== undefined) void this.#connect(); void this.#follow();});
     await this.#context.sdk.subscribe<CompanionOpportunity>('bunny.event.companion-opportunity.reachy', message => this.#opportunity(message));
   }
   async #follow(): Promise<void> {
@@ -111,28 +121,41 @@ class Owner {
     } catch {if (!this.#closed) this.#context.scheduler.after(1000, () => {void this.#follow();});}
   }
   async #connect(): Promise<void> {
-    if (this.#closed || this.#storageDown) return;
+    if (this.#closed || this.#storageDown || this.#transport === undefined) return;
     const attempt = ++this.#connectionAttempt;
     try {
       this.#connectionClose?.();
       this.#connectionClose = await this.#transport.connect({
         state: value => {
           if (this.#closed || attempt !== this.#connectionAttempt) return;
-          this.#latest = {...value, observedAtMs: this.#context.clock.now()};
-          this.#stale?.();
-          this.#stale = this.#context.scheduler.after(2000, () => {this.#lost('stale');});
-          if (this.#state.connection !== 'available' || this.#context.clock.now() - (this.#state.observation?.observedAtMs ?? 0) >= 500) void this.#change(() => {if (this.#state.connection !== 'available') this.#state.generation.sequence++; this.#state.connection = 'available'; this.#state.observation = this.#latest ?? null;}).catch(() => {});
+          this.#observe(value);
         },
         event: value => {if (attempt !== this.#connectionAttempt || this.#closed) return; this.#terminal.set(value.uuid, value.type); if (this.#terminal.size > 16) this.#terminal.delete(this.#terminal.keys().next().value ?? '');},
         lost: mismatch => {if (attempt === this.#connectionAttempt) this.#lost(mismatch === true ? 'mismatch' : 'unavailable');},
       }, this.#abort.signal);
     } catch {if(attempt===this.#connectionAttempt)this.#lost('unavailable');}
   }
+  #observe(value:Observation):void {
+    if (this.#closed || this.#storageDown) return;
+    const now = this.#context.clock.now();
+    if (this.#usb && this.#latest && (now < this.#latest.observedAtMs || now - this.#latest.observedAtMs >= 2000)) return this.#lost('stale');
+    this.#latest = {...value, observedAtMs:value.observedAtMs ?? now};
+    this.#stale?.();
+    this.#stale = this.#context.scheduler.after(2000, () => {this.#lost('stale');});
+    if (this.#state.connection !== 'available' || now - (this.#state.observation?.observedAtMs ?? 0) >= 500)
+      void this.#change(() => {
+        if (this.#state.connection !== 'available') this.#state.generation.sequence++;
+        this.#state.connection = 'available';
+        this.#state.observation = this.#latest ?? null;
+      }).catch(() => {});
+  }
   #lost(connection: ReachyState['connection']): void {
     if (this.#closed) return;
     this.#connectionAttempt++;this.#connectionClose?.();this.#connectionClose=undefined;this.#stale?.();
     this.#latest = undefined; this.#interrupt();
-    void this.#change(() => {this.#state.connection = connection; this.#state.observation = null; this.#state.generation.sequence++;}).catch(() => {});
+    this.#usb?.retire();
+    void this.#change(() => {if (this.#usb) {this.#state.enabled=false;this.#state.takeover=true;} this.#state.connection = connection; this.#state.observation = null; this.#state.generation.sequence++;}).catch(() => {});
+    if (this.#usb) return;
     this.#reconnect?.(); this.#reconnect = this.#context.scheduler.after(1000, () => {void this.#connect();});
   }
   #fresh(): boolean {const now = this.#context.clock.now(); return this.#state.connection === 'available' && this.#latest !== undefined && now >= this.#latest.observedAtMs && now - this.#latest.observedAtMs < 2000;}
@@ -187,11 +210,14 @@ class Owner {
   #interruptAutomatic(): void {this.#opportunities.clear();this.#candidate = undefined; if (this.#active?.work.action.kind === 'gesture' && this.#active.work.action.automatic) this.#active.cancel.abort();}
   #guard(command: Command<Guards>, action: Action): ErrorCode | undefined {
     const data = command.data;
+    if (this.#usb && command.source !== 'bunny/core') return 'forbidden';
     if (command.subject !== this.#config.id) return 'not-found';
     if (this.#closed || this.#storageDown) return 'unavailable';
     if (Date.parse(command.expiresat ?? '') <= this.#context.clock.now()) return 'expired';
     if (data.expectedConfigurationRevision !== undefined && data.expectedConfigurationRevision !== this.#state.configurationRevision ||
       data.expectedGeneration !== undefined && JSON.stringify(data.expectedGeneration) !== JSON.stringify(this.#state.generation)) return 'revision-conflict';
+    if (this.#usb && action.kind === 'stop' && this.#state.active !== null) return undefined;
+    if (this.#usb && data.recovered && (action.kind !== 'gesture' || action.gesture !== 'neutral' || action.automatic)) return 'invalid-state';
     if (action.kind === 'control' && ['disable-auto', 'takeover'].includes(action.action)) return undefined;
     if (action.kind !== 'stop' && !this.#fresh()) return 'unavailable';
     if (this.#state.held === null && data.recovered === true) return 'invalid-state';
@@ -226,7 +252,7 @@ class Owner {
         refusal = this.#guard(command, action); if (refusal !== undefined) return;
         if (action.kind === 'gesture' && (this.#state.active !== null || this.#state.pending > 0)) {refusal = 'capacity'; return;}
         if (this.#state.pending >= (action.kind === 'stop' ? 128 : 127)) {refusal = 'capacity'; return;}
-        if (this.#state.held !== null && command.data.recovered === true && command.data.heldRequestId === this.#state.held.requestId && action.kind !== 'control') row.recoveryOf = this.#state.held.requestId;
+        if (!(this.#usb && action.kind === 'stop') && this.#state.held !== null && command.data.recovered === true && command.data.heldRequestId === this.#state.held.requestId && action.kind !== 'control') row.recoveryOf = this.#state.held.requestId;
         this.#store.save(row);
         if (action.kind === 'gesture') this.#state.active = {requestId:row.requestId,gesture:action.gesture,moveId:null,automatic:action.automatic};
         accepted = true;
@@ -243,18 +269,33 @@ class Owner {
   }
   async #control(work: Work): Promise<void> {
     const {action,row,command}=work;if(action.kind==='gesture')return;
+    let interrupted:string|undefined;
     let refusal:ErrorCode|undefined,cancellation:string|null=null,afterLatch:string|undefined;
     try {
       await this.#change(()=>{
         refusal=this.#guard(command,action);if(refusal!==undefined)return;
         if(action.kind==='stop'||action.action==='takeover'){
           const uuid=this.#state.active?.moveId??(action.kind==='stop'?this.#state.held?.moveId:undefined);
-          this.#interrupt();this.#state.enabled=false;this.#state.takeover=true;this.#state.generation.sequence++;afterLatch=JSON.stringify(this.#state.generation);
+          if (this.#usb && this.#state.active) {
+            interrupted = this.#state.active.requestId;
+            row.started = true;
+            this.#store.save(row);
+          } else this.#interrupt();
+          this.#state.enabled=false;this.#state.takeover=true;this.#state.generation.sequence++;afterLatch=JSON.stringify(this.#state.generation);
           if(uuid!==undefined&&uuid!==null){cancellation=uuid;row.started=true;row.moveId=uuid;this.#store.save(row);}
         }else if(action.action==='disable-auto'){this.#interruptAutomatic();this.#state.enabled=false;}
         else {this.#state.enabled=true;this.#state.takeover=false;}
       },command);
       if(refusal!==undefined){await this.#finish(row,{requestId:row.requestId,result:Outcome.failed,evidence:Outcome.none,error:errorBody(refusal).error});return;}
+      if (interrupted !== undefined && this.#usb) {
+        // Persist takeover and cancellation responsibility before any remote effect.
+        const reply = this.#usb.interrupt(command,interrupted);
+        this.#interrupt();
+        const result = await reply;
+        if (result === 'unknown') throw new Error('uncertain interruption');
+        await this.#finish(row,{requestId:row.requestId,result:Outcome.succeeded,evidence:result === 'acknowledged' ? Outcome.transmitted : Outcome.observed});
+        return;
+      }
       if(cancellation!==null){await this.#cancelOwned(cancellation,row,()=>{if(this.#closed||this.#storageDown||Date.parse(command.expiresat??'')<=this.#context.clock.now()||JSON.stringify(this.#state.generation)!==afterLatch)throw new BeforeSendError('cancellation fenced');});await this.#transmitted(row);}
       await this.#finish(row,{requestId:row.requestId,result:Outcome.succeeded,evidence:row.started?Outcome.transmitted:Outcome.observed});
     }catch(error){const uncertain=row.started&&!(error instanceof BeforeSendError);await this.#finish(row,{requestId:row.requestId,result:uncertain?Outcome.uncertain:Outcome.failed,evidence:Outcome.none,error:errorBody(uncertain?'uncertain-result':'unavailable').error});}
@@ -269,6 +310,27 @@ class Owner {
   async #vendor<T>(row:Row,operation:string,work:()=>Promise<T>):Promise<T> {const span=this.#context.trace.start('bunny.device.call',{parent:row,kind:'client',attributes:{'bunny.device.id':this.#config.id,'bunny.operation':operation}});try{const result=await work();span.end('unset');return result;}catch(error){span.end('error');throw error;}}
   async #execute(work: Work, signal: AbortSignal): Promise<void> {
     const {row, command, action} = work; if (action.kind !== 'gesture') return;
+    if (this.#usb) {
+      let execution:Execution = {result:'refused',transmitted:false,code:'unavailable'};
+      try {
+        await this.#change(() => {row.started = true; this.#store.save(row);}, command);
+        const saved = this.#store.row(row.requestId);
+        const route = this.#usb;
+        if (saved?.digest === row.digest && saved.outcome === undefined && this.#guard(command,action) === undefined && !signal.aborted) {
+          execution = await this.#vendor(row,'moment',() => route.run(command, action.gesture, action.automatic, signal, () => this.#guard(command,action) === undefined));
+        }
+        if (execution.transmitted) await this.#transmitted(row);
+      } catch {execution = {...execution,result:'unknown',code:'uncertain-result'};}
+      const {result,transmitted,code} = execution;
+      const uncertain = result === 'unknown' || result === 'cancelled';
+      await this.#finish(row, result === 'completed'
+        ? {requestId:row.requestId, result:Outcome.succeeded, evidence:Outcome.transmitted}
+        : {requestId:row.requestId, result:uncertain ? Outcome.uncertain : Outcome.failed, evidence:transmitted ? Outcome.transmitted : Outcome.none,
+          error:errorBody(uncertain ? 'uncertain-result' : signal.aborted ? 'cancelled' : code ?? 'unavailable').error});
+      return;
+    }
+    const transport = this.#transport;
+    if (!transport) throw new Error('missing simulator');
     let sent = false, transmitted = false, pendingWrite = false, code: ErrorCode = 'uncertain-result';
     try {
       signal.throwIfAborted();
@@ -281,7 +343,7 @@ class Owner {
         const saved = this.#store.row(row.requestId); if (saved?.digest !== row.digest || saved.outcome !== undefined) {code = 'internal'; throw new Error('fence changed');}
         const start = this.#context.clock.now();
         pendingWrite = false;
-        const uuid = await this.#vendor(row,'moment',()=>this.#transport.move(target, AbortSignal.any([signal, this.#abort.signal, AbortSignal.timeout(2000)]), () => {const guarded = this.#guard(command,action); if (guarded !== undefined || signal.aborted) {code = guarded ?? 'cancelled'; throw new Error('effect fenced');} sent = true; pendingWrite = true;}));
+        const uuid = await this.#vendor(row,'moment',()=>transport.move(target, AbortSignal.any([signal, this.#abort.signal, AbortSignal.timeout(2000)]), () => {const guarded = this.#guard(command,action); if (guarded !== undefined || signal.aborted) {code = guarded ?? 'cancelled'; throw new Error('effect fenced');} sent = true; pendingWrite = true;}));
         row.moveId = uuid; pendingWrite = false; transmitted = true;
         await this.#transmitted(row);
         await this.#change(() => {this.#store.save(row); if (this.#state.active?.requestId === row.requestId) this.#state.active.moveId = uuid;}, command);
@@ -311,22 +373,24 @@ class Owner {
     }
   }
   async #cancelOwned(uuid: string,row:Row,beforeEffect?:()=>void): Promise<void> {
+    const transport = this.#transport;
+    if (!transport) throw new BeforeSendError('no simulator cancellation');
     const key=row.recoveryOf===undefined?uuid:uuid+'@'+row.requestId;
     let pending = this.#cancellations.get(key);
-    if (pending === undefined) {pending = this.#vendor(row,'moment',()=>this.#transport.cancel(uuid, AbortSignal.any([this.#abort.signal, AbortSignal.timeout(2000)]),beforeEffect)); this.#cancellations.set(key,pending);if(this.#cancellations.size>64)this.#cancellations.delete(this.#cancellations.keys().next().value??'');}
+    if (pending === undefined) {pending = this.#vendor(row,'moment',()=>transport.cancel(uuid, AbortSignal.any([this.#abort.signal, AbortSignal.timeout(2000)]),beforeEffect)); this.#cancellations.set(key,pending);if(this.#cancellations.size>64)this.#cancellations.delete(this.#cancellations.keys().next().value??'');}
     await pending;
   }
   async #transmitted(row: Row): Promise<void> {await this.#change(() => {this.#state.lastTransmission = {status:'known',requestId:row.requestId,transmittedAtMs:this.#context.clock.now(),operationIds:[]};},row);}
   async #finish(row: Row, outcome: CompletedOutcome): Promise<void> {
     try {await this.#change(add => {
       row.outcome = outcome; this.#store.save(row);
-      if (outcome.result === Outcome.uncertain) {this.#state.held = {requestId: row.requestId, heldAtMs: this.#context.clock.now(), moveId: row.moveId}; this.#state.enabled = false; this.#state.takeover = true;}
+      if (outcome.result === Outcome.uncertain) {if (!this.#usb || this.#state.held === null || row.family === 'reachy-gesture' || row.family === 'reachy-auto') this.#state.held = {requestId: row.requestId, heldAtMs: this.#context.clock.now(), moveId: row.moveId}; this.#state.enabled = false; this.#state.takeover = true;}
       else if (outcome.result === Outcome.succeeded && row.recoveryOf !== undefined && this.#state.held?.requestId === row.recoveryOf) {this.#state.held=null;this.#state.lastRecovery={requestId:row.requestId,heldRequestId:row.recoveryOf};this.#state.generation.sequence++;}
       if (this.#state.active?.requestId === row.requestId) {this.#state.active = null; this.#state.pending = 0;}
       this.#state.lastOutcome = outcome; this.#state.observation = this.#latest ?? null;
       add(`bunny.event.${row.family}.${this.#config.id}`, {kind: 'outcome', type: typeOf(row.family).replace('.requested', '.completed'), subject: this.#config.id, dataschema: schemaOf('outcome'), data: outcome}, {parent: row});
     }, row);
-    recordLog(this.#context.log, 'command.completed', {'bunny.device.id': this.#config.id, 'bunny.request.id': row.requestId, 'bunny.outcome': outcome.result}, row);
+    recordLog(this.#context.log, 'command.completed', {'bunny.device.id': this.#config.id, 'bunny.request.id': row.requestId, 'bunny.outcome': outcome.result,...(outcome.error ? {'bunny.code':outcome.error.code} : {})}, row);
     } catch {/* Storage remains fenced; no command is replayed. */}
   }
   async stop(): Promise<void> {

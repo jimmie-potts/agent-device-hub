@@ -66,6 +66,11 @@ export const CONTROL_KEYS: readonly string[] = DIRECT_COMMANDS.map(family => `bu
  * authority.
  */
 export function edgePermissions(principal: Principal): EdgePrincipal {
+  if (principal.kind === 'credential' && principal.role === 'reachy-mac' &&
+      principal.source === 'bunny/parts/reachy-mac' && principal.scopes.size === 0) {
+    return {id: principal.id, source: principal.source, calls: [], keys: [], publishes: [],
+      endpoint: {requiredInterrupt:'reachy-usb-interrupt', respond: ['reachy-usb-work', 'reachy-usb-interrupt'], publish: ['reachy-usb-observation', 'reachy-usb-result'], request: ['reachy-usb-endpoint', 'reachy-usb-verify']}};
+  }
   if (principal.kind === 'credential' && principal.role === 'blisslights-mac' &&
       principal.source === 'bunny/parts/blisslights-mac' && principal.scopes.size === 0) {
     return {id: principal.id, source: principal.source, calls: ['respond', 'publish'],

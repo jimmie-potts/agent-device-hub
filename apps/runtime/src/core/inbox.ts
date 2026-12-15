@@ -33,6 +33,9 @@ export function resendRefusal(operation: Operation, handler: string): ErrorBody 
   if (operation.family === 'lifx-pattern-control' || operation.family === 'beam-library-set') {
     return errorBody('forbidden', {detail: 'Choose a fresh action in the Beam pattern editor'});
   }
+  if (operation.target === 'mini-lite-usb' && operation.command.startsWith('org.bunny.reachy.')) return errorBody('forbidden', {
+    detail: 'Choose a new action from the Mini Lite controls',
+  });
   if (operation.command.startsWith('org.bunny.blisslights.')) return errorBody('forbidden', {
     detail: 'Refresh the Sky Lite page and choose a new action there',
   });

@@ -31,24 +31,24 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
     setRecoveryFor(undefined);
     void command.run({family, target: state.id, requestId: crypto.randomUUID(), data: {...data,
       expectedConfigurationRevision: state.configurationRevision, expectedGeneration: state.generation,
-      ...(state.held !== null && recovered ? {recovered: true, heldRequestId: state.held.requestId} : {})}});
+      ...(state.held !== null && recovered && (state.simulated || family === 'reachy-gesture') ? {recovered: true, heldRequestId: state.held.requestId} : {})}});
   };
   const disabled = state === undefined || !context.control || !context.operationsLive || state.connection !== 'available';
   return <section className="reachy-panel" aria-label="Reachy robot controls">
     <h2>Reachy robot</h2>
-    <p>Simulation · bounded antenna gestures</p>
-    <p role="status">{state === undefined ? 'State unavailable' : state.connection === 'available' ? 'Simulator available' : 'Simulator ' + state.connection}</p>
+    <p>{state === undefined ? 'Waiting for robot identity' : state.simulated ? 'Simulation · bounded antenna gestures' : 'Physical Mini Lite · USB'}</p>
+    <p role="status">{state === undefined ? 'State unavailable' : (state.simulated ? 'Simulator ' : 'Mini Lite USB route ') + state.connection}</p>
     <p>Task cancellation leaves the last target active. Physical stopping is unqualified.</p>
     {state !== undefined && <>
       <p>{state.takeover ? 'Manual takeover' : 'Automatic expression ' + (state.enabled ? 'enabled' : 'disabled')}</p>
-      <p>Simulated antennas: {state.observation === null ? 'Unknown' : state.observation.antennas.map(value => value.toFixed(2)).join(' / ') + ' rad'}</p>
+      <p>{state.simulated ? 'Simulated antennas' : 'Reported antennas'}: {state.observation === null ? 'Unknown' : state.observation.antennas.map(value => value.toFixed(2)).join(' / ') + ' rad'}</p>
       <p>Last operation: {state.lastOutcome === null ? 'Unknown' : state.lastOutcome.result}</p>
       <p>{state.active === null ? 'No active task' : 'Active ' + state.active.gesture + ' task'}</p>
       {state.held !== null && <p>Movement result uncertain. Automatic expression is held.</p>}
       {state.held !== null && <label><input type="checkbox" checked={recovered} onChange={event => {setRecoveryFor(event.target.checked ? JSON.stringify([state.id,state.held?.requestId,state.generation]) : undefined);}}/>I restored vendor/manual ownership for this held operation</label>}
       <Command context={context} target={state.id} attemptKey={`module:reachy-mini:controls:${state.id}:${state.held?.requestId ?? state.lastRecovery?.requestId ?? 'initial'}`}>{command => <div className="reachy-actions">
         <button disabled={!context.control || !context.connected || !context.operationsLive || command.locked} onClick={() => {send(command, 'reachy-control', {action: 'takeover'});}}>Take over</button>
-        {(['notice', 'attention', 'neutral'] as const).map(gesture => <button key={gesture} disabled={disabled || !state.takeover || state.pending > 0 || command.locked || state.held !== null && !recovered}
+        {(['notice', 'attention', 'neutral'] as const).map(gesture => <button key={gesture} disabled={disabled || !state.takeover || state.pending > 0 || command.locked || state.held !== null && (!recovered || !state.simulated && gesture !== 'neutral')}
           onClick={() => {send(command, 'reachy-gesture', {gesture});}}>{gesture === 'neutral' ? 'Neutral pose' : gesture === 'notice' ? 'Notice gesture' : 'Attention gesture'}</button>)}
         <button disabled={disabled || state.takeover || command.locked || state.held !== null} onClick={() => {send(command, 'reachy-control', {action: 'enable-auto'});}}>Enable automatic expression</button>
         <button disabled={disabled || command.locked || state.held !== null} onClick={() => {send(command, 'reachy-control', {action: 'resume-auto'});}}>Resume automatic expression</button>
@@ -56,7 +56,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
         <p className="reachy-feedback" role="status">{command.text}</p>
       </div>}</Command>
       <Command context={context} target={state.id} attemptKey={`module:reachy-mini:stop:${state.id}:${state.held?.requestId ?? state.lastRecovery?.requestId ?? 'initial'}`}>{command => <div className="reachy-actions">
-        <button disabled={!context.control || !context.connected || !context.operationsLive || command.locked || state.held !== null && (!recovered || state.held.moveId === null)}
+        <button disabled={!context.control || !context.connected || !context.operationsLive || command.locked || state.held !== null && (state.simulated ? !recovered || state.held.moveId === null : state.active === null)}
           onClick={() => {send(command, 'reachy-stop', {});}}>Stop task</button>
         <p className="reachy-feedback" role="status">{command.text}</p>
       </div>}</Command>

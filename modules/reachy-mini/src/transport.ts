@@ -6,7 +6,7 @@ export type MoveEvent = {uuid: string; type: 'move_started' | 'move_completed' |
 export type Observer = {state(value: Observation): void; event(value: MoveEvent): void; lost(mismatch?: boolean): void};
 export interface ReachyTransport {
   connect(observer: Observer, signal: AbortSignal): Promise<() => void>;
-  move(target: readonly [number, number], signal: AbortSignal, beforeEffect?: () => void): Promise<string>;
+  move(target: readonly [number, number], signal: AbortSignal, beforeEffect?: () => void | Promise<void>): Promise<string>;
   cancel(uuid: string, signal: AbortSignal, beforeEffect?:()=>void): Promise<void>;
 }
 let ajv: Ajv2020 | undefined;
@@ -24,9 +24,9 @@ function parse(value: unknown): unknown {
   if (typeof value !== 'string' || Buffer.byteLength(value) > 32768) return undefined;
   try {return JSON.parse(value);} catch {return undefined;}
 }
-export class HttpReachy implements ReachyTransport {
+export abstract class VendorHttp implements ReachyTransport {
   constructor(readonly endpoint: string) {}
-  async #json(path: string, signal: AbortSignal, data?: object): Promise<unknown> {
+  protected async json(path: string, signal: AbortSignal, data?: object): Promise<unknown> {
     const answer = await fetch(this.endpoint + path, {signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]), redirect: 'error',
       ...(data === undefined ? {} : {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(data)})});
     if (!answer.ok || answer.body === null) throw new Error('vendor request refused');
@@ -35,14 +35,10 @@ export class HttpReachy implements ReachyTransport {
     finally {await reader.cancel();}
     return parse(text+decoder.decode());
   }
-  async #identity(signal:AbortSignal):Promise<void> {
-    let status:unknown;try{status=await this.#json('/api/daemon/status',signal);}catch{throw new BeforeSendError('simulator identity unavailable');}
-    if (!isStatus(status) || status.state !== 'running' || !status.simulation_enabled || status.mockup_sim_enabled || !status.no_media || status.backend_status === null || status.backend_status.error !== null || status.backend_status.motor_control_mode !== 'enabled') {
-      throw new BeforeSendError('simulator backend mismatch');
-    }
-  }
+  protected abstract identity(signal:AbortSignal, cancelling?:string):Promise<void>;
+  protected sample(value:Observation, _frame:unknown):Observation {return value;}
   async connect(observer: Observer, signal: AbortSignal): Promise<() => void> {
-    try {await this.#identity(signal);} catch {observer.lost(true);throw new Error('simulator unavailable or mismatched');}
+    try {await this.identity(signal);} catch {observer.lost(true);throw new Error('vendor unavailable or mismatched');}
     const sockets: WebSocket[] = []; let closed = false;
     const close = (): void => {if (closed) return; closed = true; signal.removeEventListener('abort', close); for (const socket of sockets) socket.close();};
     const lost = (): void => {if (!closed) {close(); observer.lost();}};
@@ -50,7 +46,10 @@ export class HttpReachy implements ReachyTransport {
     try {
       for (const [path, receive] of [
         ['/api/move/ws/updates', (value: unknown) => {if (isEvent(value)) observer.event(value);}],
-        ['/api/state/ws/full?frequency=10', (value: unknown) => {if (isState(value)) observer.state({antennas: value.antennas_position});}],
+        ['/api/state/ws/full?frequency=10', (value: unknown) => {if (isState(value)) {
+          try {observer.state(this.sample({antennas: value.antennas_position},value));}
+          catch {lost();}
+        }}],
       ] satisfies readonly [string, (value: unknown) => void][]) {
         signal.throwIfAborted();
         const socket = new WebSocket(this.endpoint.replace(/^http:/, 'ws:') + path); sockets.push(socket);
@@ -68,11 +67,23 @@ export class HttpReachy implements ReachyTransport {
       return close;
     } catch (error) {close(); throw error;}
   }
-  async move(target: readonly [number, number], signal: AbortSignal, beforeEffect: () => void = () => {}): Promise<string> {
-    await this.#identity(signal); signal.throwIfAborted(); beforeEffect();
-    const value = await this.#json('/api/move/goto', signal, {antennas: target, duration: .6});
+  async move(target: readonly [number, number], signal: AbortSignal, beforeEffect: () => void | Promise<void> = () => {}): Promise<string> {
+    await this.identity(signal); signal.throwIfAborted();
+    const check = beforeEffect();
+    if (check !== undefined) await check;
+    signal.throwIfAborted();
+    const value = await this.json('/api/move/goto', signal, {antennas: target, duration: .6});
     if (!isMove(value)) throw new Error('unknown vendor task identity');
     return value.uuid;
   }
-  async cancel(uuid: string, signal: AbortSignal, beforeEffect:()=>void=()=>{}): Promise<void> {await this.#identity(signal);signal.throwIfAborted();beforeEffect();const answer=await this.#json('/api/move/stop',signal,{uuid});if(typeof answer!=='object'||answer===null||!('message'in answer)||answer.message!==`Stopped move with UUID: ${uuid}`)throw new Error('unconfirmed task cancellation');}
+  async cancel(uuid: string, signal: AbortSignal, beforeEffect:()=>void=()=>{}): Promise<void> {await this.identity(signal,uuid);signal.throwIfAborted();beforeEffect();const answer=await this.json('/api/move/stop',signal,{uuid});if(typeof answer!=='object'||answer===null||!('message'in answer)||answer.message!==`Stopped move with UUID: ${uuid}`)throw new Error('unconfirmed task cancellation');}
+}
+
+export class HttpReachy extends VendorHttp {
+  protected async identity(signal:AbortSignal):Promise<void> {
+    let status:unknown;try{status=await this.json('/api/daemon/status',signal);}catch{throw new BeforeSendError('simulator identity unavailable');}
+    if (!isStatus(status) || status.state !== 'running' || !status.simulation_enabled || status.mockup_sim_enabled || !status.no_media || status.backend_status === null || status.backend_status.error !== null || status.backend_status.motor_control_mode !== 'enabled') {
+      throw new BeforeSendError('simulator backend mismatch');
+    }
+  }
 }

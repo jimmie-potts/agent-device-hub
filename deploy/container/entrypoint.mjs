@@ -40,9 +40,11 @@ export function containerOptions(env) {
 const privateRoles = ['coding-worker', 'music-producer', 'music-playback-producer'];
 
 // Input has already passed the shared credential parser. This profile narrows its grants further.
-export function checkLocalBrowserCredentials(credentials, ingestSource, access = 'host-local', skyLite = false) {
+export function checkLocalBrowserCredentials(credentials, ingestSource, access = 'host-local', skyLite = false, miniLite = false) {
   if (access === 'private-proxy') {
-    const roles = skyLite ? [...privateRoles, 'blisslights-mac'] : privateRoles;
+    const roles = [...privateRoles];
+    if (skyLite) roles.push('blisslights-mac');
+    if (miniLite) roles.push('reachy-mac');
     if (credentials.some(credential => (credential.role !== undefined && (!roles.includes(credential.role) || credential.scopes.length !== 0)) || credential.robotId !== undefined
       || credential.scopes.some(scope => !['read', 'control', 'ingest'].includes(scope)))) throw new Error('container-browser-config-refused');
     if (ingestSource !== undefined) checkLocalBrowserCredentials(credentials.filter(credential => credential.source === ingestSource), ingestSource);
@@ -204,7 +206,13 @@ export async function checkConfiguredCredentials(config, options) {
   const credentials = await readEdgeCredentials(config.edge?.credentials);
   const production = options.access === 'production';
   const skyLite = production && options.control === 'enabled' && Object.hasOwn(config.modules ?? {}, 'blisslights');
-  checkLocalBrowserCredentials(credentials, options.ingestSource, production ? 'private-proxy' : options.access, skyLite);
+  let miniLite = false;
+  const section = config.modules?.['reachy-mini'];
+  if (production && options.control === 'enabled' && section?.backend === 'mac-usb') {
+    const {configureReachy} = await import('../../modules/reachy-mini/dist/src/configuration.js');
+    miniLite = 'config' in configureReachy(section);
+  }
+  checkLocalBrowserCredentials(credentials, options.ingestSource, production ? 'private-proxy' : options.access, skyLite, miniLite);
   return {status: 'admitted', credentials: credentials.length};
 }
 

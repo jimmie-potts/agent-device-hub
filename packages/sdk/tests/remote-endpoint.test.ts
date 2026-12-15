@@ -56,6 +56,8 @@ it('raw endpoint calls require the current capability, own routing identity and 
   const id = `${first.connection}-1`, other = `${second.connection}-1`, pattern = `bunny.cmd.test-mode.${id}`;
   try {
     await edge.bus.connect('bunny/core').subscribe('bunny.state.test-session.*', message => {published.push(message);});
+    assert.equal((await call(edge,'respond',{...first,id,pattern,interrupt:'test-ungranted'})).status,403);
+    assert.equal((await call(edge,'respond',{...first,id,pattern,interrupt:'test-mode'})).status,403);
     const attempts: unknown[] = [];
     for (const binding of [{connection: first.connection}, {...first, endpoint: second.endpoint}, {...second, endpoint: first.endpoint}]) {
       const result = await call(edge, 'respond', {...binding, id, pattern});
@@ -306,4 +308,36 @@ it('an unanswered endpoint publication retires within five seconds while its str
     const fresh = await page.openEndpoint({family: 'test-mode', respond: () => ({status: 'accepted'})});
     assert.notEqual(fresh.id, endpoint.id); await fresh.close();
   } finally {held.resolve(); await edge.close();}
+});
+
+it('an endpoint interrupt bypasses a running command and both handlers retire together', async () => {
+  assert.ok(permissions.endpoint);
+  const grant = {...permissions, endpoint: {...permissions.endpoint, respond: ['test-mode', 'test-interrupt'], requiredInterrupt:'test-interrupt'}};
+  const edge = await startEdge({permissions: {'bunny/wall': grant}}), held = deferred<Reply>();
+  try {
+    const page = await edge.connect('bunny/wall'), core = edge.bus.connect('bunny/core');
+    let started = false, interrupted = false;
+    const options = {family: 'test-mode', respond: () => {started = true; return held.promise;},
+      interrupt: {family: 'test-interrupt', respond: () => {interrupted = true; return {status: 'accepted' as const};}}};
+    const stream = await rawStream(edge);
+    try {
+      const id = stream.connection + '-1';
+      for (const family of grant.endpoint.respond) {
+        const response = await call(edge, 'respond', {...stream,id,pattern:'bunny.cmd.'+family+'.'+id});
+        assert.equal(response.status,403);
+      }
+    } finally {await stream.cancel();}
+    const endpoint = await page.openEndpoint(options);
+    const issue = (family: string) => core.request(`bunny.cmd.${family}.${endpoint.id}`, {...setMode('work'), subject: endpoint.id}, {timeoutMs: 3000});
+    const pending = issue('test-mode');
+    await until(() => started, 'work started');
+    assert.equal((await issue('test-interrupt')).status, 'accepted');
+    assert.equal(interrupted, true);
+    const closing = endpoint.close();
+    assert.equal((await pending).status, 'uncertain');
+    held.resolve({status: 'accepted'});
+    await closing;
+    assert.equal((await issue('test-interrupt')).status, 'rejected');
+    await assert.rejects(page.openEndpoint({...options, interrupt: {...options.interrupt, family: 'ungranted'}}), refused('forbidden'));
+  } finally {held.resolve({status: 'accepted'}); await edge.close();}
 });

@@ -16,7 +16,7 @@ export const stateSchema = {
   type: 'object', additionalProperties: false,
   required: ['id', 'revision', 'configurationRevision', 'generation', 'simulated', 'connection', 'enabled', 'takeover', 'observation', 'active', 'pending', 'held', 'lastOutcome', 'lastTransmission', 'lastRecovery'],
   properties: {
-    id, revision: integer, configurationRevision: integer, generation: ticket, simulated: {const: true},
+    id, revision: integer, configurationRevision: integer, generation: ticket, simulated: {type: 'boolean'},
     connection: {enum: ['unknown', 'available', 'unavailable', 'stale', 'mismatch']}, enabled: {type: 'boolean'}, takeover: {type: 'boolean'},
     observation: nullable(closed({antennas: {type: 'array', minItems: 2, maxItems: 2, items: {type: 'number'}}, observedAtMs: integer})),
     lastRecovery: nullable(closed({requestId:id,heldRequestId:id})),
@@ -27,7 +27,28 @@ export const stateSchema = {
     lastOutcome: nullable(outcomeSchema),
   },
 } as const;
+const route = {target: {const: 'mini-lite-usb'}, configurationRevision: integer};
+const operation = {...route, operationId: id};
+const pose = closed({observedAtMs:integer, antennas:{type:'array',minItems:2,maxItems:2,items:{type:'number'}}});
+const proof = closed({task:id,pose:nullable(pose)});
+const usbTypes: Record<string, string> = {
+  'reachy-usb-endpoint': 'org.bunny.reachy-usb.endpoint.requested',
+  'reachy-usb-verify': 'org.bunny.reachy-usb.verify.requested',
+  'reachy-usb-work': 'org.bunny.reachy-usb.work.requested',
+  'reachy-usb-interrupt': 'org.bunny.reachy-usb.interrupt.requested',
+  'reachy-usb-observation': 'org.bunny.reachy-usb.observed',
+  'reachy-usb-result': 'org.bunny.reachy-usb.reported',
+  'reachy-usb-lost': 'org.bunny.reachy-usb.endpoint-lost',
+};
 const entries: Record<string, object> = {
+  'reachy-usb-endpoint': closed({...route, requestId:id}),
+  'reachy-usb-verify': closed({...operation, requestId:id, stage:{type:'integer',minimum:0,maximum:1}}),
+  'reachy-usb-work': closed({...operation, requestId:id, gesture:{enum:gestures}, automatic:{type:'boolean'}, deadlineMs:integer}),
+  'reachy-usb-interrupt': closed({...operation, requestId:id}),
+  'reachy-usb-observation': closed({...route, sequence:integer, observedAtMs:integer, antennas:{type:'array',minItems:2,maxItems:2,items:{type:'number'}}}),
+  'reachy-usb-result': closed({...operation, result:{enum:['completed','cancelled','refused','unknown']},
+    receipts:{type:'array',maxItems:2,items:proof}, code:nullable({enum:['invalid-state','unavailable','cancelled','expired','uncertain-result']})}),
+  'reachy-usb-lost': closed({id}),
   'reachy-gesture': command({gesture: {enum: gestures}},true),
   'reachy-stop': command({},true),
   'reachy-control': command({action: {enum: controls}}),
@@ -40,6 +61,13 @@ export function registerReachyFamilies(validator: MessageValidator): void {
   for (const [family, body] of Object.entries(reachySchemas)) {
     const name = family.slice('https://bunny.invalid/events/'.length).split('/')[0];
     if (name === undefined) throw new Error('missing Reachy family');
+    const usbType = usbTypes[name];
+    if (usbType !== undefined) {
+      validator.register(family, body, message =>
+        message.kind === (usbType.endsWith('.requested') ? 'command' : 'occurrence') && message.type === usbType
+          ? undefined : 'USB family kind/type mismatch');
+      continue;
+    }
     const isCommand = families.some(value => value === name);
     validator.register(family, body, (message: Message) =>
       message.kind !== (isCommand ? 'command' : 'state') || message.type !== (isCommand ? typeOf(name) : 'org.bunny.reachy-state.updated')

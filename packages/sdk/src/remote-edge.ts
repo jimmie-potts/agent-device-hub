@@ -33,7 +33,7 @@ export type EdgePermissions = {
   readonly keys?: readonly string[];
   readonly publishes?: readonly string[];
   /** Explicit connection-bound families, separate from ordinary calls and routing grants. */
-  readonly endpoint?: {readonly respond: readonly string[]; readonly publish: readonly string[]; readonly request: readonly string[]};
+  readonly endpoint?: {readonly requiredInterrupt?: string; readonly respond: readonly string[]; readonly publish: readonly string[]; readonly request: readonly string[]};
 };
 /** One remote participant's credential: a bearer token that lets it act as `source`, with its permissions. */
 export type RemoteGrant = {source: string; token: string} & EdgePermissions;
@@ -219,11 +219,14 @@ function checkPermissions(permissions: EdgePermissions): string | undefined {
   }
   if (permissions.endpoint !== undefined) {
     const endpoint = fields(permissions.endpoint);
-    if (endpoint === undefined || Object.keys(endpoint).some(key => !['respond', 'publish', 'request'].includes(key)) ||
+    if (endpoint === undefined || Object.keys(endpoint).some(key => !['respond', 'publish', 'request','requiredInterrupt'].includes(key)) ||
       !['respond', 'publish', 'request'].every(key => {
         const families: unknown = endpoint[key];
         return Array.isArray(families) && families.length <= 16 && families.every(family => typeof family === 'string' && family.length <= 128 && FAMILY.test(family));
       })) return 'names malformed endpoint families';
+    if (endpoint.requiredInterrupt !== undefined && (typeof endpoint.requiredInterrupt !== 'string' ||
+      permissions.endpoint.respond.length !== 2 || !permissions.endpoint.respond.includes(endpoint.requiredInterrupt) ||
+      new Set(permissions.endpoint.respond).size !== 2)) return 'an interrupt pair requires two distinct response families';
   }
   return undefined;
 }
@@ -725,6 +728,11 @@ export class RemoteEdge {
         const connection = this.#connection(principal, body);
         const id = this.#fresh(connection, body);
         const pattern = text(body, 'pattern');
+        if (endpoint !== undefined && principal.endpoint?.requiredInterrupt !== undefined &&
+            body.interrupt !== principal.endpoint.requiredInterrupt) throw refuse('forbidden','this endpoint requires its interrupt');
+        if (body.interrupt !== undefined && (endpoint === undefined || typeof body.interrupt !== 'string'
+          || principal.endpoint?.respond.includes(body.interrupt) !== true || body.interrupt === parseKey(pattern)?.family
+          || parseKey(`bunny.cmd.${body.interrupt}.${id}`) === undefined)) throw refuse('forbidden', 'ungranted interrupt family');
         if (endpoint === undefined) allowKey(principal, pattern);
         else {
           if (connection.endpointId !== undefined) throw refuse('invalid-state', 'this connection already has an endpoint');
@@ -738,18 +746,26 @@ export class RemoteEdge {
         }
         // The forward settles a command with a reply or one of the bus's markers, which the bus reads in place of a
         // reply; the participant's types know only replies.
-        try {
-          const handler = await connection.participant.respond(pattern, command =>
-            this.#forward(connection, 'command', id, command, 'command', {responder: id, command}) as Promise<Reply>);
+        const handlers: Subscription[] = [];
+        const close = async (): Promise<void> => {await Promise.all(handlers.map(handler => handler.close()));};
+        const register = async (key: string, interrupt: boolean): Promise<void> => {
+          handlers.push(await connection.participant.respond(key, command =>
+            this.#forward(connection, 'command', id, command, 'command', {responder: id, command,
+              ...(interrupt ? {interrupt: true} : {})}) as Promise<Reply>));
           if (endpoint !== undefined && (!connection.open || connection.endpointId !== id)) {
-            await handler.close(); throw refuse('unavailable', 'the endpoint closed during registration');
+            throw refuse('unavailable', 'the endpoint closed during registration');
           }
-          connection.opened.set(id, handler);
+        };
+        try {
+          if (typeof body.interrupt === 'string') await register(`bunny.cmd.${body.interrupt}.${id}`, true);
+          await register(pattern, false);
+          connection.opened.set(id, {close});
         } catch (error) {
           if (endpoint !== undefined) this.#retireEndpoint(connection, id);
+          await close();
           throw error;
         }
-        return {status: 'responding'};
+        return {status: 'responding', ...(body.interrupt === undefined ? {} : {interrupt: body.interrupt})};
       }
       case 'serve': {
         const connection = this.#connection(principal, body);
@@ -945,6 +961,7 @@ export class RemoteEdge {
       const id = call === 'respond' ? identifier(body, 'id') : connection.endpointId;
       const route = parseKey(text(body, call === 'respond' ? 'pattern' : 'key'));
       if (id === undefined || route === undefined || route.id !== id || !principal.endpoint[call].includes(route.family) ||
+        (call !== 'respond' && principal.endpoint.requiredInterrupt !== undefined && !connection.opened.has(id)) ||
         (call === 'publish' ? route.category !== 'state' && route.category !== 'event' : route.category !== 'cmd')) {
         throw refuse('forbidden', 'this endpoint does not cover that routing key');
       }

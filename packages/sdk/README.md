@@ -1401,6 +1401,14 @@ acknowledgment. A publication that reaches this deadline retires the handle and
 invokes `onClosed`; it never retries the publication. Missing acknowledgment does not prove that
 the edge missed the message.
 
+An optional `interrupt: {family, respond}` adds a second command family
+with its own queue at both ends. The grant must include both families in
+`respond`. A grant with `requiredInterrupt` names exactly two response families
+and requires the named one as the interrupt on every registration.
+Both use the same endpoint ID, stream and capability. An edge that
+does not confirm both handlers cannot open the pair. Closing either connection
+retires the pair. An interrupt cannot undo a write already sent.
+
 The returned handle has a public `id`, `publish(family, draft, options?)`,
 `request(family, draft, options)` and `close()`. The handle supplies its identity
 as the routing key's last token and message subject. Publication and request
