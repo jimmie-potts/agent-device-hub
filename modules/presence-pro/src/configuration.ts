@@ -5,7 +5,10 @@ import type {Configure} from '@jimmie-potts/sdk';
 export type Binding = {key: number; objectId?: string};
 export type RectangleBinding = {xStart: Binding; xEnd: Binding; yStart: Binding; yEnd: Binding};
 export type ExclusionBinding = Binding | RectangleBinding;
-export type Calibration = {revision: number; tx: number; tz: number; yaw: number; angle: number; upsideDown: boolean; rangeCm: number};
+// Outer start, inner start, inner end, outer end in apartment meters.
+type Axis = [number, number, number, number];
+export type LocalCorrection = {x: Axis; z: Axis; dx: number; dz: number};
+export type Calibration = {local?: LocalCorrection; revision: number; tx: number; tz: number; yaw: number; angle: number; upsideDown: boolean; rangeCm: number};
 export type SensorConfig = {
   id: string; address: string; port: number; mac: string; roomId: string; mappingRevision: number;
   security: {mode: 'plaintext' | 'noise'; keySecret?: string; passwordSecret?: string};
@@ -21,6 +24,25 @@ const only = (value: Record<string, unknown>, keys: readonly string[]): boolean 
 const id = (value: unknown): value is string => typeof value === 'string' && value.length <= 128 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
 const integer = (value: unknown, min = 1, max = Number.MAX_SAFE_INTEGER): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1_000_000;
+function orderedAxis(value: unknown): value is Axis {
+  if (!Array.isArray(value) || value.length !== 4) return false;
+  const bounds: readonly unknown[] = value;
+  const [start, low, high, end] = bounds;
+  return finite(start) && finite(low) && finite(high) && finite(end) && start < low && low < high && high < end;
+}
+
+function compression([start, low, high, end]: Axis, offset: number): number {
+  return offset < 0 ? -offset / (low - start) : offset / (end - high);
+}
+
+function validLocal(value: unknown): value is LocalCorrection {
+  if (!object(value) || !only(value, ['x', 'z', 'dx', 'dz'])) return false;
+  const {x, z, dx, dz} = value;
+  // Keep the projection increasing along the offset even at the steepest corner.
+  return orderedAxis(x) && orderedAxis(z) && finite(dx) && finite(dz)
+    && compression(x, dx) + compression(z, dz) < 1;
+}
+
 const binding = (value: unknown): value is Binding => object(value) && only(value, ['key', 'objectId']) && integer(value.key, 1, 0xffffffff)
   && (value.objectId === undefined || typeof value.objectId === 'string' && /^[a-z0-9_]{1,128}$/.test(value.objectId));
 const rectangleFields = ['xStart', 'xEnd', 'yStart', 'yEnd'] as const;
@@ -51,7 +73,8 @@ export const configurePresence: Configure<PresenceConfig> = section => {
     }
     if (value.calibration !== undefined) {
       const calibration = value.calibration;
-      if (!object(calibration) || !only(calibration, ['revision', 'tx', 'tz', 'yaw', 'angle', 'upsideDown', 'rangeCm'])
+      if (!object(calibration) || !only(calibration, ['revision', 'tx', 'tz', 'yaw', 'angle', 'upsideDown', 'rangeCm', 'local'])
+        || calibration.local !== undefined && !validLocal(calibration.local)
         || !integer(calibration.revision) || !['tx', 'tz', 'yaw', 'angle', 'rangeCm'].every(name => finite(calibration[name])) || typeof calibration.upsideDown !== 'boolean' || Number(calibration.rangeCm) <= 0) return invalid();
     }
     const sensor = structuredClone(value) as SensorConfig;

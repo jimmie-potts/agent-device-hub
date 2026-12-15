@@ -1,4 +1,4 @@
-import {settingChannels, type Binding, type ExclusionBinding, type SensorConfig} from './configuration.js';
+import {settingChannels, type Binding, type Calibration, type ExclusionBinding, type LocalCorrection, type SensorConfig} from './configuration.js';
 import {known, unknown, type PresenceObservation, type Target} from './contracts.js';
 
 export type ScalarReport = {key: number; value: unknown; missing?: boolean};
@@ -8,6 +8,21 @@ const emptyTarget = (slot: number): Target => ({slot, active: {value: unknown(),
 const clear = (target: Target): void => { target.rawMm = emptyTarget(target.slot).rawMm; target.apartmentMeters = unknown(); };
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1e9;
 const DETAILS = ['None', 'Targets Position', 'Above + Zone count', 'Above + Targets active', 'Above + Distance and Angle', 'Above + Speed and Resolution'];
+
+function weight(position: number, [start, low, high, end]: LocalCorrection['x']): number {
+  if (position <= start || position >= end) return 0;
+  if (position < low) return (position - start) / (low - start);
+  if (position > high) return (end - position) / (end - high);
+  return 1;
+}
+
+function project({tx, tz, yaw, local}: Calibration, right: number, forward: number): {x: number; z: number} {
+  const x = tx + Math.cos(yaw) * right + Math.sin(yaw) * forward;
+  const z = tz - Math.sin(yaw) * right + Math.cos(yaw) * forward;
+  if (!local) return {x, z};
+  const amount = weight(x, local.x) * weight(z, local.z);
+  return {x: x + amount * local.dx, z: z + amount * local.dz};
+}
 
 export function polygon(value: unknown): Point[] | undefined {
   if (value === '') return [];
@@ -135,9 +150,7 @@ export class Projection {
       if (exclusions.some(mask => mask.status === 'known' && inside({x: x.value, y: y.value}, mask.vertices))) { clear(target); continue; }
       if (calibration === undefined || settings === undefined || calibration.angle !== this.#settings.get(settings.angle.key)
         || calibration.upsideDown !== this.#settings.get(settings.upsideDown.key) || calibration.rangeCm !== this.#settings.get(settings.range.key)) continue;
-      const localX = x.value / 1000, forward = y.value / 1000;
-      target.apartmentMeters = known({x: calibration.tx + Math.cos(calibration.yaw) * localX + Math.sin(calibration.yaw) * forward,
-        z: calibration.tz - Math.sin(calibration.yaw) * localX + Math.cos(calibration.yaw) * forward});
+      target.apartmentMeters = known(project(calibration, x.value / 1000, y.value / 1000));
     }
   }
 }

@@ -86,7 +86,7 @@ export async function apartmentJourney(run: Journey, world: World):Promise<void>
     const view=panel(page),canvas=view.locator('canvas[data-rendered=true]'),frame=view.getByRole('combobox',{name:'Frame the apartment or a room'});
     await canvas.waitFor();
     const sensors=view.getByRole('button',{name:'Sensors',exact:true});
-    await sensors.click();
+    assert.equal(await sensors.getAttribute('aria-pressed'),'true');
     await view.getByText('Sensor details',{exact:true}).click();
     await view.getByText('No presence sensors configured or reports available.',{exact:true}).waitFor();
     await sensors.click();
