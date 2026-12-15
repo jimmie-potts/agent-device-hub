@@ -32,6 +32,7 @@ const SINGLETONS: Readonly<Record<string, string>> = {
   'bunny/core:lighting-layout': 'lighting',
   'bunny/core:playback-layout': 'playback',
   'bunny/core:home-layout': 'home',
+  'bunny/core:apartment-zones': 'apartment',
   'bunny/modules/art:art': 'art',
   'bunny/modules/companions:assistant-state': 'assistant',
   'bunny/modules/companions:coding-state': 'coding',

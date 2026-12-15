@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bunny.invalid/events/apartment-zones/2.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "revision",
+    "planId",
+    "zones"
+  ],
+  "properties": {
+    "id": {
+      "const": "apartment"
+    },
+    "revision": {
+      "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+    },
+    "planId": {
+      "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+    },
+    "zones": {
+      "$ref": "#/$defs/zones"
+    }
+  },
+  "$defs": {
+    "point": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "number",
+        "minimum": -100,
+        "maximum": 100
+      }
+    },
+    "zones": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "roomId",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+          },
+          "roomId": {
+            "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+          },
+          "start": {
+            "$ref": "#/$defs/point"
+          },
+          "end": {
+            "$ref": "#/$defs/point"
+          }
+        }
+      }
+    }
+  }
+}

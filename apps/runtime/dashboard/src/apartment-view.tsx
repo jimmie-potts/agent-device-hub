@@ -58,7 +58,7 @@ function ApartmentInspection({connection,connected,model,layout,layoutLive,devic
   const [expiredAtMs,expirePresence]=useState(0);
   const sensorLayer=useApartmentSensorLayer(model,presence,room,id=>{
     setRoom(id);setSelected(null);setView('overhead');
-  });
+  },{connection,connected,copies});
   const candidate=useMemo(()=>sensorLayer.enabled?undefined:combinedApartmentPoint(model,presence,Date.now()),
     [model,presence,sensorLayer.enabled]);
   const combined=candidate?.expiresAtMs===expiredAtMs?undefined:candidate;
@@ -156,7 +156,7 @@ function ApartmentInspection({connection,connected,model,layout,layoutLive,devic
           <button type="button" aria-label="Zoom in" disabled={failed} onClick={()=>{renderer.current?.zoom(.8);}}>+</button>
         </div>
         <div className="apartment-segment">
-          <button type="button" aria-pressed={sensorLayer.enabled} onClick={sensorLayer.toggle}>Sensors</button>
+          <button type="button" disabled={!!sensorLayer.attempt} aria-pressed={sensorLayer.enabled} onClick={sensorLayer.toggle}>Sensors</button>
         </div>
       </div>
       {sensorLayer.enabled&&<ApartmentSensorTools layer={sensorLayer} failed={failed} sensorCount={presence.sensors.length}/>}

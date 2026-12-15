@@ -146,6 +146,18 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     const kitchenX=kitchenBox.x+kitchenBox.width/2,kitchenY=kitchenBox.y+kitchenBox.height/2;
     await page.mouse.click(kitchenX-23,kitchenY+12);await page.mouse.click(kitchenX-11,kitchenY+24);
     await apartment.getByRole('button',{name:'Save zone',exact:true}).click();
+    await apartment.getByRole('button',{name:'Edit Kitchen work area',exact:true}).waitFor();
+    for(const [index,name] of ['Table','Window seat','Reading chair'].entries()){
+      await apartment.getByRole('button',{name:'Add zone',exact:true}).click();
+      await apartment.getByRole('textbox',{name:'Zone name'}).fill(name);
+      await floor.scrollIntoViewIfNeeded();
+      const dot=await target.boundingBox();assert.ok(dot);
+      const left=dot.x+dot.width/2-20-index*14,top=dot.y+dot.height/2-25;
+      await page.mouse.click(left,top);await page.mouse.click(left+10,top+10);
+      await apartment.getByRole('button',{name:'Save zone',exact:true}).click();
+      await apartment.getByRole('button',{name:'Edit '+name,exact:true}).waitFor();
+    }
+    assert.equal(await apartment.locator('[data-zone-status]').count(),5);
     await apartment.locator('[data-floor-zone=kitchen]').waitFor();
     await frame.selectOption({label:'Whole apartment'});
     await apartment.getByRole('button',{name:'Dollhouse',exact:true}).click();
@@ -212,10 +224,65 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     await apartment.getByRole('button',{name:'Edit Kitchen work area',exact:true}).waitFor();
     await studio.locator('strong').getByText('Studio · vacant',{exact:true}).waitFor();
     await capture(page,'presence-desktop.png');
+    run.step('Share edits across independent Rooms clients');
+    const mobile=await run.newContext({viewport:viewport.phone,isMobile:true,hasTouch:true});
+    try{
+      const other=await run.page(mobile,'controls'),requests=changes(other);
+      const key='bunny.rooms.floor-zones.v1:'+model.calibration.planId;
+      const local=JSON.stringify({couch:{roomId:'studio',start:[1,1],end:[2,2]}});
+      await other.addInitScript(({key,local})=>localStorage.setItem(key,local),{key,local});
+      await other.goto(world.url+'/#/rooms');await feed(other,'connected');
+      await other.getByRole('button',{name:'Sensors',exact:true}).tap();
+      const mobileButton=(name:string)=>other.getByRole('button',{name,exact:true});
+      const desktopButton=(name:string)=>apartment.getByRole('button',{name,exact:true});
+      const input=other.getByRole('textbox',{name:'Zone name'});
+      await mobileButton('Edit Reading chair').waitFor();
+      assert.equal(await other.locator('[data-zone-status]').count(),5);
+      await other.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth);
+      await mobileButton('Import Couch').tap();
+      assert.ok(await mobileButton('Save zone').isDisabled());
+      await mobileButton('Cancel').tap();assert.equal(requests.length,0);
+      await desktopButton('Edit Table').click();
+      await mobileButton('Edit Table').tap();await input.fill('Console');
+      await other.route('**/api/v2/commands/apartment-zones-set',route=>route.fulfill({
+        status:403,json:{error:{code:'forbidden',retryable:false}},
+      }),{times:1});
+      await mobileButton('Save zone').tap();
+      await other.getByText(/Your draft is still here/).waitFor();
+      assert.equal(await input.inputValue(),'Console');
+      await other.route('**/api/v2/commands/apartment-zones-set',route=>route.fulfill({status:200,json:{}}),{times:1});
+      await mobileButton('Save zone').tap();
+      await other.getByText(/Waiting for the shared copy/).waitFor();
+      assert.ok(await mobileButton('Save zone').isDisabled());
+      await mobileButton('Refresh zones').tap();
+      await other.getByText(/The shared copy is unchanged/).waitFor();
+      assert.equal(requests.length,2);
+      await mobileButton('Save zone').tap();
+      await mobileButton('Edit Console').waitFor();
+      await apartment.getByText(/Shared zones changed/).waitFor();
+      assert.ok(await desktopButton('Save zone').isDisabled());
+      await desktopButton('Cancel').click();await desktopButton('Edit Console').waitFor();
+      await mobileButton('Import Couch').tap();await input.fill('Saved seat');
+      await mobileButton('Save zone').tap();await desktopButton('Edit Saved seat').waitFor();
+      assert.equal(await other.evaluate(key=>localStorage.getItem(key),key),local);
+      await desktopButton('Edit Saved seat').click();
+      await floor.scrollIntoViewIfNeeded();
+      const label=apartment.locator('[data-floor-zone-label]').filter({hasText:'Saved seat'});
+      await label.waitFor();const point=await label.boundingBox();assert.ok(point);
+      await page.mouse.click(point.x+point.width/2-12,point.y+point.height+5);await page.mouse.click(point.x+point.width/2+12,point.y+point.height+21);
+      await desktopButton('Save zone').click();await desktopButton('Edit Saved seat').waitFor();
+      await desktopButton('Edit Saved seat').click();await desktopButton('Clear zone').click();
+      await mobileButton('Edit Saved seat').waitFor({state:'detached'});
+      await desktopButton('Edit Console').waitFor();
+      assert.equal(await other.locator('[data-zone-status]').count(),5);
+      assert.deepEqual(requests,Array(4).fill('/api/v2/commands/apartment-zones-set'));
+      assert.deepEqual(sent.slice(baseline),Array(7).fill('/api/v2/commands/apartment-zones-set'));
+    }finally{await run.closeContext(mobile);}
+
     await frame.selectOption({label:'Reading room'});
     await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]:not([hidden])').length===1);
     assert.equal(await studio.count(),0,'the restored Reading room frame hides the Studio');
-    assert.equal(sent.length,baseline,'reports, camera, loss and restart send zero new commands');
+    assert.deepEqual(sent.slice(baseline),Array(7).fill('/api/v2/commands/apartment-zones-set'));
     run.step('Open the apartment without WebGL');
     const fallback=await desktop.newPage();await fallback.addInitScript(()=>{HTMLCanvasElement.prototype.getContext=()=>null;});
     const fallbackSent=changes(fallback);await fallback.goto(world.url+'/#/rooms');await feed(fallback,'connected');
@@ -250,6 +317,7 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
   try{
     const phone=await run.page(phoneContext, 'controls'),sent=changes(phone);
     await phone.goto(world.url+'/#/rooms');await feed(phone,'connected');await openSensorLayer(phone);
+    await phone.getByRole('button',{name:'Edit Console',exact:true}).waitFor();
     await panel(phone).getByText('Studio · vacant',{exact:true}).waitFor();
     await phone.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]:not([hidden])').length===2);
     await panel(phone).locator('[data-presence-sensor=presence-b] summary').tap();
@@ -258,5 +326,5 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     await capture(phone,'presence-phone.png');
     assert.equal(sent.length,0);
   }finally{await run.closeContext(phoneContext);}
-  console.log(JSON.stringify({journey:'anonymous-apartment-presence',sources:2,combined:true,expiry:true,roomOnly:true,approximate:true,held:true,invalidCalibration:true,boundaryAmbiguous:true,sdkStale:true,reconnect:true,phone:true,zeroCommands:true,physical:false}));
+  console.log(JSON.stringify({journey:'anonymous-apartment-presence',sources:2,combined:true,expiry:true,roomOnly:true,approximate:true,held:true,invalidCalibration:true,boundaryAmbiguous:true,sdkStale:true,reconnect:true,phone:true,sharedZones:true,zeroDeviceCommands:true,physical:false}));
 }

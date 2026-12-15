@@ -120,26 +120,37 @@ data nor recalibrate, change prepared geometry or send commands.
 
 ### Requirement: Optional Rooms sensor zone layer
 
-The 3D apartment SHALL offer a sensor layer that starts hidden. The visible layer
-SHALL show Couch and Kitchen work area, drawing controls for their floor rectangles
-and a Pro 1 / Pro 2 / Both filter. The filter SHALL apply to marker visibility and
-zone status based on usable points. Map-zone status SHALL distinguish tracked
-points from absent or unavailable coordinates.
+The apartment SHALL keep Sensors hidden by default. It SHALL support operator-named floor rectangles shared by authenticated clients for the active plan. It SHALL distinguish tracked, absent and unavailable positions under the selected sensor filter without changing reported occupancy.
 
 #### Scenario: Open and filter the layer
 
-- **WHEN** the operator opens the 3D map and enables Sensors
-- **THEN** the default map reveals the layer only on request and each source filter changes marker and zone tracking cues while preserving fixture controls
+- **WHEN** the operator opens Sensors and chooses Pro 1, Pro 2 or Both
+- **THEN** markers and zone cues use the selected sources while fixture controls remain usable
 
 #### Scenario: Draw and recover a saved footprint
 
-- **WHEN** the operator selects a named zone, picks two overhead corners inside a room and saves, then reloads
-- **THEN** the browser privately retains the floor rectangle for that plan and displays it when Sensors is reopened
+- **WHEN** the operator frames a room, chooses a name, picks two opposite corners in the overhead view and saves
+- **THEN** the rectangle is available on reopening Sensors for that plan after reload
+
+#### Scenario: Edit and recover shared zones
+
+- **WHEN** an operator draws at least five uniquely named rectangles, including several in one room, and renames, redraws or removes one
+- **THEN** other connected clients see the update, unaffected zones retain their identity and the saved set survives reload and runtime restart
+
+#### Scenario: Import browser definitions
+
+- **WHEN** a browser contains valid Couch or Kitchen work area rectangles for this plan
+- **THEN** the operator can explicitly import them without changing local data or automatically overwriting a shared definition
 
 #### Scenario: Decline an unusable edit
 
-- **WHEN** the operator cancels a draw, picks an invalid rectangle, or saving fails
-- **THEN** the prior zone remains available and any corrective message appears only inside the active layer
+- **WHEN** an edit is cancelled, outside its room, stale, unauthorized or invalid
+- **THEN** no change commits and a failed draft remains available to review or discard
+
+#### Scenario: Isolate plans and uncertain outcomes
+
+- **WHEN** a plan changes or the shared copy becomes unavailable
+- **THEN** no other plan's zones appear and uncertain edits wait for a synchronized read without automatic replay
 
 ### Requirement: Approximate combined presence dot
 
