@@ -25,3 +25,20 @@ The owner and the sole writer SHALL bind a lighting request to a fresh observati
 #### Scenario: Failure after transmission
 - **WHEN** a verification is missing or mismatched after a possible write
 - **THEN** the result is uncertain, changes stay fenced through restart until an explicit Refresh, and neither client nor writer replays the edit
+
+## MODIFIED Requirements
+
+### Requirement: Preserve the active effect
+The sole Mac writer SHALL verify enrollment, firmware, active effect and stable readings before a rotation change. Pause and Resume SHALL change only the motor.
+
+#### Scenario: Pause and resume across sessions
+- **WHEN** the enrolled projector changes between supported advertisement layouts and its other settings remain unchanged
+- **THEN** each explicit operation uses distinct consecutive sequences and verifies all seven fields after one write
+
+#### Scenario: Manual control
+- **WHEN** another setting changes outside a verified Apply or the previous motor is unknown
+- **THEN** resume refuses without a write and releases the connection
+
+#### Scenario: Unqualified target
+- **WHEN** identity is ambiguous, the firmware is unsupported or another client holds the connection
+- **THEN** the helper makes no control write

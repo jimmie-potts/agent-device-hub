@@ -46,7 +46,8 @@ The SDK carries `blisslights-work` to the Mac and returns
 `blisslights-result` on the same trace. The runtime publishes
 `device/2.1` and `blisslights-state`. The 2.1 result and state schemas carry
 all seven settings. Apply uses the 2.1 control and work schemas. Only
-the runtime supplies the expected settings and observation time. State 2.2
+the runtime supplies the expected settings and observation time. A new
+helper must supply a fresh observation before it accepts Apply. State 2.2
 also carries the previous layers for manual selection. Install the runtime
 before the matching Mac helper.
 The runtime accepts 2.0 results and keeps older readings rotation-only

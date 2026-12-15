@@ -91,7 +91,7 @@ export type WorldOptions = {
   coding?: boolean;
   /** Synthetic browser qualification only; never a real voice or installed receipt. */
   speech?: boolean;
-  blisslights?: true | 'lost-reply' | 'dark';
+  blisslights?: true | 'lost-reply' | 'dark' | ReturnType<typeof simulatedProjector>;
   microduck?:boolean;
   microduckVendor?:boolean;
   microduckTransport?:MicroDuckTransport;
@@ -395,7 +395,7 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
       ...(options.presence===true?[createPresenceModule({native:presence.native})]:[]),
       core = createCoreModule(coreOptions), ...(options.artSchedule === undefined ? [] : [createWeatherModule({fetch: clock => url => Promise.resolve(
         url.includes('/points/') ? weatherJson(pointsBody()) : url.includes('/alerts/') ? weatherJson(alertsBody())
-          : weatherJson(hourlyBody(clock.now(), [{shortForecast: 'Sunny', precipitation: 0}, {shortForecast: 'Chance Rain Showers', precipitation: 40}], clock.now() - 1000)))})]), ...(options.art === true ? [createArtModule({providers: artProviders})] : []), ...(options.blisslights !== undefined ? [createSkyLite(simulatedProjector(options.blisslights === 'lost-reply', options.blisslights === 'dark'))] : []), ...(options.microduck===true?[options.microduckVendor===true?createMicroDuckModule():createMicroDuckModule({transport:options.microduckTransport??microduck})]:[]), ...(options.reachy===true?[createReachyModule({transport:reachyTransport})]:[]), ...(options.tidbyt === true ? [createTidbytModule({transport: options.tronbyt?.fetch ?? new SimulatedCloud().fetch})] : []), ...(options.wemo === true ? [createWemoModule({transport: plug => {
+          : weatherJson(hourlyBody(clock.now(), [{shortForecast: 'Sunny', precipitation: 0}, {shortForecast: 'Chance Rain Showers', precipitation: 40}], clock.now() - 1000)))})]), ...(options.art === true ? [createArtModule({providers: artProviders})] : []), ...(options.blisslights !== undefined ? [createSkyLite(typeof options.blisslights === 'object' ? options.blisslights : simulatedProjector(options.blisslights === 'lost-reply', options.blisslights === 'dark'))] : []), ...(options.microduck===true?[options.microduckVendor===true?createMicroDuckModule():createMicroDuckModule({transport:options.microduckTransport??microduck})]:[]), ...(options.reachy===true?[createReachyModule({transport:reachyTransport})]:[]), ...(options.tidbyt === true ? [createTidbytModule({transport: options.tronbyt?.fetch ?? new SimulatedCloud().fetch})] : []), ...(options.wemo === true ? [createWemoModule({transport: plug => {
         const transport = wemo.transport(plug.id);
         let awaitingRead = false;
         return {

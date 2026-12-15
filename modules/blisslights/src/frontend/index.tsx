@@ -33,6 +33,7 @@ function restriction(settings: Settings): string {
 function Page({context}: {context: FrontendContext}): React.JSX.Element {
   const {api, connected, ui: {Command}} = context;
   const [view, setView] = useState<{api: FrontendContext['api']; state: State}>();
+  const [lastEdit, setLastEdit] = useState<string>();
   const [reads, setReads] = useState(() => [crypto.randomUUID()]);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -55,6 +56,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
   const state = connected && view?.api === api ? view.state : undefined;
   const reading = state?.reading;
   const settings = reading?.settings;
+  const editKey = 'module:blisslights:lighting:' + state?.generation.epoch + ':' + state?.observationRevision;
   const age = reading ? now - reading.observedAtMs : 0;
   const stale = age >= freshMs || age < 0;
   const ready = Boolean(state && context.control && context.operationsLive && !state.pending);
@@ -64,6 +66,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
   function send(command: FrontendCommand, request: Action | Edit) {
     const action = typeof request === 'string' ? request : request.action;
     if (!ready || !state || command.locked || (action !== 'refresh' && !fresh)) return;
+    if (action === 'apply') setLastEdit(editKey);
     const attempt = command.run({family: 'blisslights-control', target, requestId: crypto.randomUUID(),
       data: {...(typeof request === 'string' ? {action} : request), expectedConfigurationRevision: state.configurationRevision, expectedGeneration: state.generation}});
     // A refresh has no effect. Keep its receipt while allowing a new explicit read even if HTTP lost the first one.
@@ -102,12 +105,13 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
       </>}</Command>
     </div>
     {state && settings && editable(settings) && current &&
-      <Command context={context} target={target}
-        attemptKey={'module:blisslights:lighting:' + state.generation.epoch + ':' + state.observationRevision}>{command => <>
-        <LightingEditor key={state.generation.epoch + ':' + state.observationRevision} settings={settings}
-          previous={state.previous} disabled={!fresh || command.locked} apply={lighting => send(command, {action: 'apply', lighting})}/>
-        {command.requestId !== undefined && <span role="status">{command.text}</span>}
-      </>}</Command>}
+      <Command context={context} target={target} attemptKey={editKey}>{command =>
+        <LightingEditor key={editKey} settings={settings} previous={state.previous} disabled={!fresh || command.locked}
+          apply={lighting => send(command, {action: 'apply', lighting})}/>
+      }</Command>}
+    {lastEdit !== undefined && <Command context={context} target={target} attemptKey={lastEdit}>{command =>
+      command.requestId !== undefined && <p role="status">Last Apply · {command.text}</p>
+    }</Command>}
     {current && reading?.settings && reading.rotation !== 'unknown' && !editable(reading.settings) &&
       <p>Lighting changes require a verified brightness level from 1 to 3.</p>}
     <p>{state?.pending === true ? 'Checking the projector…' : 'Refresh to check the current effect. Close the BlissLights app if the projector is busy.'}</p>

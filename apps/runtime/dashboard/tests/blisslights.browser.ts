@@ -1,7 +1,31 @@
+import {simulatedProjector} from '@jimmie-potts/blisslights';
 import {expect} from 'playwright/test';
 import {runJourney, viewport} from './journey-runner.ts';
 import {changes, feed} from './harness.ts';
 import {worldClock} from './world-clock.ts';
+
+const manual = simulatedProjector();
+await runJourney('Sky Lite manual override', {blisslights: manual}, async (run, world) => {
+  const context = await run.newContext({viewport: viewport.phone});
+  const page = await run.page(context, 'controls');
+  const sent = changes(page);
+  await page.goto(world.url + '/#/module/blisslights/controls');
+  await feed(page, 'connected');
+  const panel = page.getByRole('region', {name: 'Projector controls'});
+  const button = (name: string) => panel.getByRole('button', {name, exact: true});
+  run.step('Change the physical mix before applying a draft');
+  await button('Refresh').click();
+  await button('Stars only').click();
+  manual.act({device: 'sky-lite', action: 'manual-change'});
+  await button('Apply').click();
+  await expect(panel).toContainText('invalid-state');
+  await expect(button('Apply')).toHaveCount(0);
+  expect(manual.state().writes).toBe(0);
+  await button('Refresh').click();
+  await expect(panel.getByLabel('Nebula color')).toHaveValue('#0c1400');
+  await expect(button('Apply')).toBeDisabled();
+  expect(sent.length).toBe(3);
+});
 
 const clock = worldClock();
 await runJourney('Sky Lite rotation', {clock, blisslights: true}, async (run, world) => {
@@ -99,8 +123,18 @@ await runJourney('Sky Lite lighting draft', {blisslights: true}, async (run, wor
   const brightness = panel.getByLabel('Overall brightness');
   const applied = async (levels: string[]) => {
     const before = sent.length;
+    const sentEdit = page.waitForRequest(request => request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/v2/commands/blisslights-control');
     await button('Apply').click();
+    const request = await sentEdit;
+    const traceId = request.headers().traceparent?.split('-')[1];
+    const {requestId} = request.postDataJSON() as {requestId: string};
+    expect(traceId).toMatch(/^[a-f0-9]{32}$/);
     await expect(panel.locator('dd')).toHaveText(levels);
+    for (const event of ['command.queued', 'command.completed']) {
+      const record = world.logs.find(log => log.event_name === event && log.attributes['bunny.request.id'] === requestId);
+      expect(record?.trace_id).toBe(traceId);
+    }
     await expect(button('Apply')).toBeDisabled();
     expect(sent.length).toBe(before + 1);
   };

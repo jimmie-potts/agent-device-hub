@@ -1,6 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {InProcessBus} from '@jimmie-potts/sdk';
+import {helper, lightingWork, owner, resultKey, schema, target, workKey, type Report} from '../src/contract.js';
+import {serveWriter} from '../src/link.js';
 import {Rotation, type Projector} from '../src/rotation.js';
 import {selectTarget, sequence} from '../src/mac/protocol.js';
 
@@ -222,4 +225,43 @@ void test('a verified layer change while paused keeps the original speed for exp
   assert.ok('resumable' in result && result.resumable);
   await start().run('resume', 'resume', 200);
   assert.deepEqual(light.fields, [11,23,0,0,139,2,0]);
+});
+
+void test('a reading exactly two minutes old expires before the command deadline', async () => {
+  const {writer, light} = fixture();
+  light.now = 120090;
+  light.fields[5] = 2;
+  assert.deepEqual(await writer.run('old', work, 130000), {code: 'expired'});
+  assert.equal(light.writes.length, 0);
+});
+
+void test('a replacement helper with identical fields requires its own observation', async t => {
+  const bus = new InProcessBus(), module = bus.connect(owner), mac = bus.connect(helper);
+  const first = fixture(), second = fixture();
+  first.light.fields[5] = second.light.fields[5] = 2;
+  second.light.now = 102;
+  t.after(async () => {await mac.close(); await module.close(); first.db.close(); second.db.close();});
+  const reports: Report[] = [];
+  await module.subscribe<Report>(resultKey, message => {reports.push(message.data);});
+  const request = async (requestId: string, observedAtMs?: number) => {
+    const prior = reports.length;
+    const reply = await module.request(workKey, {subject: target, type: 'org.bunny.blisslights.work.requested',
+      dataschema: observedAtMs === undefined ? schema('blisslights-work') : lightingWork,
+      data: observedAtMs === undefined ? {action: 'refresh'} : {...work, observedAtMs}}, {requestId, timeoutMs: 2000});
+    if (reply.status === 'accepted') {
+      for (let i = 0; i < 100 && reports.length === prior; i++) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(reports.length, prior + 1);
+    }
+    return reply.status;
+  };
+  const original = await serveWriter(mac, first.writer, Date.now);
+  await request('original');
+  await original.close();
+  await serveWriter(mac, second.writer, Date.now);
+  assert.equal(await request('stale', 100), 'rejected');
+  assert.equal(second.light.reads, 0);
+  assert.equal(second.light.writes.length, 0);
+  assert.equal(await request('current'), 'accepted');
+  assert.equal(await request('apply', 102), 'accepted');
+  assert.deepEqual(second.light.writes, [[11,23,0,0,139,2,0]]);
 });

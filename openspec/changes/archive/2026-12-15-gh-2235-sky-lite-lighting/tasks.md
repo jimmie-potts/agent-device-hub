@@ -6,4 +6,4 @@
 ## 2. Operator experience
 
 - [x] 2.1 Verify RGB, brightness, stars, layer switching and missing prior values with an explicit Apply in a disposable browser.
-- [ ] 2.2 Check the documented limits, source validation and preserved rotation behavior. Keep physical and installed evidence separate.
+- [x] 2.2 Check the documented limits, source validation and preserved rotation behavior. Keep physical and installed evidence separate.

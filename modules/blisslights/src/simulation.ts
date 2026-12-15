@@ -39,7 +39,7 @@ const session = {
   identify: () => Promise.resolve({type: 104, firmware: 'v001.13'}),
   close: () => Promise.resolve(),
 };
-export const simulatedProjector = (loseFirstReadback = false, dark = false): Projector =>
+export const simulatedProjector = (loseFirstReadback = false, dark = false): Projector & Pick<SimulatedProjector, 'act' | 'state'> =>
   new SimulatedProjector(loseFirstReadback, dark);
 
 function remote(link: DeviceLink): Projector {
