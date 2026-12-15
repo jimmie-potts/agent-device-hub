@@ -169,3 +169,57 @@ void test('refresh rejects malformed settings and cannot recreate a saved speed 
   }
   assert.equal(light.writes.length, 1);
 });
+
+void test('one lighting edit preserves motion and verifies all channels before releasing', async () => {
+  const {writer, light} = fixture();
+  light.fields[5] = 2;
+  const expected = {...sample(139), brightness: 2};
+  const lighting = {red: 0, green: 128, blue: 255, stars: 42, brightness: 3};
+  const edit = {action: 'apply' as const, expected, lighting, observedAtMs: 90};
+  const result = await writer.run('color', edit, 200);
+  assert.deepEqual(result, {rotation: 'rotating', resumable: false, observedAtMs: 100, settings: {...expected, ...lighting}});
+  assert.deepEqual(light.writes, [[0,128,255,42,139,3,0]]);
+  assert.equal(light.reads, 3);
+  assert.equal(light.releases, 1);
+  assert.deepEqual(await writer.run('second', edit, 200), {code: 'invalid-state'});
+  assert.equal(light.writes.length, 1);
+});
+
+const baseline = {...sample(139), brightness: 2};
+const draft = {red: 11, green: 23, blue: 0, stars: 0, brightness: 2};
+const work = {action: 'apply' as const, expected: baseline, lighting: draft, observedAtMs: 90};
+void test('lighting refuses stale edits, inactive effects, unchanged settings and unsafe levels before writing', async () => {
+  for (const change of [{expected: {...baseline, motor: 9}}, {observedAtMs: 101}, {observedAtMs: -120000},
+    ...[{red: 0, green: 0}, {brightness: 0}, {brightness: 4}, {stars: 42}, {blue: 256}, {stars: 0.5}]
+      .map(fields => ({lighting: {...draft, ...fields}}))]) {
+    const {writer, light} = fixture();
+    light.fields[5] = 2;
+    const answer = await writer.run('unsafe', {...work, ...change}, 200);
+    assert.ok('code' in answer);
+    assert.equal(light.writes.length, 0);
+  }
+});
+
+void test('lighting never retries after a mismatch or lost readback, even after restart', async () => {
+  for (const fault of ['lost', 'changed'] as const) {
+    const {writer, light, start} = fixture();
+    light.fields[5] = 2;
+    light[fault] = true;
+    assert.deepEqual(await writer.run('edit', work, 200), {code: 'uncertain-result'});
+    const restarted = start();
+    assert.deepEqual(await restarted.run('edit', work, 200), {code: 'duplicate-conflict'});
+    assert.deepEqual(await restarted.run('another', work, 200), {code: 'invalid-state'});
+    assert.equal(light.writes.length, 1);
+    assert.equal(light.occupied, false);
+  }
+});
+
+void test('a verified layer change while paused keeps the original speed for explicit resume', async () => {
+  const {writer, light, start} = fixture();
+  light.fields[5] = 2;
+  await writer.run('pause', 'pause', 200);
+  const result = await writer.run('layer', {...work, expected: {...baseline, motor: 0}}, 200);
+  assert.ok('resumable' in result && result.resumable);
+  await start().run('resume', 'resume', 200);
+  assert.deepEqual(light.fields, [11,23,0,0,139,2,0]);
+});

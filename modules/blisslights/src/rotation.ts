@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {rotationOf, type Action, type Result, type Settings} from './contract.js';
+import {bytes, edited, freshMs, rotationOf, sameEffect, type LightingWork, type Action, type Result, type Settings} from './contract.js';
 
 export interface Session {
   identify(): Promise<{type: number; firmware: string}>;
@@ -46,7 +46,7 @@ export class Rotation {
     return undefined;
   }
 
-  async run(id: string, action: Action, deadline: number): Promise<Result> {
+  async run(id: string, action: Action | LightingWork, deadline: number): Promise<Result> {
     if (this.#busy) return {code: 'unavailable'};
     this.#busy = true;
     let session: Session | undefined;
@@ -61,7 +61,7 @@ export class Rotation {
       const model = await session.identify();
       if (model.type !== 0x68 || model.firmware !== 'v001.13') return {code: 'invalid-state'};
       const fields = await session.read();
-      const settings = settingsOf(fields);
+      let settings = settingsOf(fields);
       if (!settings || rotationOf(settings) === 'unknown') {
         this.db.exec('UPDATE rotation SET motor=NULL, fingerprint=NULL');
         if (!settings || action !== 'refresh') return {code: 'invalid-state'};
@@ -69,33 +69,46 @@ export class Rotation {
       const prior = this.#prior(fields);
       if (action !== 'refresh') {
         const fresh = await session.read();
-        if (!same(fields, fresh)) {
+        if (!complete(fresh) || !same(fields, fresh)) {
           this.db.exec('UPDATE rotation SET motor=NULL, fingerprint=NULL');
           return {code: 'invalid-state'};
         }
-        const motor = fresh[4];
-        const desired = action === 'pause' ? 0 : prior;
-        if (desired === undefined || motor === undefined || (action === 'pause' && motor === 0)) return {code: 'invalid-state'};
-        if (expired()) return {code: 'expired'};
+        const next = {...settings};
+        if (typeof action === 'object') {
+          if (action.action !== 'apply' || !sameEffect(settings, action.expected)) return {code: 'invalid-state'};
+          const change = edited(settings, action.lighting);
+          if (!change) return {code: 'invalid-state'};
+          Object.assign(next, change);
+        } else {
+          const motor = action === 'pause' ? 0 : prior;
+          if (motor === undefined || motor === settings.motor) return {code: 'invalid-state'};
+          next.motor = motor;
+        }
+        const desired = bytes(next);
+        const stale = () => typeof action === 'object' &&
+          (!Number.isSafeInteger(action.observedAtMs) || action.observedAtMs < 0 ||
+            action.observedAtMs > this.now() || this.now() - action.observedAtMs >= freshMs);
+        if (expired() || stale()) return {code: 'expired'};
         // Commit the uncertainty fence before the only possible control write.
         if (action === 'pause') {
-          this.db.prepare('UPDATE rotation SET motor=?, fingerprint=?, interrupted=1').run(motor, this.#digest(fresh));
+          this.db.prepare('UPDATE rotation SET motor=?, fingerprint=?, interrupted=1').run(settings.motor, this.#digest(fresh));
         } else this.db.exec('UPDATE rotation SET interrupted=1');
-        fresh[4] = desired;
-        if (expired()) return {code: 'expired'};
+        if (expired() || stale()) return {code: 'expired'};
         possible = true;
-        await session.write(fresh);
+        await session.write(desired);
         const verified = await session.read();
-        if (!same(fresh, verified)) {
+        if (!complete(verified) || !same(desired, verified)) {
           this.db.exec('UPDATE rotation SET motor=NULL, fingerprint=NULL');
           return {code: 'uncertain-result'};
         }
         if (expired()) return {code: 'uncertain-result'};
-        fields[4] = desired;
-        settings.motor = desired;
+        // Keep the private resume speed only for a verified edit of our own paused effect.
+        if (typeof action === 'object' && prior !== undefined)
+          this.db.prepare('UPDATE rotation SET fingerprint=?').run(this.#digest(verified));
+        settings = next;
       }
       if (expired()) return {code: possible ? 'uncertain-result' : 'expired'};
-      const resumable = this.#prior(fields) !== undefined;
+      const resumable = this.#prior(bytes(settings)) !== undefined;
       this.db.exec('UPDATE rotation SET interrupted=0');
       return {rotation: rotationOf(settings), settings, resumable, observedAtMs: this.now()};
     } catch {
