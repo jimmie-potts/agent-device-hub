@@ -4,6 +4,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
+import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import {InProcessBus} from '@jimmie-potts/sdk';
 import {ModuleHarness} from '@jimmie-potts/sdk/testing';
 import {controlKey, helper, schema, settingsResult, settingsState, target, workKey, type Action, type State} from '../src/contract.js';
@@ -78,5 +79,84 @@ void test('only the assigned writer can report a result and restart never replay
   const answer = await send('refresh', 'full');
   assert.equal(answer.status, 'rejected');
   assert.equal(work, 3);
+  assert.deepEqual(host.failures, []);
+});
+
+void test('Apply binds work to the observed effect and trace, remembers layers and fences an incorrect verification', async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'bliss-edit-'));
+  const bus = new InProcessBus(), core = bus.connect('bunny/core'), mac = bus.connect(helper);
+  const host = new ModuleHarness(createModule(), {stateDir, bus, section: {configurationRevision: 1}});
+  t.after(async () => {await host.stop(); await mac.close(); await core.close(); await rm(stateDir, {recursive: true, force: true});});
+  let state: State | undefined;
+  const initial = {red: 100, green: 10, blue: 0, stars: 255, brightness: 2, motor: 8, breathing: 0};
+  let physical = initial;
+  const layer = {red: 0, green: 0, blue: 0, stars: 255, brightness: 2};
+  const seen: string[] = [];
+  const traces: string[] = [];
+  await core.subscribe<State>('bunny.state.blisslights-state.*', message => {state = message.data;});
+  let lastOutcome: unknown;
+  await core.subscribe('bunny.event.blisslights-control.*', message => {
+    lastOutcome = message.data;
+    traces.push(message.traceparent.slice(3, 35));
+  });
+  await mac.respond<{action: string; expected?: object; lighting?: object; observedAtMs?: number}>(workKey, async command => {
+    const {requestId, action, expected, lighting, observedAtMs} = command.data;
+    seen.push(requestId);
+    traces.push(command.traceparent.slice(3, 35));
+    if (requestId === 'replacement') return errorBody('invalid-state');
+    if (action === 'apply') {
+      assert.match(command.dataschema, /blisslights-work\/2\.1$/);
+      assert.deepEqual(expected, physical);
+      assert.equal(observedAtMs, state?.reading?.observedAtMs);
+      if (requestId === 'stars') assert.deepEqual(lighting, layer);
+      physical = {...physical, ...lighting};
+      if (requestId === 'wrong') physical.motor++;
+    }
+    await mac.publish('bunny.event.blisslights-result.sky-lite', {kind: 'occurrence', subject: target,
+      type: 'org.bunny.blisslights.result.reported', dataschema: settingsResult,
+      data: {requestId, result: {rotation: 'rotating', settings: physical, resumable: false, observedAtMs: Date.now()}}}, {parent: command});
+    return {status: 'accepted'};
+  });
+  const send = (requestId: string, lighting?: object, expectedGeneration = state?.generation, version = lighting ? '2.1' : '2.0') =>
+    core.request(controlKey, {type: 'org.bunny.blisslights.control.requested', subject: target,
+      dataschema: 'https://bunny.invalid/events/blisslights-control/' + version,
+      data: {...(lighting ? {action: 'apply', lighting} : {action: 'refresh'}), expectedGeneration,
+        expectedConfigurationRevision: 1}}, {requestId, timeoutMs: 2000});
+  async function settled(count: number) {
+    for (let i = 0; i < 300 && (!state || state.pending || traces.length < count * 2); i++) await wait(10);
+    assert.equal(traces.length, count * 2);
+    assert.equal(traces.at(-2), traces.at(-1));
+    assert.equal(state?.pending, false);
+  }
+  await host.start();
+  await settled(0);
+  assert.equal((await send('read')).status, 'accepted');
+  await settled(1);
+  const prior = state?.generation;
+  for (const [index, fields] of [{stars: 0}, {brightness: 0}, {brightness: 4}, {red: -1}, {motor: 0}].entries())
+    assert.equal((await send('bad-' + index, {...layer, ...fields})).status, 'rejected');
+  assert.equal((await send('old', layer, prior, '2.0')).status, 'rejected');
+  assert.equal((await send('stars', layer)).status, 'accepted');
+  await settled(2);
+  assert.deepEqual(state?.reading?.settings, {...initial, ...layer});
+  assert.deepEqual(state?.previous, {red: 100, green: 10, blue: 0, stars: 255});
+  assert.equal((await send('stale', {...layer, red: 128}, prior)).status, 'rejected');
+  physical = {...physical, stars: 128};
+  assert.equal((await send('external')).status, 'accepted');
+  await settled(3);
+  assert.equal(state?.previous, undefined);
+  assert.equal((await send('replacement', layer)).status, 'accepted');
+  await settled(4);
+  assert.deepEqual(lastOutcome, {requestId: 'replacement', result: 'failed', evidence: 'none',
+    error: {code: 'invalid-state', retryable: false}});
+  assert.equal(state?.available, false);
+  assert.equal(state?.uncertain, false);
+  assert.equal((await send('check')).status, 'accepted');
+  await settled(5);
+  assert.equal((await send('wrong', layer)).status, 'accepted');
+  await settled(6);
+  assert.equal(state?.uncertain, true);
+  assert.equal((await send('blocked', layer)).status, 'rejected');
+  assert.deepEqual(seen, ['read', 'stars', 'external', 'replacement', 'check', 'wrong']);
   assert.deepEqual(host.failures, []);
 });

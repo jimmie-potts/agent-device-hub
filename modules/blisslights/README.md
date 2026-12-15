@@ -1,6 +1,6 @@
-# Sky Lite rotation
+# Sky Lite controls
 
-Open **Lighting → BlissLights → Sky Lite rotation** and choose **Refresh**.
+Open **Lighting → BlissLights → Sky Lite controls** and choose **Refresh**.
 Refresh reads the projector once without changing it. The page shows red,
 green, blue, stars, motor, brightness and breathing together with their age.
 These are raw values from 0 to 255. A dark effect or a missed reading cannot
@@ -10,9 +10,30 @@ last known values until the next successful refresh.
 If all light channels are zero, brightness is zero or breathing is active,
 the page reports rotation as unknown and disables both rotation controls.
 
+## Lighting
+
+Start with a fresh, steady effect at brightness level 1, 2 or 3.
+Choose a **Nebula color**, **Overall brightness** or **Star intensity**.
+The projector determines the star color. The intensity scale uses raw values.
+It does not measure perceived brightness.
+
+**Stars only**, **Nebula only** and **Both** edit the draft. Choose a color
+or a positive star intensity when a previous value is unknown. Turning off
+both layers or setting brightness to zero is unavailable. Neither is a
+verified way to switch off the projector.
+
+Choose **Apply** once. The writer compares two fresh readings with the
+starting effect, sends one change and checks all seven settings. A successful
+change preserves the motor, breathing and any channel you left alone.
+Refresh discards unsent edits. A changed reading, missed verification or
+runtime restart can discard earlier layer values. Check the projector and
+refresh before deciding what to do next.
+
+## Rotation
+
 **Pause rotation** saves the motor speed privately. **Resume rotation** uses
-that speed only if the same effect is still paused. A change in color, stars,
-brightness or breathing invalidates the saved speed. Use the physical button
+that speed only if the same effect is still paused. A verified Apply keeps the
+saved speed. An external change to the other settings invalidates it. Use the physical button
 or the vendor app if the page cannot resume. After a lost reply, check the
 projector and refresh. The helper never schedules a restore or retries a write.
 
@@ -24,7 +45,11 @@ the enrollment. The page uses the tracked `blisslights-control` family.
 The SDK carries `blisslights-work` to the Mac and returns
 `blisslights-result` on the same trace. The runtime publishes
 `device/2.1` and `blisslights-state`. The 2.1 result and state schemas carry
-all seven settings. Install the runtime before the matching Mac helper.
+all seven settings. Apply uses the 2.1 control and work schemas. Only
+the runtime supplies the expected settings and observation time. A new
+helper must supply a fresh observation before it accepts Apply. State 2.2
+also carries the previous layers for manual selection. Install the runtime
+before the matching Mac helper.
 The runtime accepts 2.0 results and keeps older readings rotation-only
 until a 2.1 reading replaces them. Only the Mac talks to Bluetooth.
 
@@ -52,8 +77,9 @@ all of the following privately, with the phone app disconnected.
 
 Each operation releases its connection. The helper refuses a busy or ambiguous
 target, uses type `0x68` and firmware `v001.13`, and requires an active,
-non-breathing effect for changes. It sends the six current lighting fields unchanged with
-the new motor value, then compares a fresh reply with all seven fields.
+non-breathing effect for changes. Rotation changes only the motor. Apply changes
+only the requested lighting fields. Both compare a fresh reply with all
+seven intended values.
 The private database holds consumed request IDs, a recovery flag, the motor
 and a digest of the remaining fields bound to enrollment.
 
@@ -61,8 +87,10 @@ and a digest of the remaining fields bound to enrollment.
 
 See [Sky Lite checks](../../docs/development.md#sky-lite-rotation-checks).
 Simulation uses the same writer and SDK messages with a synthetic projector.
-Only an authorized installed exercise can verify discovery, phone handoff,
-physical pause and resume. Do not run the helper for source checks.
+Qualify each lighting operation on the enrolled model and firmware before
+enabling it in a deployment. Record visual observations separately from
+numeric readback. A matching reply cannot verify perceived brightness,
+physical movement or availability to the phone. Do not run the helper for source checks.
 
 [Protocol reference](https://github.com/vik-pfqld/blisslights-telink-ha/tree/4469d77d5ca6d1780b487c1f05428aff3bc23a82)
 and [license](../../apps/blisslights-mac/NOTICE).

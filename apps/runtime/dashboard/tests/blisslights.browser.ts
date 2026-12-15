@@ -1,7 +1,31 @@
+import {simulatedProjector} from '@jimmie-potts/blisslights';
 import {expect} from 'playwright/test';
 import {runJourney, viewport} from './journey-runner.ts';
 import {changes, feed} from './harness.ts';
 import {worldClock} from './world-clock.ts';
+
+const manual = simulatedProjector();
+await runJourney('Sky Lite manual override', {blisslights: manual}, async (run, world) => {
+  const context = await run.newContext({viewport: viewport.phone});
+  const page = await run.page(context, 'controls');
+  const sent = changes(page);
+  await page.goto(world.url + '/#/module/blisslights/controls');
+  await feed(page, 'connected');
+  const panel = page.getByRole('region', {name: 'Projector controls'});
+  const button = (name: string) => panel.getByRole('button', {name, exact: true});
+  run.step('Change the physical mix before applying a draft');
+  await button('Refresh').click();
+  await button('Stars only').click();
+  manual.act({device: 'sky-lite', action: 'manual-change'});
+  await button('Apply').click();
+  await expect(panel).toContainText('invalid-state');
+  await expect(button('Apply')).toHaveCount(0);
+  expect(manual.state().writes).toBe(0);
+  await button('Refresh').click();
+  await expect(panel.getByLabel('Nebula color')).toHaveValue('#0c1400');
+  await expect(button('Apply')).toBeDisabled();
+  expect(sent.length).toBe(3);
+});
 
 const clock = worldClock();
 await runJourney('Sky Lite rotation', {clock, blisslights: true}, async (run, world) => {
@@ -20,7 +44,7 @@ await runJourney('Sky Lite rotation', {clock, blisslights: true}, async (run, wo
   await expect(button('Pause rotation')).toBeDisabled();
   await button('Refresh').click();
   await expect(panel).toContainText('Rotating');
-  const values = ['44', '20', '0', '7', '135', '33', '0'];
+  const values = ['44', '20', '0', '7', '135', '2', '0'];
   await expect(panel.locator('dt')).toHaveText(['Red', 'Green', 'Blue', 'Stars', 'Motor', 'Brightness', 'Breathing']);
   await expect(panel.locator('dd')).toHaveText(values);
   expect(sent).toHaveLength(1);
@@ -34,7 +58,7 @@ await runJourney('Sky Lite rotation', {clock, blisslights: true}, async (run, wo
   run.step('Pause and resume the same effect');
   await button('Pause rotation').click();
   await expect(panel).toContainText('Paused');
-  await expect(panel.locator('dd')).toHaveText(['44', '20', '0', '7', '0', '33', '0']);
+  await expect(panel.locator('dd')).toHaveText(['44', '20', '0', '7', '0', '2', '0']);
   await button('Resume rotation').click();
   await expect(panel).toContainText('Rotating');
   run.step('Let the reading age and refresh again');
@@ -58,14 +82,14 @@ await runJourney('Sky Lite lost reply', {blisslights: 'lost-reply'}, async (run,
   run.step('Lose the reply to a single pause');
   await button('Refresh').click();
   await button('Pause rotation').click();
-  await expect(panel).toContainText('Rotation may have changed');
+  await expect(panel).toContainText('Projector settings may have changed');
   await expect(panel).toContainText('Last reading');
-  await expect(panel.locator('dd')).toHaveText(['44', '20', '0', '7', '135', '33', '0']);
+  await expect(panel.locator('dd')).toHaveText(['44', '20', '0', '7', '135', '2', '0']);
   await expect(button('Resume rotation')).toBeDisabled();
   run.step('Observe the paused projector and resume only on request');
   await button('Refresh').click();
   await expect(panel).toContainText('Paused');
-  await expect(panel.locator('dd')).toHaveText(['44', '20', '0', '7', '0', '33', '0']);
+  await expect(panel.locator('dd')).toHaveText(['44', '20', '0', '7', '0', '2', '0']);
   await expect(button('Resume rotation')).toBeEnabled();
   await button('Resume rotation').click();
   await expect(panel).toContainText('Rotating');
@@ -80,8 +104,96 @@ await runJourney('Sky Lite inactive settings', {blisslights: 'dark'}, async (run
   const panel = page.getByRole('region', {name: 'Projector controls'});
   await panel.getByRole('button', {name: 'Refresh'}).click();
   await expect(panel).toContainText('No light channels are active');
-  await expect(panel.locator('dd')).toHaveText(['0', '0', '0', '0', '135', '33', '0']);
+  await expect(panel.locator('dd')).toHaveText(['0', '0', '0', '0', '135', '2', '0']);
   await expect(panel.getByRole('button', {name: 'Pause rotation'})).toBeDisabled();
   await expect(panel.getByRole('button', {name: 'Resume rotation'})).toBeDisabled();
   expect(sent).toHaveLength(1);
+});
+
+await runJourney('Sky Lite lighting draft', {blisslights: true}, async (run, world) => {
+  const context = await run.newContext({viewport: viewport.phone});
+  const page = await run.page(context, 'controls');
+  const sent = changes(page);
+  await page.goto(world.url + '/#/module/blisslights/controls');
+  await feed(page, 'connected');
+  const panel = page.getByRole('region', {name: 'Projector controls'});
+  const button = (name: string) => panel.getByRole('button', {name, exact: true});
+  const color = panel.getByLabel('Nebula color');
+  const stars = panel.getByLabel('Star intensity');
+  const brightness = panel.getByLabel('Overall brightness');
+  const applied = async (levels: string[]) => {
+    const before = sent.length;
+    const sentEdit = page.waitForRequest(request => request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/v2/commands/blisslights-control');
+    await button('Apply').click();
+    const request = await sentEdit;
+    const traceId = request.headers().traceparent?.split('-')[1];
+    const {requestId} = request.postDataJSON() as {requestId: string};
+    expect(traceId).toMatch(/^[a-f0-9]{32}$/);
+    await expect(panel.locator('dd')).toHaveText(levels);
+    for (const event of ['command.queued', 'command.completed']) {
+      const record = world.logs.find(log => log.event_name === event && log.attributes['bunny.request.id'] === requestId);
+      expect(record?.trace_id).toBe(traceId);
+    }
+    await expect(button('Apply')).toBeDisabled();
+    expect(sent.length).toBe(before + 1);
+  };
+  run.step('Draft a color and brightness without sending to the projector');
+  await button('Refresh').click();
+  await expect(color).toHaveValue('#2c1400');
+  await expect(button('Apply')).toBeDisabled();
+  await color.fill('#0080ff');
+  await brightness.selectOption('3');
+  expect(sent.length).toBe(1);
+  await applied(['0', '128', '255', '7', '135', '3', '0']);
+  run.step('Switch layers without losing a known mix');
+  await stars.fill('128');
+  await button('Stars only').click();
+  await applied(['0', '0', '0', '128', '135', '3', '0']);
+  await stars.fill('0');
+  await expect(button('Apply')).toBeDisabled();
+  await expect(panel).toContainText('Keep at least one light');
+  await button('Both').click();
+  await applied(['0', '128', '255', '128', '135', '3', '0']);
+  await button('Nebula only').click();
+  await applied(['0', '128', '255', '0', '135', '3', '0']);
+  await page.reload();
+  await feed(page, 'connected');
+  await button('Both').click();
+  await applied(['0', '128', '255', '128', '135', '3', '0']);
+  run.step('Refresh replaces an unsent draft');
+  await color.fill('#ff0000');
+  await button('Refresh').click();
+  await expect(color).toHaveValue('#0080ff');
+  await expect(button('Apply')).toBeDisabled();
+  expect(sent.length).toBe(7);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+await runJourney('Sky Lite interrupted layer change', {blisslights: 'lost-reply'}, async (run, world) => {
+  const context = await run.newContext({viewport: viewport.desktop});
+  const page = await run.page(context, 'controls');
+  const sent = changes(page);
+  await page.goto(world.url + '/#/module/blisslights/controls');
+  await feed(page, 'connected');
+  const panel = page.getByRole('region', {name: 'Projector controls'});
+  const button = (name: string) => panel.getByRole('button', {name, exact: true});
+  run.step('Lose verification of a stars-only effect');
+  await button('Refresh').click();
+  await button('Stars only').click();
+  await button('Apply').click();
+  await expect(panel).toContainText('Projector settings may have changed');
+  await expect(button('Apply')).toHaveCount(0);
+  await expect(button('Pause rotation')).toBeDisabled();
+  expect(sent.length).toBe(2);
+  run.step('Inspect without replaying or guessing the missing color');
+  await button('Refresh').click();
+  await expect(panel.locator('dd')).toHaveText(['0', '0', '0', '7', '135', '2', '0']);
+  await expect(button('Both')).toBeDisabled();
+  await expect(button('Nebula only')).toBeDisabled();
+  await expect(panel).toContainText('Choose a color');
+  await panel.getByLabel('Nebula color').fill('#ff0000');
+  await expect(button('Both')).toBeEnabled();
+  await expect(button('Apply')).toBeEnabled();
+  expect(sent.length).toBe(3);
 });

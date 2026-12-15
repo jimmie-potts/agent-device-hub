@@ -11,3 +11,16 @@
 .sky-lite-readings dl div { display: flex; justify-content: space-between; padding-block: var(--space-s); border-top: 1px solid var(--border); }
 .sky-lite-readings dt { color: var(--muted-dense); }
 .sky-lite-readings dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
+.sky-lite-editor { min-width: 0; margin: var(--space-l) 0; padding: 0; border: 0; }
+.sky-lite-editor legend { font-size: 1.15rem; font-weight: 600; padding: 0; }
+.sky-lite-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--space-m); }
+.sky-lite-editor label { display: grid; gap: .5rem; margin-block-start: var(--space-m); }
+.sky-lite-editor input, .sky-lite-editor select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; }
+.sky-lite-editor input[type=color] { cursor: pointer; padding: .25rem; }
+.sky-lite-editor .sky-lite-intensity { grid-template-columns: 1fr auto; align-items: baseline; }
+.sky-lite-intensity span { color: var(--muted-dense); font-variant-numeric: tabular-nums; }
+.sky-lite-intensity input { grid-column: 1 / -1; margin: 0; accent-color: var(--accent); }
+.sky-lite-actions button[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sky-lite-editor p { font-size: var(--type-small); color: var(--muted-dense); }
+.sky-lite-editor .sky-lite-apply { padding: .65rem 1.5rem; min-height: 44px; }
+.sky-lite-apply:enabled { background: var(--accent); color: var(--accent-ink); }

@@ -978,8 +978,8 @@ export class Gateway {
     }
     const actions = OPERATOR_ACTIONS.includes(family) ? this.#options.operatorActions : this.#options.actions;
     if (actions === undefined) return errorBody('unavailable', {detail: 'this runtime hosts no core to send actions'});
-    // Mode requests and the admitted upload boundary continue their trace in the tracker's existing request span.
-    const incoming = (family === 'mode-set' || family === 'mode-override-set' || family === 'art-show' || family === 'art-attachment-edit') || family === 'beam-library-set' || family === 'lifx-pattern-control' || family === 'lighting-layout-set' || family === 'playback-layout-set' || family === 'apartment-zones-set' || family === 'home-layout-set' ? request?.headers.traceparent : undefined;
+    // These authenticated dashboard commands continue their trace in the tracker's existing request span.
+    const incoming = family === 'blisslights-control' || (family === 'mode-set' || family === 'mode-override-set' || family === 'art-show' || family === 'art-attachment-edit') || family === 'beam-library-set' || family === 'lifx-pattern-control' || family === 'lighting-layout-set' || family === 'playback-layout-set' || family === 'apartment-zones-set' || family === 'home-layout-set' ? request?.headers.traceparent : undefined;
     const candidate = typeof incoming === 'string' ? {traceparent: incoming} : undefined;
     const parent = (request === undefined ? undefined : this.#dashboardTraces.get(request))
       ?? (candidate !== undefined && traceFields(candidate) !== undefined ? candidate : undefined);
@@ -1019,7 +1019,8 @@ export class Gateway {
     if (family === 'art-show' && target !== 'hub') return errorBody('not-found', {detail: 'art shows belong to the Hub'});
     if (DIRECT_COMMANDS.includes(family) && family !== 'inbox-handle') return errorBody('invalid-request', {detail: 'this command is the core\'s own and has its own route; it is not a tracked action'});
     const type = `org.bunny.${family.slice(0, verb)}.${family.slice(verb + 1)}.requested`;
-    const version = family === 'art-show' && 'guards' in data ? '2.1' :
+    const version = family === 'blisslights-control' && data.action === 'apply' ? '2.1' :
+      family === 'art-show' && 'guards' in data ? '2.1' :
       family === 'music-capture-control' && typeof data.action === 'string' && ['calibrate', 'cancel-calibration', 'apply-tuning'].includes(data.action) ? '2.2' :
       family === 'music-capture-control' && data.action === 'start' && data.input === 'microphone' ? '2.1' :
       // A conversation rename is the one action of assistant-control/2.1 (Hub #2025), and the message queue's withdraw,

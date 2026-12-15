@@ -6,6 +6,9 @@ export const workKey = 'bunny.cmd.blisslights-work.' + target;
 export const resultKey = 'bunny.event.blisslights-result.' + target;
 export const settingsResult = 'https://bunny.invalid/events/blisslights-result/2.1';
 export const settingsState = 'https://bunny.invalid/events/blisslights-state/2.1';
+export const lightingControl = 'https://bunny.invalid/events/blisslights-control/2.1';
+export const lightingWork = 'https://bunny.invalid/events/blisslights-work/2.1';
+export const layerState = 'https://bunny.invalid/events/blisslights-state/2.2';
 export const schema = (family: string) => 'https://bunny.invalid/events/' + family + '/2.0';
 export const actions = ['refresh', 'pause', 'resume'] as const;
 export type Action = typeof actions[number];
@@ -21,11 +24,42 @@ export function rotationOf(settings: Settings): 'unknown' | 'rotating' | 'paused
 // A 2.0 helper or a retained reading from before the upgrade only reports rotation.
 export type Reading = {rotation: ReturnType<typeof rotationOf>; resumable: boolean; observedAtMs: number; settings?: Settings};
 export type Result = Reading | {code: typeof failures[number]};
-export type Work = {action: Action};
+export type Work = {action: Action} | LightingWork;
 export type Report = {requestId: string; result: Reading | {error: {code: typeof failures[number]; retryable: boolean}}};
-export type Control = Work & {expectedConfigurationRevision: number; expectedGeneration: {epoch: string; sequence: number}};
+export type Control = ({action: Action} | Edit) & {expectedConfigurationRevision: number; expectedGeneration: {epoch: string; sequence: number}};
 export const freshMs = 120_000;
 export type State = {
   id: string; revision: number; configurationRevision: number; generation: Control['expectedGeneration'];
+  previous?: Layers;
   observationRevision: number; reading: Reading | null; available: boolean; pending: boolean; uncertain: boolean; simulated: boolean;
 };
+
+export type Lighting = Pick<Settings, 'red' | 'green' | 'blue' | 'stars' | 'brightness'>;
+export type Layers = Omit<Lighting, 'brightness'>;
+export function hasColor(s: Layers): boolean {return s.red + s.green + s.blue > 0;}
+export function remember(s: Layers, previous?: Layers): Layers {
+  const {red, green, blue} = hasColor(s) || !previous ? s : previous;
+  return {red, green, blue, stars: s.stars > 0 ? s.stars : previous?.stars ?? 0};
+}
+export type Edit = {action: 'apply'; lighting: Lighting};
+export type LightingWork = Edit & {expected: Settings; observedAtMs: number};
+
+export function lightingOf({red, green, blue, stars, brightness}: Lighting): Lighting {
+  return {red, green, blue, stars, brightness};
+}
+export function bytes(s: Settings): number[] {
+  return [s.red, s.green, s.blue, s.stars, s.motor, s.brightness, s.breathing];
+}
+export function sameEffect(a: Settings, b: Settings): boolean {
+  const other = bytes(b);
+  return bytes(a).every((v, i) => v === other[i]);
+}
+export function editable(s: Settings): boolean {
+  return rotationOf(s) !== 'unknown' && s.brightness >= 1 && s.brightness <= 3;
+}
+export function edited(s: Settings, lighting: Lighting): Settings | undefined {
+  const next = {...s, ...lightingOf(lighting)};
+  if (!editable(s) || !editable(next) || sameEffect(s, next) ||
+      !bytes(next).every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return;
+  return next;
+}

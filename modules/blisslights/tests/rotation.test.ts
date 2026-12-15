@@ -1,6 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {InProcessBus} from '@jimmie-potts/sdk';
+import {helper, lightingWork, owner, resultKey, schema, target, workKey, type Report} from '../src/contract.js';
+import {serveWriter} from '../src/link.js';
 import {Rotation, type Projector} from '../src/rotation.js';
 import {selectTarget, sequence} from '../src/mac/protocol.js';
 
@@ -168,4 +171,97 @@ void test('refresh rejects malformed settings and cannot recreate a saved speed 
     assert.deepEqual(await writer.run('bad-' + index, 'refresh', 200), {code: 'invalid-state'});
   }
   assert.equal(light.writes.length, 1);
+});
+
+void test('one lighting edit preserves motion and verifies all channels before releasing', async () => {
+  const {writer, light} = fixture();
+  light.fields[5] = 2;
+  const expected = {...sample(139), brightness: 2};
+  const lighting = {red: 0, green: 128, blue: 255, stars: 42, brightness: 3};
+  const edit = {action: 'apply' as const, expected, lighting, observedAtMs: 90};
+  const result = await writer.run('color', edit, 200);
+  assert.deepEqual(result, {rotation: 'rotating', resumable: false, observedAtMs: 100, settings: {...expected, ...lighting}});
+  assert.deepEqual(light.writes, [[0,128,255,42,139,3,0]]);
+  assert.equal(light.reads, 3);
+  assert.equal(light.releases, 1);
+  assert.deepEqual(await writer.run('second', edit, 200), {code: 'invalid-state'});
+  assert.equal(light.writes.length, 1);
+});
+
+const baseline = {...sample(139), brightness: 2};
+const draft = {red: 11, green: 23, blue: 0, stars: 0, brightness: 2};
+const work = {action: 'apply' as const, expected: baseline, lighting: draft, observedAtMs: 90};
+void test('lighting refuses stale edits, inactive effects, unchanged settings and unsafe levels before writing', async () => {
+  for (const change of [{expected: {...baseline, motor: 9}}, {observedAtMs: 101}, {observedAtMs: -120000},
+    ...[{red: 0, green: 0}, {brightness: 0}, {brightness: 4}, {stars: 42}, {blue: 256}, {stars: 0.5}]
+      .map(fields => ({lighting: {...draft, ...fields}}))]) {
+    const {writer, light} = fixture();
+    light.fields[5] = 2;
+    const answer = await writer.run('unsafe', {...work, ...change}, 200);
+    assert.ok('code' in answer);
+    assert.equal(light.writes.length, 0);
+  }
+});
+
+void test('lighting never retries after a mismatch or lost readback, even after restart', async () => {
+  for (const fault of ['lost', 'changed'] as const) {
+    const {writer, light, start} = fixture();
+    light.fields[5] = 2;
+    light[fault] = true;
+    assert.deepEqual(await writer.run('edit', work, 200), {code: 'uncertain-result'});
+    const restarted = start();
+    assert.deepEqual(await restarted.run('edit', work, 200), {code: 'duplicate-conflict'});
+    assert.deepEqual(await restarted.run('another', work, 200), {code: 'invalid-state'});
+    assert.equal(light.writes.length, 1);
+    assert.equal(light.occupied, false);
+  }
+});
+
+void test('a verified layer change while paused keeps the original speed for explicit resume', async () => {
+  const {writer, light, start} = fixture();
+  light.fields[5] = 2;
+  await writer.run('pause', 'pause', 200);
+  const result = await writer.run('layer', {...work, expected: {...baseline, motor: 0}}, 200);
+  assert.ok('resumable' in result && result.resumable);
+  await start().run('resume', 'resume', 200);
+  assert.deepEqual(light.fields, [11,23,0,0,139,2,0]);
+});
+
+void test('a reading exactly two minutes old expires before the command deadline', async () => {
+  const {writer, light} = fixture();
+  light.now = 120090;
+  light.fields[5] = 2;
+  assert.deepEqual(await writer.run('old', work, 130000), {code: 'expired'});
+  assert.equal(light.writes.length, 0);
+});
+
+void test('a replacement helper with identical fields requires its own observation', async t => {
+  const bus = new InProcessBus(), module = bus.connect(owner), mac = bus.connect(helper);
+  const first = fixture(), second = fixture();
+  first.light.fields[5] = second.light.fields[5] = 2;
+  second.light.now = 102;
+  t.after(async () => {await mac.close(); await module.close(); first.db.close(); second.db.close();});
+  const reports: Report[] = [];
+  await module.subscribe<Report>(resultKey, message => {reports.push(message.data);});
+  const request = async (requestId: string, observedAtMs?: number) => {
+    const prior = reports.length;
+    const reply = await module.request(workKey, {subject: target, type: 'org.bunny.blisslights.work.requested',
+      dataschema: observedAtMs === undefined ? schema('blisslights-work') : lightingWork,
+      data: observedAtMs === undefined ? {action: 'refresh'} : {...work, observedAtMs}}, {requestId, timeoutMs: 2000});
+    if (reply.status === 'accepted') {
+      for (let i = 0; i < 100 && reports.length === prior; i++) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(reports.length, prior + 1);
+    }
+    return reply.status;
+  };
+  const original = await serveWriter(mac, first.writer, Date.now);
+  await request('original');
+  await original.close();
+  await serveWriter(mac, second.writer, Date.now);
+  assert.equal(await request('stale', 100), 'rejected');
+  assert.equal(second.light.reads, 0);
+  assert.equal(second.light.writes.length, 0);
+  assert.equal(await request('current'), 'accepted');
+  assert.equal(await request('apply', 102), 'accepted');
+  assert.deepEqual(second.light.writes, [[11,23,0,0,139,2,0]]);
 });

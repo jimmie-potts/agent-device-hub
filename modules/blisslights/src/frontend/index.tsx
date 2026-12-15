@@ -1,7 +1,8 @@
 import React, {useEffect, useState} from 'react';
 import type {FrontendCommand, FrontendContext, FrontendContribution} from '@jimmie-potts/sdk/frontend';
 import {followCopy} from '@jimmie-potts/sdk/remote';
-import {freshMs, target, type Action, type Settings, type State} from '../contract.js';
+import {LightingEditor} from './lighting.js';
+import {editable, freshMs, target, type Action, type Edit, type Settings, type State} from '../contract.js';
 import './rotation.css';
 
 function ageLabel(seconds: number): string {
@@ -32,6 +33,7 @@ function restriction(settings: Settings): string {
 function Page({context}: {context: FrontendContext}): React.JSX.Element {
   const {api, connected, ui: {Command}} = context;
   const [view, setView] = useState<{api: FrontendContext['api']; state: State}>();
+  const [lastEdit, setLastEdit] = useState<string>();
   const [reads, setReads] = useState(() => [crypto.randomUUID()]);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -53,16 +55,20 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
   }, [api, connected]);
   const state = connected && view?.api === api ? view.state : undefined;
   const reading = state?.reading;
+  const settings = reading?.settings;
+  const editKey = 'module:blisslights:lighting:' + state?.generation.epoch + ':' + state?.observationRevision;
   const age = reading ? now - reading.observedAtMs : 0;
   const stale = age >= freshMs || age < 0;
   const ready = Boolean(state && context.control && context.operationsLive && !state.pending);
   const current = !stale && state?.available === true && !state.uncertain;
   const fresh = ready && current && reading?.rotation !== 'unknown';
   const label = reading?.rotation === 'rotating' ? 'Rotating' : reading?.rotation === 'paused' ? 'Paused' : 'Rotation unknown';
-  function send(command: FrontendCommand, action: Action) {
+  function send(command: FrontendCommand, request: Action | Edit) {
+    const action = typeof request === 'string' ? request : request.action;
     if (!ready || !state || command.locked || (action !== 'refresh' && !fresh)) return;
+    if (action === 'apply') setLastEdit(editKey);
     const attempt = command.run({family: 'blisslights-control', target, requestId: crypto.randomUUID(),
-      data: {action, expectedConfigurationRevision: state.configurationRevision, expectedGeneration: state.generation}});
+      data: {...(typeof request === 'string' ? {action} : request), expectedConfigurationRevision: state.configurationRevision, expectedGeneration: state.generation}});
     // A refresh has no effect. Keep its receipt while allowing a new explicit read even if HTTP lost the first one.
     if (action === 'refresh') void attempt.finally(() => {
       const next = crypto.randomUUID();
@@ -76,7 +82,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
       {reading && <span>{(stale || state?.available !== true) && 'Last reading · ' + label + ' · '}
         {age >= 0 ? 'Observed ' + ageLabel(Math.floor(age / 1000)) : 'Check the clock'}</span>}
     </div>
-    {state?.uncertain === true && <p role="alert">Rotation may have changed. Refresh to check before making another change.</p>}
+    {state?.uncertain === true && <p role="alert">Projector settings may have changed. Refresh to check before making another change.</p>}
     {reading?.settings ? <Readings settings={reading.settings} current={current}/> :
       reading && <p>This reading includes rotation only.</p>}
     {current && reading?.rotation === 'unknown' && reading.settings &&
@@ -98,6 +104,16 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
         {command.requestId !== undefined && <span role="status">{command.text}</span>}
       </>}</Command>
     </div>
+    {state && settings && editable(settings) && current &&
+      <Command context={context} target={target} attemptKey={editKey}>{command =>
+        <LightingEditor key={editKey} settings={settings} previous={state.previous} disabled={!fresh || command.locked}
+          apply={lighting => send(command, {action: 'apply', lighting})}/>
+      }</Command>}
+    {lastEdit !== undefined && <Command context={context} target={target} attemptKey={lastEdit}>{command =>
+      command.requestId !== undefined && <p role="status">Last Apply · {command.text}</p>
+    }</Command>}
+    {current && reading?.settings && reading.rotation !== 'unknown' && !editable(reading.settings) &&
+      <p>Lighting changes require a verified brightness level from 1 to 3.</p>}
     <p>{state?.pending === true ? 'Checking the projector…' : 'Refresh to check the current effect. Close the BlissLights app if the projector is busy.'}</p>
   </section>;
 }
