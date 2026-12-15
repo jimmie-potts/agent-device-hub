@@ -361,8 +361,18 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
   const phoneContext=await run.newContext({viewport: viewport.phone,isMobile:true,hasTouch:true});
   try{
     const phone=await run.page(phoneContext, 'controls'),sent=changes(phone);
-    await phone.goto(world.url+'/#/rooms');await feed(phone,'connected');await phone.getByRole('button',{name:'Sensors',exact:true,pressed:true}).waitFor();
-    await phone.getByText('Sensor details',{exact:true}).click();
+    await phone.goto(world.url+'/#/rooms');await feed(phone,'connected');
+    const toggle=phone.getByRole('button',{name:'Sensors',exact:true});
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+    await phone.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]:not([hidden])').length===2);
+    await toggle.tap();
+    assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+    assert.equal(await phone.locator('[data-presence-marker]').count(),0);
+    assert.equal(await phone.locator('[data-zone-status]').count(),0);
+    await toggle.tap();
+    assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+    await phone.getByText('Sensor details',{exact:true}).tap();
     await phone.getByRole('button',{name:'Edit Console',exact:true}).waitFor();
     await panel(phone).getByText('Studio · vacant',{exact:true}).waitFor();
     await phone.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]:not([hidden])').length===2);

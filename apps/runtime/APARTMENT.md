@@ -8,7 +8,8 @@ fictional apartment.
 
 ## Shared floor zones
 
-In Rooms, open **Sensors** and choose **Add zone**. Enter a name and pick
+Rooms opens with **Sensors** on and **Both** selected. Choose **Add zone**.
+If you hid the sensor layer, turn it back on first. Enter a name and pick
 two opposite corners in the overhead view. In **Whole apartment**, the first
 corner selects the room. If the corner lies on a shared edge, select the room
 in **Frame** first. Keep the rectangle inside that room. You can switch frames
@@ -134,11 +135,12 @@ at a time within the model's total image budget. The
 The existing room-model/1.0 files continue to work alongside the apartment.
 
 The [Presence Pro pilot definition](../../docs/presence-pro-interface.md) describes
-the saved sensor transform and approximate device-reported positions. The default
-map draws one anonymous dot at the midpoint of two nearby, recent points from
-different Pros with one usable point each in the same room. Open Sensors and
-select Pro 1, Pro 2, or Both to inspect the individual dots and their source
-details. The midpoint is a display estimate of overlap.
+the saved sensor transform and approximate device-reported positions.
+The map initially shows each Pro’s available points. Select **Pro 1** or **Pro 2**
+to inspect one source, or **Both** to compare them. Expand **Sensor details**
+for the reports. Turn **Sensors** off to see one anonymous midpoint when each
+Pro supplies one compatible point in the same room. The midpoint is a display
+estimate of overlap. It disappears when the reports expire or disagree.
 
 ## Publish when the runtime is stopped
 
