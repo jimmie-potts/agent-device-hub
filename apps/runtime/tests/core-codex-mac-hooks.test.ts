@@ -1,7 +1,7 @@
 // Codex approvals and subagents from the Mac Codex hook wrapper (Hub #1867): each synthetic hook payload goes through the
 // wrapper's sanitizer (`bin/mac-codex-hook.mjs`), the runtime's hook adapter and the core store, as the hook process and
 // the core run them, on the runtime's manual clock. A Codex approval carries no request ID, so it is forgotten at its
-// turn's end or when a newer turn retires its turn, and a runtime end removes it with its session. A subagent is its
+// turn's Stop or Interrupt, or when a newer turn retires its turn, and a runtime end removes it with its session. A subagent is its
 // own session under its parent's session, with an unknown turn.
 import assert from 'node:assert/strict';
 import type {TestContext} from 'node:test';
@@ -80,23 +80,22 @@ it('an approval is raised on its turn and forgotten at that turn\'s Stop', async
   private_(w);
 });
 
-it('an approval at Interrupt stays until a newer turn retires its turn or the session ends', async context => {
+it('Interrupt clears the matching approval once without reporting a finished turn', async context => {
   const w = await open(context);
   for (const raw of [start, prompt('t1'), approval('t1')]) assert.equal(await hook(w, raw), 'applied');
-  // The core keeps an interruption distinct from a turn's end, so the interrupted turn's approval stays. An unordered
-  // interruption of active work leaves the work unknown: the core's existing rule for every Interrupt on this path.
-  assert.equal(await hook(w, interrupt('t1')), 'ambiguous');
-  assert.equal(record(w, root).work.state, 'unknown');
-  assert.deepEqual(record(w, root).status, {class: 'needs-owner', detail: 'approval'});
   assert.deepEqual(approvals(w, root), [pending('t1')]);
-  assert.deepEqual(cleared(w), []);
-  assert.equal(await hook(w, prompt('t2')), 'applied');
+  assert.equal(await hook(w, interrupt('t1')), 'ambiguous');
   assert.deepEqual(approvals(w, root), []);
-  assert.deepEqual(cleared(w), ['turn-retired']);
-  // An approval on the newer turn, then an interruption and a runtime end: the session goes with its approval.
+  assert.equal(record(w, root).work.state, 'unknown');
+  assert.deepEqual(record(w, root).status, {class: 'unknown', detail: 'ambiguous'});
+  assert.deepEqual(record(w, root).outcome.notices, []);
+  assert.deepEqual(cleared(w), ['turn-ended']);
+  assert.equal(await hook(w, prompt('t2')), 'applied');
   assert.equal(await hook(w, approval('t2')), 'applied');
-  assert.equal(await hook(w, interrupt('t2')), 'ambiguous');
+  assert.equal(await hook(w, interrupt('t1')), 'stale');
   assert.deepEqual(approvals(w, root), [pending('t2')]);
+  assert.deepEqual(cleared(w), ['turn-ended']);
+  assert.equal(occurrences(w, 'org.bunny.turn.ended').length, 0);
   assert.equal(await hook(w, end), 'applied');
   assert.equal(held(w, root), undefined);
   assert.equal(occurrences(w, 'org.bunny.session.ended').length, 1);

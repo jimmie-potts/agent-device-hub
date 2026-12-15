@@ -71,8 +71,8 @@ export function forgetRetiredApprovals(session: StoredSession): void {
   session.attention = session.attention.filter(item => !retiredApproval(session, item));
 }
 
-/** A completed tool or the end of turn T proves that T's approvals without a request ID were answered. */
-function forgetAnsweredApprovals(session: StoredSession, turn: KnownId): void {
+/** A completed tool, Stop or Interrupt ends the wait for approvals without a request ID on that known turn. */
+function forgetTurnApprovals(session: StoredSession, turn: KnownId): void {
   if (turn.status === 'known') {
     session.attention = session.attention.filter(item => !(item.kind === 'approval' && item.id.status === 'unknown' && sameTurn(item.turn, turn)));
   }
@@ -268,6 +268,13 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     const prior = previous.ordering;
     const comparable = order.status === 'known' && prior.status === 'known' && order.epoch === prior.epoch;
     if (comparable && prior.status === 'known' && order.sequence <= prior.sequence) return {outcome: 'stale', fresh: false};
+    // An interrupt on a different turn can clear that turn's prompt, but cannot select it or retire the current one.
+    if (event.kind === 'turn-interrupted') {
+      forgetTurnApprovals(session, turn);
+      if (session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
+      remember();
+      return {session, outcome: 'applied', fresh: false};
+    }
     if (comparable) {
       // An ordered, newer start is as good evidence of the new turn as a best-effort one (Hub #505). No producer sent
       // known ordering before the native assistant source, so only its sessions take this path today.
@@ -324,7 +331,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       break;
     case 'turn-ended': {
       session.activity = 'idle';
-      forgetAnsweredApprovals(session, turn);
+      forgetTurnApprovals(session, turn);
       const material = turn.status === 'known' ? [identityKey(observation.identity), turn.id, 'turn-ended'] : [identityKey(observation.identity), key];
       const noticeId = sha256(JSON.stringify(material));
       const result = 'result' in event ? event.result : undefined;
@@ -348,6 +355,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       break;
     case 'turn-interrupted':
       session.activity = 'interrupted';
+      forgetTurnApprovals(session, turn);
       break;
     case 'question-continuing':
     case 'attention-input':
@@ -364,7 +372,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       const attention = event.attention;
       if (attention.status === 'known' && turn.status === 'known') {
         session.attention = session.attention.filter(item => !(item.id.status === 'known' && item.id.id === attention.id && sameTurn(item.turn, turn)));
-        forgetAnsweredApprovals(session, turn);
+        forgetTurnApprovals(session, turn);
       } else {
         unavailable(session, 'attention', 'ambiguous');
         ambiguous = true;

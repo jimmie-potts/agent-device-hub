@@ -200,10 +200,10 @@ const sameItem = (a: Attention, b: Attention): boolean => JSON.stringify([a.kind
 export const attentionAdded = (before: readonly Attention[], after: readonly Attention[]): Attention[] =>
   after.filter(item => !before.some(old => sameItem(old, item)));
 
-/** Why an observation cleared an item: its own turn's resolution or end, or a newer turn retiring the item's turn. */
+/** Stop and Interrupt both end the approval wait on its own turn. Only Stop emits a turn-ended occurrence. */
 function causeOf(kind: string, item: Attention, turn: KnownId): AttentionCleared['cause'] {
   if (sameTurn(item.turn, turn) && kind === 'attention-resolved') return 'resolved';
-  if (sameTurn(item.turn, turn) && kind === 'turn-ended') return 'turn-ended';
+  if (sameTurn(item.turn, turn) && (kind === 'turn-ended' || kind === 'turn-interrupted')) return 'turn-ended';
   return 'turn-retired';
 }
 
