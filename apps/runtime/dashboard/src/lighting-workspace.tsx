@@ -6,6 +6,7 @@ import type {DashboardConnection} from './connection.ts';
 import type {RuntimeData} from './runtime-feeds.ts';
 import type {Route} from './routes.ts';
 import {useAttempt, type TrackedCommand} from './command-control.tsx';
+import {BeamEditor} from './beam-editor.tsx';
 import {LightCard} from './light-card.tsx';
 import {DeviceModeChoice} from './device-mode.tsx';
 import {brandName, cardsFor, emptyLightingLayout, groupCards, lightCapabilities, lightingDevices, plugDevices, prepareLighting, resolveCard, selectionKey, ungroupCard, unitKey, type LightingCard, type LightingDevice, type LightingIntent} from './lighting.ts';
@@ -40,6 +41,7 @@ export function LightingWorkspace({runtime, connected, operations, operationsLiv
   const devices = lightingDevices(runtime.copies, connected);
   // On Home (#1933) cards group by their drag handle and the "Group with" selector, with plugs as well as lights.
   const fuse = useFuse(), shape = useHomeShape();
+  const library = runtime.copies.find(copy => copy.owner === 'bunny/core' && copy.family === 'beam-library');
   const layoutCopy = runtime.copies.find(copy => copy.owner === 'bunny/core' && copy.family === 'lighting-layout');
   const record = (layoutCopy?.records as readonly LightingLayoutRecord[] | undefined)?.find(item => item.id === 'lighting');
   const layout = record?.layout ?? emptyLightingLayout();
@@ -167,7 +169,14 @@ export function LightingWorkspace({runtime, connected, operations, operationsLiv
           devices={devices} plugs={plugDevices(runtime.copies, connected)} control={runtime.control} operations={operations} operationsLive={operationsLive}
           ungroup={editable ? () => {save(ungroupCard(layout, saved.id));} : undefined} handle={fuse?.handle(card.selection, card.name)} options={options(card, false, false)}
           {...(!layoutLive ? {notice: STALE_LAYOUT} : {})}/>;
-        return <LightCard key={selectionKey(card.selection)} card={card} devices={devices} operations={operations} capabilities={lightCapabilities(card.members, devices, runtime.control, operationsLive, locks(), card.brand)}
+        const cap = lightCapabilities(card.members, devices, runtime.control, operationsLive, locks(), card.brand);
+        const target = card.selection.id;
+        const beam = brand === 'lifx' && card.selection.kind === 'device' && card.members.length === 1
+          ? devices.find(item => item.record.id === target && item.owner === 'bunny/modules/lifx' && item.color?.pattern !== undefined) : undefined;
+        const count = beam?.color?.capabilities.zoneCount;
+        return <LightCard key={selectionKey(card.selection)} card={card} devices={devices} operations={operations} capabilities={cap}
+        patterns={beam && count?.status === 'known' && <BeamEditor key={count.value} device={beam} count={count.value}
+          blocked={cap.blocked} library={library} control={connected && runtime.control} operations={operations} operationsLive={operationsLive}/>}
         {...(!layoutLive && homeSelection !== undefined ? {notice: STALE_LAYOUT} : {})}
         act={intent => { act(card, intent); }} options={options(card)} modeChoice={card.selection.kind === 'device' ? <DeviceModeChoice target={card.selection.id}/> : undefined} status={card.members.map(id => ({name: devices.find(device => device.record.id === id)?.record.label ?? id, ...(bindings.current.get(id) ?? NO_COMMAND)}))}
         artwork={<div className="lighting-image-group">{card.members.map(id => {

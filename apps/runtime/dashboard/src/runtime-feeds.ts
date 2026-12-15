@@ -8,8 +8,9 @@ import type {WallRecord} from '@jimmie-potts/nanoleaf/frontend';
 import type {Diagnostic, RemoteParticipant, Scheduler, SyncChange, SyncedCopy} from '@jimmie-potts/sdk/remote';
 import {mayControl, moduleOwner, readModules, type ModuleEntry} from './modules.ts';
 import type {Route} from './routes.ts';
-export type RuntimeRecord = ApartmentZonesRecord | ArtScheduleRecord | HomeLayoutRecord | DeviceRecord | OperationRecord | PlaybackState | ModeState | InboxItem | PowerLimitRecord | LightingLayoutRecord | PlaybackLayoutRecord | LifxLight | WallRecord | PresenceObservation;
-export type RuntimeCopy = {owner: string; family: 'apartment-zones' | 'art-schedule' | 'device' | 'operation' | 'playback' | 'mode' | 'inbox-item' | 'power-limit' | 'lighting-layout' | 'home-layout' | 'playback-layout' | 'lifx-light' | 'nanoleaf-wall' | typeof PRESENCE_FAMILY; synced: boolean; records: readonly RuntimeRecord[]; refused?: string};
+import type {BeamLibrary} from '@jimmie-potts/event-contracts/v2/beam';
+export type RuntimeRecord = BeamLibrary | ApartmentZonesRecord | ArtScheduleRecord | HomeLayoutRecord | DeviceRecord | OperationRecord | PlaybackState | ModeState | InboxItem | PowerLimitRecord | LightingLayoutRecord | PlaybackLayoutRecord | LifxLight | WallRecord | PresenceObservation;
+export type RuntimeCopy = {owner: string; family: 'beam-library' | 'apartment-zones' | 'art-schedule' | 'device' | 'operation' | 'playback' | 'mode' | 'inbox-item' | 'power-limit' | 'lighting-layout' | 'home-layout' | 'playback-layout' | 'lifx-light' | 'nanoleaf-wall' | typeof PRESENCE_FAMILY; synced: boolean; records: readonly RuntimeRecord[]; refused?: string};
 export type RuntimeData = {modules: readonly ModuleEntry[] | undefined; control: boolean; copies: readonly RuntimeCopy[]; catalogFailed: boolean};
 
 /**
@@ -54,7 +55,7 @@ export class RuntimeFeeds {
       if (this.#closed) return;
       this.#state = {...this.#state, modules, control, catalogFailed: false};
       this.#follows = modules.flatMap(module => module.serves.flatMap(family => family === 'device' || family === 'operation' || family === 'playback' || family === 'mode' || family === 'inbox-item' || family === 'power-limit'
-        || ((family === 'apartment-zones' || family === 'art-schedule' || family === 'lighting-layout' || family === 'playback-layout' || family === 'home-layout') && module.name === 'core') || (family === 'lifx-light' && module.name === 'lifx') || (family === 'nanoleaf-wall' && module.name === 'nanoleaf') || (family === PRESENCE_FAMILY && module.name === 'presence-pro')
+        || ((family === 'beam-library' || family === 'apartment-zones' || family === 'art-schedule' || family === 'lighting-layout' || family === 'playback-layout' || family === 'home-layout') && module.name === 'core') || (family === 'lifx-light' && module.name === 'lifx') || (family === 'nanoleaf-wall' && module.name === 'nanoleaf') || (family === PRESENCE_FAMILY && module.name === 'presence-pro')
         ? [{state: {owner: moduleOwner(module.name), family, synced: false, records: []}, epoch: 0, completionRequired: false, retryMs: 1000, cancel: () => {}}] : []));
       this.#show();
       await Promise.all(this.#follows.map(follow => this.#sync(follow)));

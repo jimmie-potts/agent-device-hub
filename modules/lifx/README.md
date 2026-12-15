@@ -119,17 +119,31 @@ through sync. `device` is a shared family that every device module serves for it
 own devices, so a consumer syncs it from this module by name, with
 `{owner: 'bunny/modules/lifx'}` (#967). `lifx-light` holds the color capabilities (color, and 1500 to 9000 K)
 and the last LightGet reading in degrees, percent and kelvin.
-The qualified Beam publishes version 2.2, with `capabilities.multizone` true and
+The qualified Beam publishes version 2.3, with `capabilities.multizone` true and
 `capabilities.zoneCount` unknown until a complete zone read.
 Both snapshots and brightness commands refresh the count independently of the
 LightGet timestamp, even when a write goes unacknowledged. A snapshot adds an
-extended zone read to LightGet. Only the count leaves the module. Other lights keep version 2.0. Version 2.1 remains accepted.
+extended zone read to LightGet. The light record reports the count, playback phase and
+restore availability. The zone snapshot stays in memory in the module.
+Other lights keep version 2.0. Readers still accept 2.1 and 2.2.
+
+**Patterns** supports one static frame or a chase, fade or scroll over an
+inclusive range. The module waits at least 125 ms after a completed frame
+and samples elapsed time on the next turn. Busy turns skip frames. It reads
+power and every zone before each write. Stop freezes the last frame, and
+Restore checks that it still matches before replacing it with the original.
+Dimming uses a fixed scale for the design, so dimming to zero and back
+preserves black zones and relative levels. Pattern and brightness commands
+refuse with `capacity` while a prior Beam command is still pending. Power, color or temperature changes, an unexpected
+reading, a missing reply or restart retire the pattern. The module never
+retries an unacknowledged zone write or starts playback on reconnect.
 
 | Family | Key | Device work | Outcome type |
 | --- | --- | --- | --- |
 | `power-set` | `bunny.cmd.power-set.<id>` | DeviceSetPower | `org.bunny.power.set.completed` |
 | `brightness-set` | `bunny.cmd.brightness-set.<id>` | A19 uses LightGet and LightSetColor. Beam uses extended zones. | `org.bunny.brightness.set.completed` |
 | `device-mode-set` | `bunny.cmd.device-mode-set.<id>` | none: the mode commits in the module's database | `org.bunny.device-mode.set.completed` |
+| `lifx-pattern-control` | `bunny.cmd.lifx-pattern-control.<id>` | Beam only. Apply, play and restore use extended zones. Stop sends no packet. | `org.bunny.lifx-pattern.control.completed` |
 | `lifx-color-set` | `bunny.cmd.lifx-color-set.<id>` | LightGet, then LightSetColor with hue and saturation | `org.bunny.lifx-color.set.completed` |
 | `lifx-temperature-set` | `bunny.cmd.lifx-temperature-set.<id>` | LightGet, then LightSetColor with kelvin | `org.bunny.lifx-temperature.set.completed` |
 

@@ -55,6 +55,7 @@ export const bookkeeping: Bookkeeping = freeze({
   'automation-settings': [],
   'automation-interrupt-set': [],
   'assistant-state': [],
+  'beam-library': [],
   'lighting-layout': [],
   'playback-layout': [],
   'apartment-zones': [],
@@ -67,7 +68,7 @@ export const bookkeeping: Bookkeeping = freeze({
  * edit (ADR 0015), so none is ever bookkeeping. Power-limit settings are refused by name below.
  */
 export const SETTINGS_FAMILIES: readonly string[] = Object.freeze([
-  'mode', 'lighting-layout', 'playback-layout', 'apartment-zones', 'home-layout', 'art-schedule', 'preference-state',
+  'mode', 'beam-library', 'lighting-layout', 'playback-layout', 'apartment-zones', 'home-layout', 'art-schedule', 'preference-state',
   'automation-rule', 'automation-routine', 'automation-settings', 'automation-interrupt-set',
   'pixoo-playlist', 'nanoleaf-animations', 'nanoleaf-reactive-presets', 'nanoleaf-shows',
 ]);

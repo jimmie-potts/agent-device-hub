@@ -1,3 +1,4 @@
+import {REACHY_PROFILE} from '../knowledge/model.js';
 import React, {useEffect, useRef, useState} from 'react';
 import type {CompanionState} from '@jimmie-potts/event-contracts/v2/companions';
 import type {FrontendContext} from '@jimmie-potts/sdk/frontend';
@@ -9,8 +10,8 @@ const emptyChecks = (): Record<CheckName, CheckResult> => ({tests: {status: 'unk
 const blank = (): Pick<TaskEvidence, 'task' | 'repository' | 'base' | 'head' | 'evidenceHead' | 'checks'> & {observed: string} =>
   ({task: '', repository: '', base: '', head: '', evidenceHead: '', observed: '', checks: emptyChecks()});
 const reasons: Record<string, string> = {
-  disabled: 'Enable Reachy text cards to inspect a suggestion.', 'category-muted': 'Turn endings are muted; coding suggestions use that category.',
-  'presentation-unavailable': 'Reachy presentation is unavailable.', 'core-unavailable': 'Current core state is unavailable.',
+  disabled: 'Enable ' + REACHY_PROFILE.name + ' text cards to inspect a suggestion.', 'category-muted': 'Turn endings are muted; coding suggestions use that category.',
+  'presentation-unavailable': REACHY_PROFILE.name + ' presentation is unavailable.', 'core-unavailable': 'Current core state is unavailable.',
   'task-identity-required': 'Name one task. Keep task and repository text within the form bounds.',
   'matching-head-required': 'Supply matching current and evidence head commits (40 lowercase hex characters). A supplied base must also be a full commit.',
   'expired-evidence': 'Evidence must have an actual observation time within the last five minutes, never in the future.',

@@ -1,3 +1,4 @@
+import {REACHY_PROFILE} from './knowledge/model.js';
 import {codingRequirementsFromOwner, codingResourceGrants, type CodingResourceGrant} from './coding/resource-policy.js';
 import {readSpeechQualification} from './speech/qualification.js';
 import type {SpeechQualification} from './speech-qualification.js';
@@ -150,7 +151,7 @@ export type CompanionsOptions = AssistantOptions & {readonly transport?: Transpo
 /** One private companion owner; visual admission and optional browser speech share current policy. */
 export function createCompanionsModule(options: CompanionsOptions = {}): CompanionsModule {
   const engine = new Companions(options);
-  return {manifest: {name: 'companions', apiVersion: '1.3', configure: configureCompanions, pages: [{id: 'reachy', title: 'Reachy', presentation: 'react'}, {id: 'microduck', title: 'MicroDuck', presentation: 'react'}, {id: 'assistant', title: 'Conversation', presentation: 'react'}, {id: 'jobs', title: 'Jobs', presentation: 'react'}, {id: 'preferences', title: 'Preferences', presentation: 'react'}, {id: 'knowledge', title: 'Companion knowledge', presentation: 'react'}, {id: 'duck-conversation', title: 'Duck conversation', presentation: 'react'}],
+  return {manifest: {name: 'companions', apiVersion: '1.3', configure: configureCompanions, pages: [{id: 'reachy', title: REACHY_PROFILE.name, presentation: 'react'}, {id: 'microduck', title: 'MicroDuck', presentation: 'react'}, {id: 'assistant', title: 'Conversation', presentation: 'react'}, {id: 'jobs', title: 'Jobs', presentation: 'react'}, {id: 'preferences', title: 'Preferences', presentation: 'react'}, {id: 'knowledge', title: 'Companion knowledge', presentation: 'react'}, {id: 'duck-conversation', title: 'Duck conversation', presentation: 'react'}],
     content: (ref, request) => engine.codingJobs(ref, request) ?? engine.qualifiedSpeech(ref, request) ?? engine.knowledge?.content(ref, request) ?? engine.preferences?.content(ref, request) ?? engine.assistant?.content(ref, request),
     upload: {family: 'assistant-input', maxBytes: PREFERENCE_UPLOAD_BYTES, stage: request => (request.target === 'knowledge' ? engine.knowledge?.stage(request) : request.target === 'preferences' ? engine.preferences?.stage(request) : engine.assistant?.stage(request)) ?? errorBody('unavailable')}},
     setArtCatalog: read => {engine.retainedArtwork = read;},
@@ -279,7 +280,7 @@ class Companions {
       deviceHistory: query => (this.deviceHistory ?? this.options.deviceHistory)?.(query) ?? errorBody('unavailable'),
       retainedArtwork: (id, timeoutMs) => (this.retainedArtwork ?? this.options.retainedArtwork)?.(id, timeoutMs) ?? Promise.resolve(undefined), preferences: () => preferences.store.active().entries,
       // The owner's knowledge notes reach a companion's context only once the owner turns them on for it (Hub #2029).
-      knowledge: () => this.knowledge?.store.active().entries ?? [], speak,
+      knowledge: () => this.knowledge?.store.active().entries ?? [], speak, invalidateSpeech: () => {this.speech?.invalidate();},
       codingRequirements: text => codingRequirementsFromOwner(text, (context.config as CompanionsConfig | undefined)?.codingResources),
       coding: this.options.coding ?? (() => coding.endpoint()), delegate, backgroundCoding: this.options.delegate === undefined, codingJob: requestId => coding.jobForAttempt(requestId), codingJobRead: (...args) => coding.jobRead(...args), stopCodingJob: (jobId, operationId) => coding.prepareStop(jobId, operationId),
       readJobStatus: jobId => coding.jobs('', true, jobId).jobs[0],

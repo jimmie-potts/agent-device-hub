@@ -13,7 +13,7 @@ import {companionSessionJourney} from './companion-session.browser.ts';
 import {conversationContextJourney} from './conversation-context.browser.ts';
 import {conversationQueueJourney} from './conversation-queue.browser.ts';
 import {conversationSteerJourney} from './conversation-steer.browser.ts';
-import {homeSpeechLifetimeJourney, speechJourney, spokenRepliesJourney} from './speech.browser.ts';
+import {codingPairingJourney, homeSpeechLifetimeJourney, speechJourney, spokenRepliesJourney} from './speech.browser.ts';
 import {lifxConversationJourney, wemoConversationJourney} from './lifx-conversation.browser.ts';
 import {codingDelegationJourney} from './coding-delegation.browser.ts';
 import {codingJobsJourney} from './coding-jobs.browser.ts';
@@ -55,6 +55,7 @@ try {
   await namedBrowserEntry(companionCardsCheck, browser);
   await namedBrowserEntry(speechJourney, browser);
   await namedBrowserEntry(spokenRepliesJourney, browser);
+  await namedBrowserEntry(codingPairingJourney, browser);
   await namedBrowserEntry(codingDelegationJourney, browser);
   await namedBrowserEntry(codingSlotsJourney, browser);
   await namedBrowserEntry(codingJobsJourney, browser);

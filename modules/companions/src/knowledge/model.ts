@@ -3,9 +3,11 @@ import type {ActivePreference, Preference, PreferenceLibrary} from '../preferenc
 export type PersonaId = AssistantProfile;
 export const PERSONAS: readonly PersonaId[] = ['bunny', 'reachy', 'microduck'];
 export type Persona = {id: PersonaId; name: string; character: string; audio: 'speech' | 'quacks-only'; voiceRef: string | null};
+/** The spoken and displayed name can change independently of the persistent profile key. */
+export const REACHY_PROFILE: Persona = {id: 'reachy', name: 'Reachy', character: 'Articulate, expressive and diplomatic. Explain with care.', audio: 'speech', voiceRef: null};
 export const PROFILES: readonly Persona[] = [
   {id: 'bunny', name: 'B.U.N.N.Y.', character: 'Helpful generalist. Be clear about what is known and unknown.', audio: 'speech', voiceRef: null},
-  {id: 'reachy', name: 'Reachy', character: 'Articulate, expressive and diplomatic. Explain with care.', audio: 'speech', voiceRef: null},
+  REACHY_PROFILE,
   {id: 'microduck', name: 'MicroDuck', character: 'Cheeky, expressive and capable. English text is intended meaning, never spoken English.', audio: 'quacks-only', voiceRef: null},
 ];
 /**

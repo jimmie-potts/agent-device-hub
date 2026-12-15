@@ -28,6 +28,7 @@ import {OperationRecords} from './operation-records.js';
 import {ModePart} from './mode.js';
 import {LightingLayoutPart} from './lighting-layout.js';
 import {ApartmentZonesPart} from './apartment-zones.js';
+import {BeamLibraryPart} from './beam-library.js';
 import {PlaybackLayoutPart} from './playback-layout.js';
 import {HomeLayoutPart} from './home-layout.js';
 import {AutomationError} from './automation.js';
@@ -433,6 +434,11 @@ class Core {
       end: command => this.#tracker.endOperator(command),
       changed: (tx, command, before, after) => {homeLayout.reconcileLighting(tx, command, before, after);},
     });
+    const beamLibrary = new BeamLibraryPart({
+      admit: command => this.#tracker.admitOperator(command),
+      complete: (tx, command, result) => this.#tracker.completeCore(tx, command, result),
+      end: command => this.#tracker.endOperator(command),
+    });
     const playbackLayout = new PlaybackLayoutPart({
       admit: command => this.#tracker.admitOperator(command),
       complete: (tx, command, result) => this.#tracker.completeCore(tx, command, result),
@@ -448,7 +454,7 @@ class Core {
       complete: (tx, command, result) => this.#tracker.completeCore(tx, command, result),
       end: command => this.#tracker.endOperator(command),
     });
-    const parts: readonly CorePart[] = [new OperationRecords(operationLimit), this.#inbox, this.#mode, lightingLayout, playbackLayout, this.#apartmentZones, homeLayout, this.#automation, this.#companions, this.#art, this.#show, this.#music, this.#lighting, ...added];
+    const parts: readonly CorePart[] = [new OperationRecords(operationLimit), this.#inbox, this.#mode, beamLibrary, lightingLayout, playbackLayout, this.#apartmentZones, homeLayout, this.#automation, this.#companions, this.#art, this.#show, this.#music, this.#lighting, ...added];
     this.#parts = parts;
     this.#consumers = consumers;
     this.#ready = new Promise<void>((resolve, reject) => {

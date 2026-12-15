@@ -1,6 +1,7 @@
 import type {ArtShowEffects, ArtShowRequest, ArtTargets} from './art-show.js';
 import type {ReadReceipt} from './read-receipts.js';
 import {assistantFamilies} from './assistant.js';
+import {beamLibraryFamilies} from './beam-library.js';
 import {lightingLayoutFamilies} from './lighting-layout.js';
 import {apartmentZoneFamilies} from './apartment-zones.js';
 export type {NamedFloorZone, ApartmentZonesRecord, ApartmentZonesSetRequest} from './apartment-zones.js';
@@ -554,6 +555,7 @@ export const coreFamilies: readonly CoreFamily[] = [
       ? routedSubject('routing')(message) : 'every selected display needs one identity guard';
   }, '2.1'),
   ...assistantFamilies,
+  ...beamLibraryFamilies,
   ...lightingLayoutFamilies,
   ...playbackLayoutFamilies,
   ...apartmentZoneFamilies,
