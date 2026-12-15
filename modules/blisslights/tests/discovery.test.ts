@@ -14,11 +14,16 @@ function scan(t: TestContext, deadline = 20_000, onStop?: () => void, onStart?: 
   const calls: string[] = [];
   let report: Parameters<Radio['on']>[1] | undefined;
   const radio: Radio = {
-    async waitForPoweredOnAsync() {},
+    waitForPoweredOnAsync: () => Promise.resolve(),
     on(_, listener) {report = listener;},
     removeListener(_, listener) {assert.equal(listener, report); report = undefined;},
-    async startScanningAsync() {calls.push('start'); onStart?.();},
-    async stopScanningAsync() {assert.equal(report, undefined); calls.push('stop'); onStop?.();},
+    startScanningAsync() {calls.push('start'); onStart?.(); return Promise.resolve();},
+    stopScanningAsync() {
+      assert.equal(report, undefined);
+      calls.push('stop');
+      onStop?.();
+      return Promise.resolve();
+    },
   };
   const boundary = new Error('Reached synthetic connection');
   const adapter = bluetooth(radio, enrolled, () => assert.fail('watchdog fired'));
@@ -34,9 +39,9 @@ function scan(t: TestContext, deadline = 20_000, onStop?: () => void, onStart?: 
       report?.({
         id, state, connectable,
         advertisement: {manufacturerData: Buffer.from('1102110201020304', 'hex')},
-        async connectAsync() {calls.push('connect'); throw boundary;},
-        async disconnectAsync() {assert.fail('never connected');},
-        async discoverSomeServicesAndCharacteristicsAsync() {assert.fail('unexpected service discovery');},
+        connectAsync() {calls.push('connect'); return Promise.reject(boundary);},
+        disconnectAsync: () => assert.fail('never connected'),
+        discoverSomeServicesAndCharacteristicsAsync: () => assert.fail('unexpected service discovery'),
       });
     },
   };

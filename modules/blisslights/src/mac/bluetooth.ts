@@ -51,7 +51,7 @@ async function discover(radio: Radio, settings: Settings, deadline: number) {
     for (let i = 0; i < maxScanWindows; i++) {
       if (deadline - Date.now() < scanWindowMs + sessionReserveMs) throw new Error('Unavailable');
       await delay(scanWindowMs);
-      if (seen.length) break;
+      if (seen.length !== 0) break;
     }
   } finally {
     radio.removeListener('discover', collect);
