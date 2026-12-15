@@ -1,6 +1,6 @@
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import type {Sdk, Subscription} from '@jimmie-potts/sdk';
-import {owner, resultKey, schema, settingsResult, target, workKey, type Work} from './contract.js';
+import {lightingWork, owner, resultKey, schema, settingsResult, target, workKey, type Work} from './contract.js';
 import {validatorForModule} from './families.js';
 import type {Rotation} from './rotation.js';
 
@@ -11,12 +11,12 @@ export async function serveWriter(sdk: Sdk, writer: Rotation, now: () => number)
   return sdk.respond<Work>(workKey, command => {
     const deadline = Date.parse(command.expiresat ?? '');
     if (command.source !== owner) return errorBody('forbidden');
-    if (command.dataschema !== schema('blisslights-work') || !validator.validate(command).ok) return errorBody('invalid-message');
+    if ((command.dataschema !== schema('blisslights-work') && command.dataschema !== lightingWork) || !validator.validate(command).ok) return errorBody('invalid-message');
     if (!Number.isFinite(deadline) || deadline <= now()) return errorBody('expired');
     if (active) return errorBody('unavailable');
     const {action, requestId} = command.data;
     active = true;
-    void writer.run(requestId, action, deadline).then(result => sdk.publish(resultKey, {
+    void writer.run(requestId, action === 'apply' ? command.data : action, deadline).then(result => sdk.publish(resultKey, {
       kind: 'occurrence', subject: target, type: 'org.bunny.blisslights.result.reported',
       dataschema: settingsResult, data: {requestId, result: 'code' in result ? errorBody(result.code) : result},
     }, {parent: command})).catch(() => {

@@ -2,7 +2,7 @@ import type {BunnyModule, DeviceAction, DeviceLink, DeviceSimulation} from '@jim
 import type {Projector} from './rotation.js';
 
 class SimulatedProjector implements Projector {
-  #effect = [44, 20, 0, 7, 135, 33, 0];
+  #effect = [44, 20, 0, 7, 135, 2, 0];
   #writes = 0;
   #pending = false;
   constructor(private loseNext = false, dark = false) {

@@ -6,14 +6,15 @@ import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import type {CompletedOutcome, DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import {Outbox, fullDisk, Outcome, recordLog, type BunnyModule, type Cancel, type Command, type Keyed, type ModuleContext,
   type ModuleRegistration, type Reply, type StateDraft} from '@jimmie-potts/sdk';
-import {controlKey, freshMs, helper, owner, resultKey, rotationOf, schema, settingsResult, settingsState, target, workKey,
-  type Action, type Control, type Report, type Result, type State} from './contract.js';
+import {controlKey, edited, freshMs, helper, layerState, lightingControl, lightingWork, owner, remember,
+  resultKey, rotationOf, sameEffect, schema, settingsResult, settingsState, target, workKey,
+  type Control, type Report, type Result, type State, type Work} from './contract.js';
 import {registerFamilies, schemas, validatorForModule} from './families.js';
 import {serveWriter} from './link.js';
 import {Rotation, type Projector} from './rotation.js';
 
 type Config = {configurationRevision: number};
-type Job = {requestId: string; traceparent: string; action: Action; started: number};
+type Job = Work & {requestId: string; traceparent: string; started: number};
 type Snapshot = {state: State; job: Job | null; last: CompletedOutcome | null};
 const unknown = {status: 'unknown'} as const;
 const unsupported = {supported: false} as const;
@@ -30,7 +31,7 @@ function drafts({state, last}: Snapshot): StateDraft<Keyed>[] {
     lastOutcome: last ? {status: 'known', outcome: last} : unknown, lastTransmission: unknown};
   return [
     {type: 'org.bunny.device.updated', subject: id, dataschema: 'https://bunny.invalid/events/device/2.1', data: device},
-    {type: 'org.bunny.blisslights-state.updated', subject: id, dataschema: state.reading?.settings ? settingsState : schema('blisslights-state'), data: state},
+    {type: 'org.bunny.blisslights-state.updated', subject: id, dataschema: state.previous ? layerState : state.reading?.settings ? settingsState : schema('blisslights-state'), data: state},
   ];
 }
 
@@ -116,7 +117,7 @@ class Owner {
 
   async #accept(command: Command<Control>): Promise<Reply> {
     if (command.source !== 'bunny/core') return errorBody('forbidden');
-    if (command.dataschema !== schema('blisslights-control') || !this.#validator.validate(command).ok) return errorBody('invalid-message');
+    if ((command.dataschema !== schema('blisslights-control') && command.dataschema !== lightingControl) || !this.#validator.validate(command).ok) return errorBody('invalid-message');
     const {action, requestId, expectedGeneration, expectedConfigurationRevision} = command.data;
     const {state, job} = this.#snapshot;
     const now = this.context.clock.now();
@@ -125,25 +126,33 @@ class Owner {
     if (this.#db.prepare('SELECT id FROM requests WHERE id=?').get(requestId)) return errorBody('duplicate-conflict');
     if (expectedConfigurationRevision !== state.configurationRevision || expectedGeneration.epoch !== state.generation.epoch ||
         expectedGeneration.sequence !== state.generation.sequence) return errorBody('revision-conflict');
+    let work: Work;
     if (action !== 'refresh') {
       const {reading} = state;
       if (!state.available || !reading || state.uncertain || now < reading.observedAtMs ||
           now - reading.observedAtMs >= freshMs) return errorBody('unavailable');
-      if (action === 'pause' ? reading.rotation !== 'rotating' : reading.rotation !== 'paused' || !reading.resumable)
-        return errorBody('invalid-state');
-    }
+      if (action === 'apply') {
+        const {lighting} = command.data;
+        if (!reading.settings || !edited(reading.settings, lighting)) return errorBody('invalid-state');
+        work = {action, lighting, expected: reading.settings, observedAtMs: reading.observedAtMs};
+      } else {
+        if (action === 'pause' ? reading.rotation !== 'rotating' : reading.rotation !== 'paused' || !reading.resumable)
+          return errorBody('invalid-state');
+        work = {action};
+      }
+    } else work = {action};
     const next = structuredClone(this.#snapshot);
-    const current = next.job = {action, requestId, started: now, traceparent: command.traceparent};
+    const current = next.job = {...work, requestId, started: now, traceparent: command.traceparent};
     next.state.pending = true;
     await this.#save(next, current);
     this.#age?.();
-    void this.#send(current, Date.parse(command.expiresat ?? ''));
+    void this.#send(current, work, Date.parse(command.expiresat ?? ''));
     return {status: 'accepted'};
   }
 
-  async #send(job: Job, admission: number): Promise<void> {
+  async #send(job: Job, work: Work, admission: number): Promise<void> {
     const {clock, sdk, scheduler} = this.context;
-    const {requestId, action} = job;
+    const {requestId} = job;
     const timeoutMs = job.started + workMs - clock.now();
     if (this.#closed || admission <= clock.now() || timeoutMs <= 0) {
       await this.#finish(requestId, {code: 'expired'});
@@ -152,7 +161,7 @@ class Owner {
     this.#deadline = scheduler.after(timeoutMs, () => {void this.#finish(requestId, {code: 'uncertain-result'});});
     try {
       const reply = await sdk.request(workKey, {subject: target, type: 'org.bunny.blisslights.work.requested',
-        dataschema: schema('blisslights-work'), data: {action}}, {requestId, timeoutMs, parent: job});
+        dataschema: work.action === 'apply' ? lightingWork : schema('blisslights-work'), data: work}, {requestId, timeoutMs, parent: job});
       if (reply.status !== 'accepted') await this.#finish(requestId, {code: reply.status === 'uncertain' ? 'uncertain-result' : 'unavailable'});
     } catch {await this.#finish(requestId, {code: 'uncertain-result'});}
   }
@@ -163,6 +172,10 @@ class Owner {
       if (this.#closed || job?.requestId !== requestId) return;
       this.#deadline?.();
       const now = this.context.clock.now();
+      if (job.action === 'apply' && !('code' in result)) {
+        const expected = edited(job.expected, job.lighting);
+        if (!expected || !result.settings || !sameEffect(result.settings, expected)) result = {code: 'uncertain-result'};
+      }
       if (now >= job.started + workMs || (!('code' in result) && (result.observedAtMs < job.started ||
           result.observedAtMs > now || (job.action === 'pause' && (result.rotation !== 'paused' || !result.resumable)) ||
           (job.action === 'resume' && result.rotation !== 'rotating')))) result = {code: 'uncertain-result'};
@@ -172,11 +185,19 @@ class Owner {
       next.state.available = !('code' in result);
       let outcome: CompletedOutcome;
       if ('code' in result) {
+        delete next.state.previous;
         const possible = result.code === 'uncertain-result' && job.action !== 'refresh';
         next.state.uncertain ||= possible;
         const code = !possible && result.code === 'uncertain-result' ? 'unavailable' : result.code;
         outcome = {requestId, result: possible ? Outcome.uncertain : Outcome.failed, evidence: Outcome.none, error: errorBody(code).error};
       } else {
+        const before = next.state.reading?.settings;
+        if (job.action === 'apply') {
+          next.state.previous = remember(job.expected, next.state.previous);
+        } else if (!before || !result.settings || !sameEffect(
+          job.action === 'refresh' ? before : {...before, motor: result.settings.motor}, result.settings)) {
+          delete next.state.previous;
+        }
         next.state.uncertain = false;
         next.state.reading = result;
         next.state.observationRevision = next.state.revision + 1;
@@ -215,7 +236,7 @@ export function createModule(simulation?: Projector): BunnyModule<Config> {
         !Number.isSafeInteger(section.configurationRevision) || section.configurationRevision < 0) return errorBody('invalid-request');
     return {config: {configurationRevision: section.configurationRevision}, devices: [target]};
   }, deviceCommandAvailability: {'blisslights-control': 'owner-admission'},
-  pages: [{id: 'controls', title: 'Sky Lite rotation', presentation: 'react'}]},
+  pages: [{id: 'controls', title: 'Sky Lite controls', presentation: 'react'}]},
   async start(context) {instance = new Owner(context, simulation); await instance.start();},
   stop: () => instance?.stop()};
 }

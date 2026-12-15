@@ -39,7 +39,7 @@ export type Layers = Omit<Lighting, 'brightness'>;
 export function hasColor(s: Layers): boolean {return s.red + s.green + s.blue > 0;}
 export function remember(s: Layers, previous?: Layers): Layers {
   const {red, green, blue} = hasColor(s) || !previous ? s : previous;
-  return {red, green, blue, stars: s.stars || previous?.stars || 0};
+  return {red, green, blue, stars: s.stars > 0 ? s.stars : previous?.stars ?? 0};
 }
 export type Edit = {action: 'apply'; lighting: Lighting};
 export type LightingWork = Edit & {expected: Settings; observedAtMs: number};
