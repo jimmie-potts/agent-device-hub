@@ -1,3 +1,4 @@
+import type {ReviewStage} from './reviews.js';
 import type {DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import type {LightingDecision} from './lighting-execution.js';
 import type {LightingClarification} from './lighting-control.js';
@@ -112,7 +113,7 @@ export type StagedInput = {action: 'start' | 'answer' | 'new-conversation' | 'qu
   taskId?: string; questionId?: string; queuedId?: string; harness?: CodingChoice; destination?: CodingDestinationChoice; requirements?: CodingRequirements};
 /** One of a profile's conversations as the page lists it (Hub #2029); `current` marks the one new messages go to. */
 export type ConversationSummary = {conversationId: string; current: boolean; messages: number; firstAtMs: number | null; lastAtMs: number | null};
-export type Stage = {ref: string; requestId: string; input: StagedInput | StopCodingInput | MessageCodingInput | OpenNativeClientInput; expires: number};
+export type Stage = {ref: string; requestId: string; input: ReviewStage | StagedInput | StopCodingInput | MessageCodingInput | OpenNativeClientInput; expires: number};
 export type ConversationPage = {version: 1; conversationId: string | null; messages: ConversationMessage[]; currentTask: {taskId: string; question: ConversationQuestion | null} | null; next: number | null};
 /** The transcript item appended for a call, found again by its effect id so a re-run node appends it once. */
 export type Appended = SavedTranscriptItem & {effect: string};

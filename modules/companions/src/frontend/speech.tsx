@@ -1,4 +1,5 @@
-import React, {useEffect, useRef, useState, type RefObject} from 'react';
+import {REACHY_PROFILE} from '../knowledge/model.js';
+import React, {useCallback, useEffect, useRef, useState, type RefObject} from 'react';
 import type {CompanionState, SpeechState} from '@jimmie-potts/event-contracts/v2/companions';
 import type {FrontendContext} from '@jimmie-potts/sdk/frontend';
 import type {SyncedCopy} from '@jimmie-potts/sdk/remote';
@@ -23,7 +24,7 @@ const wording: Record<SpeechPurpose, {section: string; enable: string; mute: str
     scope: 'This tab only. Mute before calls or media; they aren’t detected.'},
   replies: {section: 'Spoken replies', enable: 'Enable spoken replies in this tab', mute: 'Mute spoken replies', on: 'Spoken replies enabled in this tab.',
     off: 'Spoken replies are off in this tab.', other: 'Another tab has speech enabled.', quiet: 'Quiet mode suppresses spoken replies.',
-    scope: 'This tab becomes the one speaker: B.U.N.N.Y.’s replies, and any enabled Reachy alerts, are spoken here. Mute before calls or media; they aren’t detected.'},
+    scope: 'This tab becomes the one speaker: B.U.N.N.Y.’s replies, and any enabled ' + REACHY_PROFILE.name + ' alerts, are spoken here. Mute before calls or media; they aren’t detected.'},
 };
 
 /** A live copy of Reachy's state for the speech endpoint's final policy check, kept in a ref so callbacks see it before React renders it. */
@@ -87,7 +88,9 @@ export function useSpeechControlsSession(context: FrontendContext, companion: Re
   const speechState = useRef<SpeechState | undefined>(undefined);
   const [qualification, setQualification] = useState<SpeechQualification>();
   const [replacement, setReplacement] = useState(0);
+  const draft = useRef<{taskId: string; messageId: string; text: string} | undefined>(undefined);
   const session = useRef<SpeechSession | undefined>(undefined);
+  const withdrawDraft = useCallback(() => {draft.current = undefined; session.current?.update();}, []);
   const current = useRef({context, companion, synced, qualification});
   current.current = {context, companion, synced, qualification};
   const {api, connected} = context;
@@ -102,7 +105,7 @@ export function useSpeechControlsSession(context: FrontendContext, companion: Re
     return () => {active = false;};
   }, [api, connected, replacement]);
   useEffect(() => {
-    const invalidate = (): void => {speechReady.current = false; setSynced(false); session.current?.update();};
+    const invalidate = (): void => {speechReady.current = false; setSynced(false); withdrawDraft();};
     invalidate();
     if (!connected || api.speech === undefined) return;
     let active = true, replacing = false;
@@ -122,7 +125,7 @@ export function useSpeechControlsSession(context: FrontendContext, companion: Re
       copy = result.copy; if (!replacing) show();
     }).catch(() => {if (active) invalidate();});
     return () => {active = false; invalidate(); void copy?.close();};
-  }, [api, connected]);
+  }, [api, connected, withdrawDraft]);
   useEffect(() => {
     setLocal(initial());
     if (api.speech === undefined) return;
@@ -138,12 +141,18 @@ export function useSpeechControlsSession(context: FrontendContext, companion: Re
       const now = current.current, core = now.context.core, copy = now.companion.current;
       if (!copy.live || core === undefined || speechState.current?.availability !== 'available') return false;
       const synced = now.synced && core.sessionsLive && core.modeLive;
-      if (source.kind === 'reply') return replyRefusal({mode: core.mode, synced}) === undefined;
+      if (source.kind === 'reply') {
+        if (source.reply.taskId.startsWith('pair-')) {
+          const selected = draft.current;
+          if (selected?.taskId !== source.reply.taskId || selected.messageId !== source.reply.messageId || selected.text !== source.reply.text) return false;
+        }
+        return replyRefusal({mode: core.mode, synced}) === undefined;
+      }
       return speechRefusal(source.card, {
         nowMs: Date.now(), settings: copy.state.settings, mode: core.mode, synced,
         sessions: core.sessions, priority: presentedPriority(copy.state), scenarioAttention: false, available: copy.state.availability === 'available',
       }) === undefined;
-    }, changed: next => {if (active) setLocal(next);}});
+    }, changed: next => {if (next.availability !== 'available') draft.current = undefined; if (active) setLocal(next);}});
     session.current = value;
     return () => {active = false; session.current = undefined; void value.close();};
   }, [api]);
@@ -155,18 +164,19 @@ export function useSpeechControlsSession(context: FrontendContext, companion: Re
   const operation = playback === undefined || playback === null ? undefined : context.operations.find(value => value.requestId === playback.operationId && value.family === 'companion-speech-play');
   return {local, remote, synced, qualification, ready, selected, other, playback, operation,
     enable: () => session.current?.enable(),
-    mute: () => session.current?.mute(),
-    stop: () => session.current?.stop(),
+    selectDraft: (id: string, request: string, text: string) => {draft.current = {taskId: 'pair-' + id, messageId: 'draft-' + request, text};},
+    withdrawDraft,
+    mute: () => {draft.current = undefined; return session.current?.mute();},
+    stop: () => {draft.current = undefined; return session.current?.stop();},
     recover: (operationId: string, revision: number) => session.current?.recover(operationId, revision) ?? Promise.resolve(false),
   };
 }
 
 export type SpeechControlsSession = ReturnType<typeof useSpeechControlsSession>;
 
-export function SpeechControls({context, companion, compact = false, purpose = 'alerts'}: {
-  context: FrontendContext; companion: Readonly<RefObject<CompanionSpeechCopy>>; compact?: boolean; purpose?: SpeechPurpose;
+export function SpeechControls({context, speech, compact = false, purpose = 'alerts'}: {
+  context: FrontendContext; speech: SpeechControlsSession; compact?: boolean; purpose?: SpeechPurpose;
 }): React.JSX.Element {
-  const speech = useSpeechControlsSession(context, companion);
   const {local, remote, ready, selected, other, playback, operation} = speech;
   const words = wording[purpose];
   const availabilityText = !ready ? 'Speech unavailable. A qualified Chrome browser, local English voice and current connection are required.'

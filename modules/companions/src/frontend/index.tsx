@@ -1,4 +1,6 @@
-import {SpeechControls, type CompanionSpeechCopy} from './speech.js';
+import {REACHY_PROFILE} from '../knowledge/model.js';
+import {CodingPairing} from './pairing.js';
+import {SpeechControls, useSpeechControlsSession, type CompanionSpeechCopy} from './speech.js';
 import {CompanionCard} from './card.js';
 import {CodingSuggestions} from './suggestions.js';
 import {KnowledgePage} from './knowledge.js';
@@ -15,7 +17,7 @@ import {followReachy} from './reachy-feed.js';
 
 const labels: Readonly<Record<CompanionCategory, string>> = {'coding-attention': 'Coding attention', 'coding-notice': 'Turn endings', 'simulated-social': 'Simulated social'};
 const reasons: Readonly<Record<string, string>> = {
-  'invalid-input': 'The opportunity input was refused.', 'awaiting-publication': 'Card stored; publication is pending. Whether it was seen is unknown.', disabled: 'Reachy is disabled.', presented: 'A card was published. Whether it was seen is unknown.', 'settings-saved': 'Controls saved.',
+  'invalid-input': 'The opportunity input was refused.', 'awaiting-publication': 'Card stored; publication is pending. Whether it was seen is unknown.', disabled: REACHY_PROFILE.name + ' is disabled.', presented: 'A card was published. Whether it was seen is unknown.', 'settings-saved': 'Controls saved.',
   'scenario-admitted': 'Synthetic scenario accepted.', 'category-muted': 'This category is muted.', expired: 'The evidence expired.',
   'core-unavailable': 'Current core state is unavailable.', 'stale-source': 'The session is no longer in the current session list.', 'obsolete-turn': 'The turn changed.',
   'source-changed': 'The session changed while turn or attention identity was unknown.', 'attention-cleared': 'The attention item was cleared.', 'attention-priority': 'Coding attention takes priority.',
@@ -31,6 +33,7 @@ function ReachyView({context, advanced = false}: {context: FrontendContext; adva
   const [synced, setSynced] = useState(false);
   // Speech's final check must see callback updates before React renders them.
   const speech = useRef<CompanionSpeechCopy>({state: undefined, live: false});
+  const voice = useSpeechControlsSession(context, speech);
   const {api, connected} = context;
   useEffect(() => {
     const invalidate = (): void => {speech.current = {state: speech.current.state, live: false}; setSynced(false);};
@@ -55,8 +58,8 @@ function ReachyView({context, advanced = false}: {context: FrontendContext; adva
       void command.run({family: 'companion-settings-set', target: 'reachy', requestId: crypto.randomUUID(), data: {expectedRevision: state.revision, enabled, muted, snooze}});
     };
     const snoozed = state.settings.snoozedUntilMs > Date.now();
-    return <><fieldset className="companion-controls" disabled={locked}><legend>Reachy controls</legend>
-      <button className="companion-primary" type="button" aria-label={`${state.settings.enabled ? 'Disable' : 'Enable'} Reachy text cards`} aria-pressed={state.settings.enabled}
+    return <><fieldset className="companion-controls" disabled={locked}><legend>{REACHY_PROFILE.name} controls</legend>
+      <button className="companion-primary" type="button" aria-label={`${state.settings.enabled ? 'Disable' : 'Enable'} ${REACHY_PROFILE.name} text cards`} aria-pressed={state.settings.enabled}
         onClick={() => {save(!state.settings.enabled, state.settings.muted);}}>{state.settings.enabled ? 'Disable' : 'Enable'} text cards</button>
       <div className="companion-categories">{(Object.keys(labels) as CompanionCategory[]).map((category, index) => <button type="button" key={category}
         title={labels[category]} aria-label={`${state.settings.muted.includes(category) ? 'Unmute' : 'Mute'} ${labels[category]}`} aria-pressed={state.settings.muted.includes(category)}
@@ -67,12 +70,12 @@ function ReachyView({context, advanced = false}: {context: FrontendContext; adva
     </fieldset>
       <p className="companion-small" role="status">{command.text}</p></>;
   }}</Command>;
-  return <section aria-label="Reachy" className="companion-page">
-    <CompanionCard companion="reachy" name="Reachy" caption="Text companion"
-      {...(!connected || unavailable ? {notice: <p>Reachy state is unavailable. Saved reactions are history.</p>} : {})}
+  return <section aria-label={REACHY_PROFILE.name} className="companion-page">
+    <CompanionCard companion="reachy" name={REACHY_PROFILE.name} caption="Text companion"
+      {...(!connected || unavailable ? {notice: <p>{REACHY_PROFILE.name} state is unavailable. Saved reactions are history.</p>} : {})}
       faces={[
         {id: 'latest', label: 'Latest', content: <>
-          <p className="companion-message">{presentation?.text ?? (live ? 'No reaction yet.' : 'Reachy unavailable.')}</p>
+          <p className="companion-message">{presentation?.text ?? (live ? 'No reaction yet.' : REACHY_PROFILE.name + ' unavailable.')}</p>
           {presentation != null && <>
             <p className="companion-small"><span>{presentation.history || !live ? 'Saved history' : state?.decision === 'awaiting-publication' ? 'Publication pending' : 'Published card'}</span>
               {' · '}<span>{presentation.opportunity.context === 'scenario' ? 'Simulated scenario' : 'Real coding metadata'}</span></p>
@@ -80,22 +83,23 @@ function ReachyView({context, advanced = false}: {context: FrontendContext; adva
           </>}
         </>},
         {id: 'controls', label: 'Controls', content: controls},
-        {id: 'voice', label: 'Voice', content: <SpeechControls context={context} companion={speech} compact/>},
+        {id: 'voice', label: 'Voice', content: <SpeechControls context={context} speech={voice} compact/>},
       ]} footer={<>
         {presentation?.opportunity.context === 'live' && presentation.opportunity.session !== null && <a href="#/">Open session</a>}
         {!advanced && <a href="#/module/companions/reachy">Tools</a>}
       </>}/>
     {!context.control && <p className="companion-small">Read-only access. Controls require operator authority.</p>}
+    {advanced && <CodingPairing context={context} speech={voice}/>}
     {advanced && <details className="companion-evidence"><summary>Evidence &amp; tools</summary>
     <p>A fixed-text desk companion. Text cards and spoken alerts have separate enable controls.</p>
-    {!live && <p role="status">Reachy state is unavailable.</p>}
+    {!live && <p role="status">{REACHY_PROFILE.name} state is unavailable.</p>}
     {state !== undefined && <>
       <p role="status">{reasons[state.decision] ?? 'No reaction.'} <small>Reason: {state.decision}</small></p>
       <Facts items={[
         ['Enabled', state.settings.enabled ? 'Yes' : 'No'], ['Presentation', state.availability],
         ['Social local day', state.settings.timeZone], ['Social snooze', state.settings.snoozedUntilMs > Date.now() ? 'Snoozed for up to one hour' : 'Off'],
       ]}/>
-      {presentation === null || presentation === undefined ? <p>No Reachy card yet.</p> : <article aria-label="Reachy evidence">
+      {presentation === null || presentation === undefined ? <p>No {REACHY_PROFILE.name} card yet.</p> : <article aria-label={REACHY_PROFILE.name + ' evidence'}>
         <Badge>{presentation.history || !live ? 'Saved history' : state.decision === 'awaiting-publication' ? 'Publication pending' : 'Published card'}</Badge>
         <Badge>{presentation.opportunity.context === 'scenario' ? 'Simulated scenario' : 'Real coding metadata'}</Badge>
         <p>{presentation.text}</p>

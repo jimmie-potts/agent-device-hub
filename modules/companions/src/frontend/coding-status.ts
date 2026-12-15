@@ -1,10 +1,11 @@
+import {REACHY_PROFILE} from '../knowledge/model.js';
 // The coding worker as the Conversation page shows it (Hub #2028): the worker's slots, this companion's slot, whether a
 // task's approved hand-off waits for a busy slot, and the shared plan usage windows its readiness reported. Pure
 // functions of the synced `coding-state`, so the page never guesses beyond what the module published.
 import type {AssistantProfile} from '@jimmie-potts/event-contracts/v2/assistant';
 import type {CodingReadiness, CodingState} from '@jimmie-potts/event-contracts/v2/coding';
 
-const NAMES: Readonly<Record<AssistantProfile, string>> = {bunny: 'B.U.N.N.Y.', reachy: 'Reachy', microduck: 'MicroDuck'};
+const NAMES: Readonly<Record<AssistantProfile, string>> = {bunny: 'B.U.N.N.Y.', reachy: REACHY_PROFILE.name, microduck: 'MicroDuck'};
 export const companionName = (profile: AssistantProfile): string => NAMES[profile];
 /** Whether the worker holds one slot per companion; an older worker that declares none holds one run for every companion. */
 const perCompanion = (coding: CodingState): boolean => (coding.slots ?? 1) >= 3;

@@ -11,7 +11,7 @@ export function CompanionCard({companion, name, caption, faces, notice, footer}:
   const hasNotice = notice !== undefined;
   useEffect(() => {if (!hasNotice) setShowNotice(false);}, [hasNotice]);
   return <article className="widget companion-card" data-companion={companion} data-widget={companion === 'duck' ? 'duck-latest' : 'reachy'}
-    aria-label={companion === 'duck' ? 'MicroDuck latest meaning' : 'Reachy card'} onKeyDown={event => {
+    aria-label={companion === 'duck' ? 'MicroDuck latest meaning' : name + ' card'} onKeyDown={event => {
       if (event.key === 'Escape' && showNotice) {setShowNotice(false); warning.current?.focus();}
     }}>
     <header className="companion-head widget-head"><div><h2>{name}</h2><p>{caption}</p></div>
