@@ -69,6 +69,8 @@ void test('no completion credit for missing stage authorization, replayed receip
   assert.equal(judge([],{receipts:[]}).result,'unknown');
   assert.equal(judge([300]).result,'unknown');
   assert.equal(judge([300,1200],{receipts:receipt.receipts.slice(0,1)}).result,'unknown');
+  const sameTick = receipt.receipts.map(item=>({...item,pose:item.pose && {...item.pose,observedAtMs:1900}}));
+  assert.equal(judge([1800,1900],{receipts:sameTick}).result,'unknown');
   assert.equal(judge([300,1200],{receipts:receipt.receipts.map(item=>({...item,task:'same'}))}).result,'unknown');
   assert.equal(judge([300,1200],{result:'refused',code:'unavailable'}).result,'unknown');
   assert.equal(judge([300,1200],{result:'cancelled',code:'cancelled'}).transmitted,true);

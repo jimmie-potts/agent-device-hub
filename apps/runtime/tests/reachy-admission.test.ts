@@ -36,6 +36,10 @@ it('Mini Lite uses one live helper, the browser, a finite program and an indepen
   class Rival extends SimulatedReachy {
     override async move(...args:Parameters<SimulatedReachy['move']>):Promise<string> {
       if (busy) throw new Error('another app owns the daemon');
+      // The fake completes in a microtask. Model a new telemetry tick for each
+      // pose so two different positions cannot share a millisecond timestamp.
+      const permissionTime = Date.now();
+      await waitFor(() => Date.now() > permissionTime);
       return super.move(...args);
     }
   }
