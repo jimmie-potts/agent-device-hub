@@ -944,6 +944,7 @@ export class Gateway {
       return errorBody('forbidden', {detail: 'a Conversation attachment requires the Art binary upload'});
     }
     if (family === 'art-upload-stage' && uploadOwner !== 'art') return errorBody('forbidden', {detail: 'a local GIF requires the Art binary upload'});
+    if (family === 'apartment-zones-set' && principal.kind !== 'browser') return errorBody('forbidden');
     if (family.startsWith('blisslights-') && principal.kind !== 'browser') return errorBody('forbidden');
     if (family.startsWith('microduck-') && principal.kind !== 'browser') return errorBody('forbidden', {detail: 'MicroDuck controls require the operator dashboard session'});
     const command = this.#command(principal.source, family, input);

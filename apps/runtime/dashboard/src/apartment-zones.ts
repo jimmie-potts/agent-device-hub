@@ -65,21 +65,20 @@ export function readFloorZones(model:ApartmentModel):FloorZones{
   try{return readStoredZones(model);}catch{return {};}
 }
 
-/** An empty, completed sync is possible when the first plan was prepared after startup. */
-export function sharedZones(model:ApartmentModel,copies:readonly RuntimeCopy[],connected:boolean):ApartmentZonesRecord|undefined{
+/** A new plan needs a real revision-zero record. An empty copy is unavailable. */
+export function sharedZones(model:ApartmentModel,copies:readonly RuntimeCopy[],connected:boolean,floorId:string):ApartmentZonesRecord|undefined{
   const copy=copies.find(item=>item.owner==='bunny/core'&&item.family==='apartment-zones');
-  if(!connected||copy?.synced!==true||copy.records.length>1)return undefined;
-  if(copy.records.length===0)return {id:'apartment',revision:0,planId:model.calibration.planId,zones:[]};
-  return lastZoneRecord(model,copies);
+  if(!connected||copy?.synced!==true)return undefined;
+  return lastZoneRecord(model,copies,floorId);
 }
 
 /** While disconnected retain names for the unavailable list only. */
-export function lastZoneRecord(model:ApartmentModel,copies:readonly RuntimeCopy[]):ApartmentZonesRecord|undefined{
+export function lastZoneRecord(model:ApartmentModel,copies:readonly RuntimeCopy[],floorId:string):ApartmentZonesRecord|undefined{
   const {planId}=model.calibration;
   const copy=copies.find(item=>item.owner==='bunny/core'&&item.family==='apartment-zones');
   if(copy?.records.length!==1)return undefined;
   const record=copy.records[0] as ApartmentZonesRecord;
-  if(record.planId!==planId||!record.zones.every(zone=>{
+  if(record.planId!==planId||record.floorId!==floorId||!record.zones.every(zone=>{
     const room=model.rooms.find(item=>item.id===zone.roomId);
     return room!==undefined&&floorZone(room,zone.start,zone.end)!==undefined;
   }))return undefined;

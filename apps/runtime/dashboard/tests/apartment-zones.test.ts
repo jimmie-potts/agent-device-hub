@@ -10,16 +10,19 @@ const zones:NamedFloorZone[]=Array.from({length:5},(_,i)=>({
   roomId:'studio',id:'spot-'+i,name:'Spot '+i,start:[i*.6,.5],end:[i*.6+.4,1],
 }));
 const first=zones[0];assert.ok(first);
-const record={id:'apartment' as const,revision:6,planId:model.calibration.planId,zones};
+const floorId='f'.repeat(64);
+const record={floorId,id:'apartment' as const,revision:6,planId:model.calibration.planId,zones};
 const copy={owner:'bunny/core',family:'apartment-zones' as const,synced:true,records:[record]};
 
 void test('floor overlays only trust a current, complete copy for this plan',()=>{
-  assert.equal(sharedZones(model,[copy],true),record);
-  assert.equal(sharedZones(model,[copy],false),undefined);
-  assert.equal(sharedZones(model,[{...copy,synced:false}],true),undefined);
-  assert.equal(sharedZones(model,[],true),undefined);
-  assert.equal(sharedZones(model,[{...copy,records:[{...record,planId:'old'}]}],true),undefined);
-  assert.equal(sharedZones(model,[{...copy,records:[{...record,zones:[...zones,{...first,roomId:'reading'}]}]}],true),undefined);
+  assert.equal(sharedZones(model,[copy],true,floorId),record);
+  assert.equal(sharedZones(model,[copy],true,'a'.repeat(64)),undefined);
+  assert.equal(sharedZones(model,[copy],false,floorId),undefined);
+  assert.equal(sharedZones(model,[{...copy,synced:false}],true,floorId),undefined);
+  assert.equal(sharedZones(model,[],true,floorId),undefined);
+  assert.equal(sharedZones(model,[{...copy,records:[]}],true,floorId),undefined);
+  assert.equal(sharedZones(model,[{...copy,records:[{...record,planId:'old'}]}],true,floorId),undefined);
+  assert.equal(sharedZones(model,[{...copy,records:[{...record,zones:[...zones,{...first,roomId:'reading'}]}]}],true,floorId),undefined);
   assert.equal(zoneTracking(first,[],[]),'unavailable');
 });
 

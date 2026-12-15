@@ -2,7 +2,9 @@
 
 ### Requirement: Private apartment zone families
 
-The core SHALL publish the current prepared plan's private `apartment-zones` record with a plan ID, revision and at most 32 named rectangles. The closed `apartment-zones-set` command SHALL carry the request ID, plan ID, expected revision and full replacement set. Each zone SHALL have a distinct stable ID, a unique nonblank name of up to 48 characters, a room ID and ordered opposite X/Z corners. The operator-only command SHALL check expiry, revision, active plan and the complete footprint and commit the set with its tracked outcome before publication. It SHALL issue no device command.
+The core SHALL publish the prepared plan's private `apartment-zones` record with plan ID, floor geometry ID, revision and at most 32 named rectangles. The closed `apartment-zones-set` command SHALL carry the request ID, plan and floor IDs, expected revision and full replacement set. Each zone SHALL have a distinct stable ID, a unique nonblank name of up to 48 characters, a room ID and ordered opposite X/Z corners.
+
+Only a browser operator SHALL be able to save. The core SHALL check expiry, revision, active plan, floor identity and complete containment, then commit the set with its tracked outcome before publication. It SHALL issue no device command.
 
 #### Scenario: Shared edits and isolation
 
@@ -13,3 +15,13 @@ The core SHALL publish the current prepared plan's private `apartment-zones` rec
 
 - **WHEN** an edit has a rectangle outside its room, duplicate IDs or names equal after normalization, trimming and lowercasing
 - **THEN** the entire replacement is refused and no part of the edit is published
+
+#### Scenario: Changed room geometry with the same plan ID
+
+- **WHEN** a corrected scan changes a footprint or floor height
+- **THEN** the editor opens the set for the new geometry and retains the earlier set for its original geometry
+
+#### Scenario: Missing plan during synchronization
+
+- **WHEN** the prepared document cannot be read
+- **THEN** the editor stays unavailable until a new sync obtains an authoritative record, even for a new empty plan

@@ -7,6 +7,7 @@
     "id",
     "revision",
     "planId",
+    "floorId",
     "zones"
   ],
   "properties": {
@@ -15,6 +16,10 @@
     },
     "revision": {
       "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+    },
+    "floorId": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
     },
     "planId": {
       "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"

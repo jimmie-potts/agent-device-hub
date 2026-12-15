@@ -4,7 +4,7 @@ import {defineFamily} from './registry.js';
 export type NamedFloorZone = {
   id: string; name: string; roomId: string; start: [number, number]; end: [number, number];
 };
-type ZoneSet = {planId: string; zones: NamedFloorZone[]};
+type ZoneSet = {planId: string; floorId: string; zones: NamedFloorZone[]};
 export type ApartmentZonesRecord = ZoneSet & {id: 'apartment'; revision: number};
 export type ApartmentZonesSetRequest = ZoneSet & {requestId: string; expectedRevision: number};
 

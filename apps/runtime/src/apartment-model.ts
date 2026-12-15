@@ -1,4 +1,13 @@
 /** Prepared, renderer-independent apartment content. Positions use meters and +Y up. */
+/** Bind floor rectangles to room geometry without invalidating them for furniture or artwork edits. */
+export async function apartmentFloorId(model: ApartmentModel): Promise<string> {
+  const rooms = [...model.rooms].sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const coordinates = rooms.map(({id,floorY,footprint}) => [id,floorY,footprint]);
+  const bytes = new TextEncoder().encode(JSON.stringify(coordinates));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2,'0')).join('');
+}
+
 export type Provenance = 'measured' | 'inferred' | 'unresolved';
 export type ApartmentPoint = [number, number];
 export type ApartmentVector = [number, number, number];

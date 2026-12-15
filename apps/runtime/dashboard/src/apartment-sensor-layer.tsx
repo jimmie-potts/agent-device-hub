@@ -1,6 +1,6 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import type {NamedFloorZone} from '@jimmie-potts/event-contracts/v2/families';
-import {apartmentContains,type ApartmentModel,type ApartmentPoint} from '../../src/apartment-model.ts';
+import {apartmentContains,apartmentFloorId,type ApartmentModel,type ApartmentPoint} from '../../src/apartment-model.ts';
 import {sendAction} from './actions.ts';
 import type {DashboardConnection} from './connection.ts';
 import type {RuntimeCopy} from './runtime-feeds.ts';
@@ -22,16 +22,22 @@ export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentP
   const [attempt,setAttempt]=useState<Attempt|null>(null);
   const busy=useRef(false);
   const legacy=useMemo(()=>readFloorZones(model),[model]);
-  const record=useMemo(()=>sharedZones(model,copies,connected),[model,copies,connected]);
+  const [floorId,setFloorId]=useState('');
+  useEffect(()=>{
+    let active=true;
+    void apartmentFloorId(model).then(id=>{if(active)setFloorId(id);},()=>{if(active)setError('Floor verification requires a secure connection.');});
+    return ()=>{active=false;};
+  },[model]);
+  const record=useMemo(()=>sharedZones(model,copies,connected,floorId),[model,copies,connected,floorId]);
   const editable=!!record&&connection.getState().runtime.control;
   const conflict=!!record&&!!draft&&record.revision!==draft.revision;
   const nameError=record&&draft?zoneNameError(record.zones,draft.id,draft.name):'';
   const sources=useMemo(()=>filter===null?presence.sensors:presence.sensors.slice(filter,filter+1),[filter,presence.sensors]);
   const points:readonly PresencePoint[]=useMemo(()=>enabled?presence.points.filter(point=>sources.some(source=>source.record.sensorId===point.sensorId)):[],
     [enabled,presence.points,sources]);
-  const rows=useMemo(()=>(record??lastZoneRecord(model,copies))?.zones.map(zone=>({
+  const rows=useMemo(()=>(record??lastZoneRecord(model,copies,floorId))?.zones.map(zone=>({
     ...zone,tracking:record?zoneTracking(zone,points,sources):'unavailable' as const,
-  }))??[],[model,copies,record,points,sources]);
+  }))??[],[model,copies,record,points,sources,floorId]);
   const overlays:ApartmentZoneOverlay[]=useMemo(()=>{
     if(!enabled||!record)return [];
     const shapes=draft?.zone&&!conflict?replaceZone(record.zones,draft.id,{...draft.zone,id:draft.id,name:draft.name}):record.zones;
@@ -79,7 +85,7 @@ export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentP
     const synced=await connection.refreshApartmentZones().catch(()=>false);
     if(!synced){setError('Could not refresh shared zones. Check the connection.');return;}
     if(attempt?.phase==='checking'){
-      const current=sharedZones(model,connection.getState().runtime.copies,true);
+      const current=sharedZones(model,connection.getState().runtime.copies,true,floorId);
       if(!current)return;
       if(current.revision!==draft?.revision)return;
       busy.current=false;setAttempt(null);
@@ -94,7 +100,7 @@ export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentP
     const zones=replaceZone(record.zones,draft.id,remove?undefined:next);
     busy.current=true;setAttempt({zones,phase:'sending'});setError('');
     const reply=await sendAction({family:'apartment-zones-set',target:'apartment',requestId:crypto.randomUUID(),
-      data:{planId:record.planId,expectedRevision:draft.revision,zones}});
+      data:{planId:record.planId,floorId:record.floorId,expectedRevision:draft.revision,zones}});
     if('error' in reply&&reply.error.code!=='uncertain-result'){
       busy.current=false;setAttempt(null);
       setError(reply.error.code==='revision-conflict'?'Shared zones changed. Refresh and reopen the editor.':'Could not save the zone. Your draft is still here.');

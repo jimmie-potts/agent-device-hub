@@ -16,7 +16,10 @@ zone. Use **Cancel** to leave the shared set unchanged.
 
 The runtime keeps up to 32 zones per plan. Give each a distinct name of
 1 to 48 characters. If the plan's coordinate system changes, assign a new
-`calibration.planId`. Returning to an earlier plan ID restores its set.
+`calibration.planId`. Zones also follow the room outlines and floor
+heights. A corrected outline starts a separate set even under the same
+plan ID. Returning to the original plan and geometry restores its set.
+Furniture and artwork edits keep the existing set.
 When a browser has old Couch or Kitchen work area rectangles, choose
 **Import from browser** and review each one before saving. The browser
 keeps the original. A name conflict requires a different name.

@@ -3,7 +3,7 @@ import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import {coreValidator, type ApartmentZonesRecord, type ApartmentZonesSetRequest} from '@jimmie-potts/event-contracts/v2/families';
 import {Outcome, fullDisk, type Command, type Reply, type StateDraft} from '@jimmie-potts/sdk';
 import {apartmentActiveFile, apartmentDirectory, apartmentErrorCode, readApartmentDocument, requireApartmentDirectory} from '../apartment/content.js';
-import {apartmentContainsShape, type ApartmentModel} from '../apartment-model.js';
+import {apartmentFloorId, apartmentContainsShape, type ApartmentModel} from '../apartment-model.js';
 import type {CoreHandle, CorePart} from './core.js';
 import type {CoreTransaction} from './store.js';
 import type {CompletedOutcome} from './tracker.js';
@@ -33,7 +33,7 @@ export class ApartmentZonesPart implements CorePart {
   readonly #admission: Admission;
   #read: StatementSync | undefined;
   #write: StatementSync | undefined;
-  #active: ApartmentModel | undefined;
+  #active: {planId:string;floorId:string} | undefined;
 
   constructor(files: () => string, admission: Admission) {
     this.#files = files;
@@ -53,22 +53,28 @@ export class ApartmentZonesPart implements CorePart {
   }
 
   async start(core: CoreHandle): Promise<void> {
-    const registration = core.sdk.respond<ApartmentZonesSetRequest>('bunny.cmd.apartment-zones-set.apartment', command => this.#save(core, command));
-    await Promise.all([registration, this.#plan().then(model => { this.#active = model; }, () => {
-      // An installation can have standalone rooms only. Recheck the prepared document on an explicit write.
-      this.#active = undefined;
-    })]);
+    await core.sdk.respond<ApartmentZonesSetRequest>('bunny.cmd.apartment-zones-set.apartment', command => this.#save(core, command));
   }
 
-  #current(planId: string): ApartmentZonesRecord {
+  async prepare(): Promise<void> {
+    if (this.#active) return;
+    try {
+      const model = await this.#plan();
+      this.#active = {planId:model.calibration.planId, floorId:await apartmentFloorId(model)};
+    } catch {
+      // No authoritative record until a prepared plan can be read. Do not cache a failed read.
+    }
+  }
+
+  #current({planId, floorId}: {planId:string;floorId:string}): ApartmentZonesRecord {
     if (!this.#read) throw new Error('zone store unavailable');
-    const row = this.#read.get(planId);
-    return row === undefined ? {id:'apartment', planId, revision:0, zones:[]} : JSON.parse(String(row.record)) as ApartmentZonesRecord;
+    const row = this.#read.get(planId + ':' + floorId);
+    return row === undefined ? {id:'apartment', planId, floorId, revision:0, zones:[]} : JSON.parse(String(row.record)) as ApartmentZonesRecord;
   }
 
   states(families: readonly string[]): StateDraft[] {
     if (!families.includes('apartment-zones') || !this.#active) return [];
-    const current = this.#current(this.#active.calibration.planId);
+    const current = this.#current(this.#active);
     return [draft(current)];
   }
 
@@ -80,26 +86,26 @@ export class ApartmentZonesPart implements CorePart {
     command = {...command, data: structuredClone(command.data)};
     try {
       await core.ready;
-      const {planId, expectedRevision, zones} = command.data;
+      const {planId, floorId, expectedRevision, zones} = command.data;
       let model: ApartmentModel;
       try { model = await this.#plan(); }
       catch (error) { return errorBody(apartmentErrorCode(error)); }
-      if (model.calibration.planId !== planId) return errorBody('revision-conflict');
+      if (model.calibration.planId !== planId || await apartmentFloorId(model) !== floorId) return errorBody('revision-conflict');
       if (!fits(model, command.data)) return errorBody('invalid-request');
       let committed: (() => void) | undefined;
       const result = await core.transaction(tx => {
         if (!this.#write) return errorBody('unavailable');
         if (Date.parse(command.expiresat ?? '') <= tx.atMs) return errorBody('expired');
-        if (this.#current(planId).revision !== expectedRevision) return errorBody('revision-conflict');
-        const record: ApartmentZonesRecord = {id:'apartment', planId, revision:tx.revision(), zones};
-        if (Number(this.#write.run(planId, JSON.stringify(record)).changes) !== 1) throw new Error('zone commit refused');
+        if (this.#current(command.data).revision !== expectedRevision) return errorBody('revision-conflict');
+        const record: ApartmentZonesRecord = {id:'apartment', planId, floorId, revision:tx.revision(), zones};
+        if (Number(this.#write.run(planId + ':' + floorId, JSON.stringify(record)).changes) !== 1) throw new Error('zone commit refused');
         tx.add('bunny.state.apartment-zones.apartment', {kind:'state', ...draft(record)}, {parent:command});
         tx.take(command);
         committed = admission.complete(tx, command, {result:Outcome.succeeded, evidence:Outcome.observed});
         return {status:'accepted'} as const;
       });
       if ('error' in result) return result;
-      this.#active = model;
+      this.#active = {planId, floorId};
       committed?.();
       return result;
     } catch (error) {

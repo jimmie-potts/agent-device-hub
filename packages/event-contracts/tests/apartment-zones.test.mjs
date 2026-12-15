@@ -13,7 +13,7 @@ const envelope = (command, zones = [zone]) => ({
   dataschema:'https://bunny.invalid/events/apartment-zones'+(command?'-set':'')+'/2.0',
   traceparent:'00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
   ...(command ? {expiresat:'2026-10-17T12:00:10.000Z'} : {}),
-  data:{planId:'sample-plan',zones,...(command?{requestId:'zones-test',expectedRevision:0}:{id:'apartment',revision:1})},
+  data:{planId:'sample-plan',floorId:'a'.repeat(64),zones,...(command?{requestId:'zones-test',expectedRevision:0}:{id:'apartment',revision:1})},
 });
 
 test('named zones have bounded, unambiguous state and commands', () => {
@@ -29,6 +29,7 @@ test('named zones have bounded, unambiguous state and commands', () => {
     assert.equal(validator.validate({...valid,subject:'other'}).ok,false);
   }
   assert.equal(validator.validate({...envelope(false),source:'bunny/modules/test'}).ok,false);
+  assert.equal(validator.validate({...envelope(true),data:{...envelope(true).data,floorId:'short'}}).ok,false);
   const stale=envelope(true);delete stale.data.expectedRevision;
   assert.equal(validator.validate(stale).ok,false);
 });
