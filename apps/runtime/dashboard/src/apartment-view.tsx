@@ -140,7 +140,7 @@ function ApartmentInspection({connection,connected,model,layout,layoutLive,devic
     <header className="apartment-heading">
       <div><p className="apartment-kicker">Room models</p><h3>Apartment</h3></div>
       <div className="apartment-framing">
-        <label>Frame<select aria-label="Frame the apartment or a room" disabled={sensorLayer.draft!==null} value={room??''} onChange={event=>{
+        <label>Frame<select aria-label="Frame the apartment or a room" disabled={!!sensorLayer.attempt} value={room??''} onChange={event=>{
           setRoom(event.target.value===''?null:event.target.value);setSelected(null);
         }}><option value="">Whole apartment</option>{model.rooms.map(item=><option key={item.id} value={item.id}>{roomName(item.id)}</option>)}</select></label>
       </div>
@@ -159,7 +159,7 @@ function ApartmentInspection({connection,connected,model,layout,layoutLive,devic
           <button type="button" disabled={!!sensorLayer.attempt} aria-pressed={sensorLayer.enabled} onClick={sensorLayer.toggle}>Sensors</button>
         </div>
       </div>
-      {sensorLayer.enabled&&<ApartmentSensorTools layer={sensorLayer} failed={failed} sensorCount={presence.sensors.length}/>}
+      {sensorLayer.enabled&&<ApartmentSensorTools layer={sensorLayer} roomName={roomName} failed={failed} sensorCount={presence.sensors.length}/>}
       <div className="apartment-viewport" hidden={failed}>
         <canvas ref={canvas} role="img" aria-label="Furnished apartment diagram; numbered light fixtures and reported anonymous presence are listed below"/>
         {sensorLayer.enabled&&<ApartmentZoneOverlays layer={sensorLayer} region={zoneMarks}/>}

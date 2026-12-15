@@ -9,14 +9,14 @@ import type {ApartmentRenderer,ApartmentZoneOverlay,ProjectedZone} from './apart
 import {floorZone,lastZoneRecord,readFloorZones,replaceZone,sameZones,sharedZones,zoneNameError,ZONE_IDS,ZONE_NAMES,zoneTracking,type FloorZone,type ZoneTracking} from './apartment-zones.ts';
 
 type Filter=0|1|null;
-type Draft={id:string;name:string;roomId:string;revision:number;first?:ApartmentPoint;zone?:FloorZone};
+type Draft={id:string;name:string;revision:number;first?:{roomId:string;point:ApartmentPoint};zone?:FloorZone};
 type Sync={connection:DashboardConnection;connected:boolean;copies:readonly RuntimeCopy[]};
 type Attempt={zones:NamedFloorZone[];phase:'sending'|'checking'};
 const filterOptions=[{label:'Pro 1',value:0},{label:'Pro 2',value:1},{label:'Both',value:null}] as const;
 const zoneLabels:Record<ZoneTracking,string>={tracked:'Tracked point',none:'No tracked point',unavailable:'Position unavailable'};
 
 export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentPresence,room:string|null,
-  focusFloor:(id:string)=>void,{connection,connected,copies}:Sync){
+  focusFloor:(id:string|null)=>void,{connection,connected,copies}:Sync){
   const [enabled,setEnabled]=useState(false),[filter,setFilter]=useState<Filter>(null);
   const [draft,setDraft]=useState<Draft|null>(null),[error,setError]=useState('');
   const [attempt,setAttempt]=useState<Attempt|null>(null);
@@ -49,29 +49,37 @@ export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentP
 
   function openEdit(id:string,name:string,zone?:FloorZone):void{
     if(!editable||draft||busy.current)return;
-    const mapped=new Set(presence.sensors.map(source=>source.record.roomId));
-    const selected=zone?.roomId??room??(mapped.size===1?[...mapped][0]:undefined)??(model.rooms.length===1?model.rooms[0]?.id:undefined);
-    if(selected===undefined||!model.rooms.some(item=>item.id===selected)){
-      setError('Frame a room to draw a zone.');
-      return;
-    }
-    focusFloor(selected);
-    setDraft({id,name,roomId:selected,revision:record.revision,...(zone?{zone:{roomId:zone.roomId,start:zone.start,end:zone.end}}:{})});
+    focusFloor(zone?.roomId??room);
+    setDraft({id,name,revision:record.revision,...(zone?{zone:{roomId:zone.roomId,start:zone.start,end:zone.end}}:{})});
+    setError('');
+  }
+
+  function clearCorner():void{
+    if(!draft?.first||busy.current)return;
+    setDraft({id:draft.id,name:draft.name,revision:draft.revision});
     setError('');
   }
 
   function pick(renderer:ApartmentRenderer|undefined,event:React.MouseEvent<HTMLButtonElement>):void{
     if(!draft||busy.current||conflict||!editable)return;
-    const floor=model.rooms.find(item=>item.id===draft.roomId);
-    if(floor===undefined)return;
-    const value=renderer?.floorPoint(event.clientX,event.clientY,floor.floorY);
-    if(value===undefined||!apartmentContains(floor.footprint,value)){setError('Pick a corner inside the room.');return;}
-    if(draft.first===undefined||draft.zone!==undefined){
-      setDraft({id:draft.id,name:draft.name,revision:draft.revision,roomId:draft.roomId,first:value});setError('');return;
+    const {first,id,name,revision}=draft;
+    // The frame filters visible floors. Only a picked corner binds a new rectangle to a room.
+    const hits=model.rooms.flatMap(floor=>{
+      if(room!==null&&floor.id!==room)return [];
+      if(first&&floor.id!==first.roomId)return [];
+      const point=renderer?.floorPoint(event.clientX,event.clientY,floor.floorY);
+      return point&&apartmentContains(floor.footprint,point)?[{floor,point}]:[];
+    });
+    const hit=hits[0];
+    if(!hit){setError(first?'Pick the opposite corner in the same room.':'Pick a corner inside a room.');return;}
+    if(hits.length>1){setError('Choose a room in Frame to draw on a shared edge.');return;}
+    const {floor,point}=hit;
+    if(!first){
+      setDraft({id,name,revision,first:{roomId:floor.id,point}});setError('');return;
     }
-    const zone=floorZone(floor,draft.first,value);
+    const zone=floorZone(floor,first.point,point);
     if(zone===undefined){setError('Keep the whole zone inside the room.');return;}
-    setDraft({...draft,zone});setError('');
+    setDraft({id,name,revision,zone});setError('');
   }
 
   // A successful HTTP response alone never replaces the shared copy.
@@ -113,12 +121,12 @@ export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentP
   function cancel():void{if(!busy.current){setDraft(null);setError('');}}
   return {enabled,filter,points,rows,overlays,draft,legacy,editable,available:!!record,conflict,nameError,attempt,
     error:conflict&&!attempt?'Shared zones changed. Cancel and reopen to edit the latest version.':error,
-    toggle:()=>{if(!busy.current){setEnabled(value=>!value);cancel();}},setFilter,openEdit,pick,cancel,submit,refresh,
+    toggle:()=>{if(!busy.current){setEnabled(value=>!value);cancel();}},setFilter,openEdit,pick,clearCorner,cancel,submit,refresh,
     rename:(name:string)=>{if(draft&&!busy.current){setDraft({...draft,name});setError('');}}};
 }
 type Layer=ReturnType<typeof useApartmentSensorLayer>;
 
-export function ApartmentSensorTools({layer,failed,sensorCount}:{layer:Layer;failed:boolean;sensorCount:number}):React.JSX.Element{
+export function ApartmentSensorTools({layer,failed,sensorCount,roomName}:{layer:Layer;failed:boolean;sensorCount:number;roomName:(id:string)=>string}):React.JSX.Element{
   const {draft,attempt,rows,editable}=layer;
   const locked=failed||!editable||layer.conflict||!!attempt;
   const full=rows.length>=32;
@@ -149,7 +157,8 @@ export function ApartmentSensorTools({layer,failed,sensorCount}:{layer:Layer;fai
     </ul>}
     {draft!==null&&<div className="apartment-zone-editor">
       <label>Zone name <input maxLength={48} value={draft.name} disabled={!!attempt} onChange={event=>{layer.rename(event.target.value);}}/></label>
-      <span>{draft.zone?'Pick two corners to redraw':draft.first?'Pick the opposite corner':'Pick the first floor corner'}</span>
+      <span>{draft.zone?roomName(draft.zone.roomId)+' · Pick two corners to redraw':draft.first?'Pick the opposite corner in '+roomName(draft.first.roomId):'Pick the first floor corner'}</span>
+      {draft.first&&<button type="button" disabled={locked} onClick={layer.clearCorner}>Clear corner</button>}
       <button type="button" disabled={locked||!draft.zone||layer.nameError!==''} onClick={()=>{void layer.submit(false);}}>Save zone</button>
       <button type="button" disabled={!!attempt} onClick={layer.cancel}>Cancel</button>
       {rows.some(zone=>zone.id===draft.id)&&<button type="button" disabled={locked} onClick={()=>{void layer.submit(true);}}>Clear zone</button>}
