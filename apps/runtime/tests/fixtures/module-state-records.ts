@@ -21,6 +21,11 @@ export const RECORDS: Readonly<Record<string, {type: string; source?: string; da
     id: 'bulb', revision: 4, capabilities: {color: {supported: true}, temperature: {supported: true, minimum: 1500, maximum: 9000}},
     observed: {status: 'known', observedAtMs: AT, hue: 120, saturation: 50, brightness: 80, kelvin: 3500},
   }},
+  'lifx-light/2.3': {type: 'org.bunny.lifx-light.updated', data: {
+    pattern: {phase: 'idle', canRestore: false}, id: 'beam', revision: 4, capabilities: {color: {supported: true}, temperature: {supported: true, minimum: 1500, maximum: 9000},
+      multizone: true, zoneCount: {status: 'known', value: 61}},
+    observed: {status: 'known', observedAtMs: AT, hue: 120, saturation: 50, brightness: 80, kelvin: 3500},
+  }},
   'lifx-light/2.2': {type: 'org.bunny.lifx-light.updated', data: {
     id: 'beam', revision: 4, capabilities: {color: {supported: true}, temperature: {supported: true, minimum: 1500, maximum: 9000},
       multizone: true, zoneCount: {status: 'known', value: 61}},

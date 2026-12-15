@@ -1136,3 +1136,14 @@ The runtime dashboard SHALL contain an error thrown while a part renders, or fro
 
 - **WHEN** a browser journey checks the feed while a card it did not expect to fail is in the failed state, or a card fails after the journey's last check
 - **THEN** the journey fails with the card's identity and the error's type, at the check or when its world closes
+
+### Requirement: Paint and recall Beam designs
+The dashboard SHALL offer brush, range, undo, redo, reversible orientation, editable bands, gradient and repeating presets on a qualified single Beam. It SHALL use the reported count and keep named private copies and playback settings in the core.
+
+#### Scenario: Edit without transmission
+- **WHEN** an operator paints individual zones and a range, previews a selection animation, saves and reopens a copy on a phone
+- **THEN** the design retains its colors, selection, speed, direction and loop choice and no device write occurs
+
+#### Scenario: Stale library or unavailable target
+- **WHEN** the library revision or selected Beam is stale
+- **THEN** the affected action refuses the stale draft without replay or writing another light
