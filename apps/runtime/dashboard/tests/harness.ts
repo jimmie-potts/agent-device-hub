@@ -1,5 +1,5 @@
 import {registration as skyLite, createModule as createSkyLite, simulatedProjector} from '@jimmie-potts/blisslights';
-import {createArtModule, registration as artRegistration} from '@jimmie-potts/art';
+import {createArtModule, registration as artRegistration, type ArtProvider} from '@jimmie-potts/art';
 import {createWeatherModule, weatherSchemas} from '@jimmie-potts/weather';
 import {createPresenceModule,presenceSchemas} from '@jimmie-potts/presence-pro';
 import {SimulatedPresence,SYNTHETIC_SECTION as PRESENCE_SECTION} from '@jimmie-potts/presence-pro/testing';
@@ -56,6 +56,7 @@ export type WorldOptions = {
   presence?:boolean;
   /** Synthetic art provider through the real catalog and ledger; no credentials or device routes. */
   art?: boolean;
+  artImages?: ArtProvider;
   /**
    * One clock for the whole world (Hub #1708): the runtime's clock and scheduler, the core's and Playback's monotonic
    * clocks, and the times the harness stamps. Time moves only when the test advances it. `working`, when given, takes
@@ -276,6 +277,8 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
     ...(options.musicPlayback === true ? [{id: 'music-playback', source: MUSIC_PLAYBACK_SOURCE, digest: tokenDigest(musicPlaybackToken), scopes: [], role: 'music-playback-producer'}] : []),
   ]}));
   const art = new SimulatedArt();
+  const providers = simulatedProviders(art.call.bind(art));
+  const artProviders = options.artImages === undefined ? providers : {...providers, openai: options.artImages};
   const roborock=new SimulatedRoborock();
   const volcano=new SimulatedVolcano();
   const presence=new SimulatedPresence();
@@ -392,7 +395,7 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
       ...(options.presence===true?[createPresenceModule({native:presence.native})]:[]),
       core = createCoreModule(coreOptions), ...(options.artSchedule === undefined ? [] : [createWeatherModule({fetch: clock => url => Promise.resolve(
         url.includes('/points/') ? weatherJson(pointsBody()) : url.includes('/alerts/') ? weatherJson(alertsBody())
-          : weatherJson(hourlyBody(clock.now(), [{shortForecast: 'Sunny', precipitation: 0}, {shortForecast: 'Chance Rain Showers', precipitation: 40}], clock.now() - 1000)))})]), ...(options.art === true ? [createArtModule({providers: simulatedProviders(art.call.bind(art))})] : []), ...(options.blisslights !== undefined ? [createSkyLite(simulatedProjector(options.blisslights === 'lost-reply', options.blisslights === 'dark'))] : []), ...(options.microduck===true?[options.microduckVendor===true?createMicroDuckModule():createMicroDuckModule({transport:options.microduckTransport??microduck})]:[]), ...(options.reachy===true?[createReachyModule({transport:reachyTransport})]:[]), ...(options.tidbyt === true ? [createTidbytModule({transport: options.tronbyt?.fetch ?? new SimulatedCloud().fetch})] : []), ...(options.wemo === true ? [createWemoModule({transport: plug => {
+          : weatherJson(hourlyBody(clock.now(), [{shortForecast: 'Sunny', precipitation: 0}, {shortForecast: 'Chance Rain Showers', precipitation: 40}], clock.now() - 1000)))})]), ...(options.art === true ? [createArtModule({providers: artProviders})] : []), ...(options.blisslights !== undefined ? [createSkyLite(simulatedProjector(options.blisslights === 'lost-reply', options.blisslights === 'dark'))] : []), ...(options.microduck===true?[options.microduckVendor===true?createMicroDuckModule():createMicroDuckModule({transport:options.microduckTransport??microduck})]:[]), ...(options.reachy===true?[createReachyModule({transport:reachyTransport})]:[]), ...(options.tidbyt === true ? [createTidbytModule({transport: options.tronbyt?.fetch ?? new SimulatedCloud().fetch})] : []), ...(options.wemo === true ? [createWemoModule({transport: plug => {
         const transport = wemo.transport(plug.id);
         let awaitingRead = false;
         return {

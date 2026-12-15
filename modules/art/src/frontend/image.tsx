@@ -3,14 +3,15 @@ import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import type {FrontendApi} from '@jimmie-potts/sdk/frontend';
 import {type ArtworkSummary} from '@jimmie-potts/event-contracts/v2/art-state';
 import {isUploadArtworkId} from '@jimmie-potts/event-contracts/v2/art-show';
+import {TARGET_LABELS} from './model.js';
 import {useBrowserArt} from './hooks.js';
 import {usePresentArt, type PresentedArt} from './presentation.js';
 import {loadBrowserArt} from './rendition.js';
 
-type Decoded = {bitmap: ImageBitmap; evidence: PresentedArt; label: string};
+type Decoded = {bitmap: ImageBitmap; evidence: PresentedArt; preview: boolean; label: string};
 /** A still is complete only after authenticated bytes decode. Obsolete selections release their bitmap. */
-export function ArtImage({api, artwork, live, compact = false, presented = false, metadataStatus}: {
-  api: FrontendApi; artwork: ArtworkSummary | undefined; live: boolean; compact?: boolean; presented?: boolean;
+export function ArtImage({api, artwork, live, compact = false, gallery = false, presented = false, metadataStatus}: {
+  api: FrontendApi; artwork: ArtworkSummary | undefined; live: boolean; compact?: boolean; gallery?: boolean; presented?: boolean;
   metadataStatus?: 'loading' | 'unavailable' | undefined;
 }): React.JSX.Element {
   const frame = useRef<HTMLElement>(null), [visible, setVisible] = useState(false);
@@ -24,7 +25,7 @@ export function ArtImage({api, artwork, live, compact = false, presented = false
     observer.observe(frame.current);return () => {observer.disconnect();};
   }, [presented]);
   // Catalog edits do not trigger a new decode.
-  const selected = useBrowserArt(artwork, compact);
+  const selected = useBrowserArt(artwork, compact, gallery);
   useEffect(() => {
     let disposed = false;
     if (!live || metadataStatus !== undefined) return;
@@ -32,7 +33,11 @@ export function ArtImage({api, artwork, live, compact = false, presented = false
     setStatus('loading');
     void loadBrowserArt(api, selected, () => !disposed).then(loaded => {
       if (loaded === undefined) return;
-      const next: Decoded = {...loaded, label: isUploadArtworkId(selected.artwork.artworkId) ? 'Uploaded artwork.' : `Generated art by ${selected.artwork.provenance.generatedBy === 'openai' ? 'OpenAI' : 'local rendering'}. Fictional composition.`};
+      const {preview} = selected;
+      const label = preview !== undefined
+        ? `${TARGET_LABELS[preview.target]} preview${preview.local ? ' (rendered locally)' : ''}. No browser image was saved.`
+        : isUploadArtworkId(selected.artwork.artworkId) ? 'Uploaded artwork.' : `Generated art by ${selected.artwork.provenance.generatedBy === 'openai' ? 'OpenAI' : 'local rendering'}. Fictional composition.`;
+      const next: Decoded = {...loaded, label, preview: preview !== undefined};
       kept.current?.bitmap.close();kept.current = next;setDecoded(next);setStatus('ready');
     }).catch(() => {if (!disposed) setStatus('unavailable');});
     return () => {disposed = true;};
@@ -50,14 +55,14 @@ export function ArtImage({api, artwork, live, compact = false, presented = false
   }, [decoded]);
   const currentStatus = !live ? 'stale' : metadataStatus ?? status;
   useEffect(() => {
-    if (presented) publish(visible ? {presented: decoded !== undefined && drawn === decoded.evidence.renditionId ? decoded.evidence : null, status: currentStatus} : {presented: null, status: 'idle'});
+    if (presented) publish(visible && decoded?.preview !== true ? {presented: decoded !== undefined && drawn === decoded.evidence.renditionId ? decoded.evidence : null, status: currentStatus} : {presented: null, status: 'idle'});
   }, [decoded, drawn, currentStatus, presented, visible, publish]);
   useEffect(() => () => {if (presented) publish({presented: null, status: 'idle'});}, [presented, publish]);
-  return <figure ref={frame} className="art-image" data-art-image-state={currentStatus} data-artwork={decoded?.evidence.artworkId ?? ''}
+  return <figure ref={frame} className="art-image" data-art-image-state={decoded?.preview === true && currentStatus === 'ready' ? 'preview' : currentStatus} data-artwork={decoded?.evidence.artworkId ?? ''}
     data-composition={decoded?.evidence.compositionId ?? ''}>
-    <div className="art-image-frame">{decoded !== undefined && <canvas ref={canvas} role="img" aria-label={decoded.label}/>}
+    <div className="art-image-frame">{decoded !== undefined && <canvas data-preview={decoded.preview || undefined} ref={canvas} role="img" aria-label={decoded.label}/>}
       {decoded === undefined && <span className="hint">{currentStatus === 'stale' ? 'Art is unavailable or stale.' : currentStatus === 'loading' ? 'Loading artwork…' : 'No browser image is available.'}</span>}
     </div>
-    <figcaption>{decoded?.label ?? 'Generated artwork.'}{currentStatus === 'stale' ? ' Stale.' : currentStatus === 'loading' ? ' Loading selected artwork.' : currentStatus === 'unavailable' ? ' Selected artwork is unavailable.' : ''}<ArtNotice image={decoded?.evidence} ready={presented && visible && currentStatus === 'ready' && drawn === decoded?.evidence.renditionId}/></figcaption>
+    <figcaption>{decoded?.label ?? 'Generated artwork.'}{currentStatus === 'stale' ? ' Stale.' : currentStatus === 'loading' ? ' Loading selected artwork.' : currentStatus === 'unavailable' ? ' Selected artwork is unavailable.' : ''}<ArtNotice image={decoded?.evidence} ready={presented && decoded?.preview !== true && visible && currentStatus === 'ready' && drawn === decoded?.evidence.renditionId}/></figcaption>
   </figure>;
 }

@@ -5,7 +5,7 @@ import {isUploadArtworkId} from '@jimmie-potts/event-contracts/v2/art-show';
 import type {FrontendCommand, FrontendContext, FrontendContribution} from '@jimmie-potts/sdk/frontend';
 import {ArtImage} from './image.js';
 import {useArt, useGalleryPage, useShowSurfaces, useShowTargets, useWidgetArtwork, type SentShow} from './hooks.js';
-import {ART_TARGETS, TARGET_LABELS, browserArt, latestBrowserArt, money, reasonText, showableSurfaces, surfaceLabel, surfaceText, type ShowTarget} from './model.js';
+import {ART_TARGETS, TARGET_LABELS, latestGalleryArt, money, targetResult, showableSurfaces, surfaceLabel, surfaceText, type ShowTarget} from './model.js';
 export {ArtPresentationProvider, useArtBackdrop, useArtPresentation, useShowArtBackdrop} from './presentation.js';
 export type {ArtPresentation, PresentedArt} from './presentation.js';
 export {ArtBackdropSource} from './backdrop-source.js';
@@ -34,7 +34,7 @@ function Jobs({state}: {state: ArtState | undefined}): React.JSX.Element | null 
   return <section className="art-jobs" aria-label="Art requests"><h2>Recent requests</h2><p className="hint">Command acceptance saves a job. Its generation result appears here.</p>
     <ol>{[...state.jobs].sort((a, b) => b.createdAtMs - a.createdAtMs).slice(0, 6).map(job => <li key={job.requestId} data-art-job={job.requestId}>
       <strong>{job.purpose === 'variation' ? 'Variation' : 'Art request'}: {job.status === 'finished' ? job.outcome : job.status}</strong>
-      <span>{job.targets.map(target => `${TARGET_LABELS[target.target]}: ${target.outcome}${target.reason === null ? '' : ` (${reasonText[target.reason] ?? 'Unavailable'})`}`).join(' · ')}</span>
+      <span>{job.targets.map(targetResult).join(' · ')}</span>
     </li>)}</ol></section>;
 }
 const mayChange = (context: FrontendContext, live: boolean, command: FrontendCommand): boolean => live && context.connected && context.control && context.operationsLive && !command.locked;
@@ -91,7 +91,7 @@ function GalleryBody({context, state, live, command, show}: {context: FrontendCo
   const [cursors, setCursors] = useState<number[]>([0]), [selected, setSelected] = useState<ArtworkSummary>(), [variation, setVariation] = useState<ArtworkSummary>();
   const revision = JSON.stringify(state?.artworks.map(art => [art.artworkId, art.favorite, art.feedback, art.compositions.map(value => value.compositionId)]) ?? []);
   const gallery = useGalleryPage(context.api, live, cursors.at(-1) ?? 0, revision);
-  const current = selected === undefined ? latestBrowserArt(gallery.page?.artworks ?? state?.artworks ?? [])
+  const current = selected === undefined ? latestGalleryArt(gallery.page?.artworks ?? state?.artworks ?? [])
     : gallery.page?.artworks.find(value => value.artworkId === selected.artworkId) ?? state?.artworks.find(value => value.artworkId === selected.artworkId) ?? selected;
   const disabled = !mayChange(context, live, command);
   const shows = useShowTargets(context.api, live), targets = shows.targets ?? [];
@@ -112,7 +112,7 @@ function GalleryBody({context, state, live, command, show}: {context: FrontendCo
     void command.run({family: 'art-catalog-edit', target: 'art', requestId: crypto.randomUUID(), data});
   };
   return <><div className="art-gallery-top"><section ref={selectedPanel} tabIndex={-1} className="card art-selected" aria-label="Selected artwork"><h2>Selected artwork</h2>
-      <ArtImage api={context.api} artwork={current} live={live} presented/>
+      <ArtImage api={context.api} artwork={current} live={live} gallery presented/>
       {current !== undefined && isUploadArtworkId(current.artworkId) && <SavedAnimation key={current.artworkId} art={current}/>}
       {current?.variationOf !== null && current?.variationOf !== undefined && <p className="hint">Variation of saved art.</p>}
       <section className="art-show" aria-label="Show now"><h3>Show now</h3>
@@ -132,10 +132,10 @@ function GalleryBody({context, state, live, command, show}: {context: FrontendCo
       {gallery.error && <p role="alert">Gallery content is unavailable. Refresh to try the read again.</p>}
       <div className="art-gallery-grid">{gallery.page?.artworks.map(art => <article className="art-tile" key={art.artworkId} data-gallery-art={art.artworkId}>
         <button type="button" className="art-open secondary" aria-pressed={current?.artworkId === art.artworkId} onClick={() => {setSelected(art);selectedPanel.current?.focus({preventScroll: true});selectedPanel.current?.scrollIntoView({block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});}}>
-          <ArtImage api={context.api} artwork={art} live={live} compact/>
+          <ArtImage api={context.api} artwork={art} live={live} gallery compact/>
           <span>Open artwork from {new Date(art.createdAtMs).toLocaleString()}</span>
         </button>
-        <p className="hint">{art.favorite ? 'Favorite' : 'Recent artwork'}{art.feedback === null ? '' : ` · Feedback: ${art.feedback}`}{browserArt(art) === undefined ? ' · Browser composition unavailable' : ''}</p>
+        <p className="hint">{art.favorite ? 'Favorite' : 'Recent artwork'}{art.feedback === null ? '' : ` · Feedback: ${art.feedback}`}</p>
         <div className="art-tile-actions"><button type="button" className="secondary" disabled={disabled} aria-pressed={art.favorite} onClick={() => {edit({action: 'favorite', artworkId: art.artworkId, favorite: !art.favorite});}}>{art.favorite ? 'Unfavorite' : 'Favorite'}</button>
           <button type="button" className="secondary" disabled={showDisabled || showable(art).length === 0} onClick={() => {setSelected(art);showNow(art);}}>Show now</button>
           <button type="button" className="secondary" disabled={disabled} onClick={() => {setVariation(art);}}>Vary</button>

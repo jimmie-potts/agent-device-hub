@@ -353,6 +353,10 @@ the shared collection. Revisit reads existing browser art without a display
 command. Provider allowance, job results and uncertain spending remain visible.
 The browser uses a completely decoded rich still before changing the canvas;
 failed/stale images remain labelled and controls lock without fresh authority.
+If only display art was saved, the Gallery previews a frame from Pixoo or
+Tidbyt and labels its source. The preview cannot supply Home, theme colors,
+scheduled notices or a browser show. The Recent requests list explains
+provider refusals and identifies locally rendered art.
 
 While the art module runs, Home mounts the art module's `ArtBackdropSource` once
 through the same module frontend scope. It decodes the presented artwork for
