@@ -53,3 +53,12 @@
     .companion-art .cp-d-head .cp-eye{width:26px;height:31px;top:14px;left:14px}
     .companion-art .cp-d-head .cp-eye.right{left:63px}
     .companion-art .cp-d-beak{position:absolute;left:26px;top:52px;width:51px;height:22px;border-radius:8px 8px 16px 16px;background:var(--cp-beak);box-shadow:inset 0 -5px 0 color-mix(in srgb,var(--cp-visor) 16%,transparent)}
+
+.pairing section, .pairing label, .pairing-fields { display: grid; gap: .5rem; min-width: 0; }
+.pairing section { padding-block: .75rem; gap: 1rem; }
+.pairing-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+.pairing :is(input, select, textarea) { min-width: 0; width: 100%; box-sizing: border-box; }
+.pairing textarea { resize: vertical; }
+.pairing-advice { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pairing .actions { flex-wrap: wrap; }
+.pairing .companion-primary { justify-self: start; }

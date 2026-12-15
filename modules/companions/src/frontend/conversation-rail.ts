@@ -1,3 +1,4 @@
+import {REACHY_PROFILE} from '../knowledge/model.js';
 import type {AssistantProfile, AssistantState} from '@jimmie-potts/event-contracts/v2/assistant';
 import type {CodingPreference, SavedQuestion} from '../assistant/history-contract.js';
 import {PROFILES, spokenAloud} from '../knowledge/model.js';
@@ -5,7 +6,7 @@ import {PROFILES, spokenAloud} from '../knowledge/model.js';
 /** The chat profiles, in the order the rail lists them. Each uses the configured model (Hub #2026), so none is labelled a demo. */
 export const profiles = {
   bunny: {name: 'B.U.N.N.Y.'},
-  reachy: {name: 'Reachy'},
+  reachy: {name: REACHY_PROFILE.name},
   microduck: {name: 'MicroDuck'},
 } satisfies Record<AssistantProfile, {name: string}>;
 

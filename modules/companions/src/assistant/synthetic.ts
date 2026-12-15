@@ -1,3 +1,4 @@
+import {REVIEW_INSTRUCTIONS, codingSelection} from './review-contract.js';
 // The labelled synthetic provider (Hub #499, #46): a deterministic script behind the same turn contract as a hosted
 // provider, with no network call and no paid usage. It walks the question, read and approval paths so the catalog and
 // browser journeys exercise the engine without a model account.
@@ -44,6 +45,12 @@ export class SyntheticProvider implements ModelProvider {
     const wemoArgs = (device: string, on: boolean) => ({selection: 'references', targets: [device], contextTargets: [], on});
     const allows = (name: string): boolean => input.tools.some(tool => tool.name === name);
     const owner = input.transcript.find(item => item.role === 'owner');
+    if (input.instructions === REVIEW_INSTRUCTIONS && owner !== undefined) {
+      const selected = codingSelection(owner.text);
+      const advice = 'Synthetic review. Supplied check status is ' + (selected?.checks ?? 'unknown') + '. Verify the evidence before proceeding.';
+      const draft = (selected?.draft ?? '') !== '' ? 'Please clarify the remaining evidence.' : 'Please share the check results and explain the next step.';
+      return Promise.resolve({text: JSON.stringify({advice, draft}), calls: [], stop: 'end', units: units(text)});
+    }
     const tools = input.transcript.filter(item => item.role === 'tool');
     const last = tools.at(-1);
     let reply: TurnReply;

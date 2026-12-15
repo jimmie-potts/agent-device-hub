@@ -3353,6 +3353,13 @@ same browser fixture. Run `npm run build` before either. This capture covers
 manual availability and controls without playing native audio; installed Chrome
 acceptance remains separate.
 
+Coding pairing (#1101) runs under the existing companions jobs. After the root
+build, run `npm run test:companions:built` for the staged upload, provider and
+speech guards, then `npm run test:companions:browser` for manual input, draft
+revisions, copy and explicit playback in the disposable dashboard. Use
+synthetic output and the fake speech driver. Real audibility stays with the
+installed desk trial.
+
 Coding suggestions (#1098) use the existing companion unit discovery and
 `test:companions:browser` hosted journey. After the root build, run
 `node --test modules/companions/dist/tests/suggestions.test.js` for the fixed

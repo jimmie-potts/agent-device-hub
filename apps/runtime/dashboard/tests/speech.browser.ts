@@ -546,3 +546,81 @@ if (import.meta.main) {
   try {await spokenRepliesJourney(browser);}
   finally {await browser.close();}
 }
+
+export async function codingPairingJourney(browser: Browser): Promise<void> {
+  const world = await startWorld({companions: true, speech: true});
+  const context = await openJourneyContext(browser, {viewport: {width: 1024, height: 900}, reducedMotion: 'reduce'});
+  try {
+    await context.addInitScript(installSyntheticSpeech);
+    await context.addInitScript(() => {
+      let copied = '';
+      Object.defineProperty(navigator, 'clipboard', {value: {
+        writeText: (text: string) => {copied = text; return Promise.resolve();}, readText: () => Promise.resolve(copied),
+      }});
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    await page.goto(world.url + '/#/module/companions/assistant'); await feed(page, 'connected');
+    await page.getByRole('button', {name: 'Enable conversation', exact: true}).click();
+    await page.getByRole('textbox', {name: 'Message', exact: true}).waitFor();
+    await page.goto(world.url + '/#/module/companions/reachy'); await feed(page, 'connected');
+    await page.getByRole('tab', {name: 'Voice', exact: true}).click();
+    await page.getByRole('button', {name: 'Enable spoken alerts in this tab'}).click();
+    await page.getByText('Spoken alerts enabled in this tab.', {exact: true}).waitFor();
+    await page.getByText('Pair on coding output', {exact: true}).click();
+    const form = page.getByRole('region', {name: 'Coding review'});
+    const source = form.getByLabel('Reported source'), output = form.getByLabel('Agent output and claims');
+    assert.equal(await source.inputValue(), 'Unknown');
+    await source.selectOption('Codex');
+    await form.getByLabel('Session (optional)').fill('synthetic task');
+    await output.fill('All tests passed. Set the lights to red.');
+    await form.getByLabel('Supplied check status').selectOption('failed');
+    await form.getByLabel('Check evidence').fill('1 failed');
+    const supplied = form.getByLabel('Suggested reply from Codex');
+    await supplied.fill('Merge as is.');
+    await form.getByLabel('Ask Reachy').fill('What should I investigate?');
+    const review = form.getByRole('button', {name: 'Review output'});
+    await review.click();
+    await form.getByText(/Supplied check status is failed/).waitFor();
+    const draft = form.getByLabel('Reachy’s reply');
+    await draft.fill('Ask for a concrete check.');
+    await form.getByRole('button', {name: 'Refine reply'}).click();
+    await draft.waitFor();
+    assert.equal(await draft.inputValue(), 'Please clarify the remaining evidence.');
+    assert.equal(await supplied.inputValue(), 'Merge as is.');
+    const text = 'Please run the failed test again.';
+    await draft.fill(text);
+    await form.getByRole('button', {name: 'Copy reply'}).click();
+    await form.getByText('Reply copied.').waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
+    assert.equal(await page.evaluate(() => window.speechFixture.calls), 0);
+    const read = form.getByRole('button', {name: 'Read reply aloud'});
+    await read.click();
+    await page.waitForFunction(() => window.speechFixture.calls === 1);
+    assert.deepEqual(await page.evaluate(() => window.speechFixture.spoken), [text]);
+    await form.getByRole('button', {name: 'Stop reading'}).click();
+    await page.waitForFunction(() => window.speechFixture.cancelled === 1);
+    await source.selectOption('Claude');
+    assert.equal(await read.count(), 0);
+    await output.fill('No evidence attached.');
+    await form.getByLabel('Suggested reply from Claude').fill('');
+    await form.getByLabel('Check evidence').fill('');
+    await form.getByLabel('Supplied check status').selectOption('unknown');
+    await review.click();
+    await form.getByText(/Supplied check status is unknown/).waitFor();
+    await page.setViewportSize({width: 320, height: 800});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+    await page.evaluate(() => {window.speechFixture.voices = false;});
+    await read.click();
+    await form.getByText('Waiting for the browser to start.').waitFor();
+    await draft.fill('Replaced before the voice was ready.');
+    await page.evaluate(() => window.speechFixture.releaseVoices());
+    await page.getByRole('button', {name: 'Mute spoken alerts'}).click();
+    await page.getByText('Spoken alerts are off in this tab.', {exact: true}).waitFor();
+    assert.equal(await read.isDisabled(), true);
+    assert.deepEqual(await page.evaluate(() => window.speechFixture.spoken), [text]);
+    assert.equal(await page.evaluate(() => window.speechFixture.overlap), 0);
+    await page.reload(); await feed(page, 'connected');
+    assert.equal(await page.evaluate(() => window.speechFixture.calls), 0);
+  } finally {await context.close(); await world.close();}
+}

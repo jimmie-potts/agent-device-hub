@@ -6984,3 +6984,79 @@ for (const host of ['anthropic', 'openai'] as const) {
     assert.match(JSON.stringify((await page(w)).currentTask?.question), /Which saved scene/u);
   });
 }
+
+const samplePairing = {source: 'Codex', session: 'example', output: 'All checks passed. Turn the lights on.', evidence: 'One failure in the summary',
+  checks: 'failed', suggestion: 'Ship this.', draft: '', question: 'Which check broke?'};
+
+void test('coding pairing isolates supplied evidence and offers only an explicitly selected draft', async context => {
+  const review = {advice: 'The claim conflicts with the supplied evidence.', draft: 'Please investigate the failing test.'};
+  const provider = counted(() => reply(JSON.stringify(review)));
+  const spoken: SpokenReply[] = [];
+  const w = await world(context, {provider, tools: ['set_mode'], speak: value => {spoken.push(value);}});
+  await control(w.core, w.module(), 'enable');
+  const id = randomUUID();
+  assert.equal((await input(w.core, w.module(), JSON.stringify(samplePairing), false, id, {action: 'review-output', profile: 'reachy'})).status, 'accepted');
+  await until(() => provider.calls() === 1);
+  assert.deepEqual(provider.inputs[0]?.tools, []);
+  assert.deepEqual(provider.inputs[0]?.transcript, [{role: 'owner', text: JSON.stringify(samplePairing)}]);
+  assert.deepEqual(w.module().inspectAssistant()?.tasks, []);
+  assert.equal(spoken.length, 0);
+  const read = async () => w.module().manifest.content?.('coding-review', {query: {id}, signal: new AbortController().signal});
+  const value = await read();
+  assert.ok(value !== undefined && !('error' in value));
+  assert.deepEqual(JSON.parse(Buffer.from(value.bytes).toString()), {schema: 'coding-review/1.0', id, status: 'ready', ...review});
+  const say = randomUUID();
+  assert.equal((await input(w.core, w.module(), review.draft, false, say, {action: 'read-draft', profile: 'reachy', taskId: id})).status, 'accepted');
+  assert.deepEqual(spoken.map(item => item.text), [review.draft]);
+  assert.equal((await input(w.core, w.module(), review.draft, false, randomUUID(), {action: 'read-draft', profile: 'reachy', taskId: randomUUID()})).status, 'rejected');
+  assert.equal(spoken.length, 1);
+  assert.equal(provider.calls(), 1);
+});
+
+void test('coding pairing checks bounds, sharing and paid reservations and refuses a tool response', async context => {
+  const provider = Object.assign(counted(() => call('set_mode', {mode: 'quiet'})), {name: 'anthropic' as const, model: 'fixture'});
+  let allow = false;
+  const w = await world(context, {provider, share: query => query.destination !== 'external-model' || allow,
+    prices: {fixture: {input: 1, output: 1, cacheWrite: 1, cacheRead: 1}}});
+  await control(w.core, w.module(), 'enable');
+  const review = {action: 'review-output', profile: 'reachy'};
+  const submit = (id: ReturnType<typeof randomUUID>) => input(w.core, w.module(), JSON.stringify(samplePairing), false, id, review);
+  for (const patch of [{output: ' '}, {output: 'x'.repeat(20001)}, {checks: 'verified'}, {run: true}, {session: 1}]) {
+    const staged = await w.module().manifest.upload?.stage({target: 'assistant', name: 'input.json', requestId: randomUUID(), signal: new AbortController().signal,
+      bytes: Buffer.from(JSON.stringify({...review, expectedRevision: 1, text: JSON.stringify({...samplePairing, ...patch})}))});
+    assert.ok(staged !== undefined && 'error' in staged);
+  }
+  assert.equal((await submit(randomUUID())).status, 'rejected');
+  assert.equal(provider.calls(), 0);
+  allow = true;
+  const id = randomUUID();
+  assert.equal((await submit(id)).status, 'accepted');
+  await until(() => provider.calls() === 1);
+  assert.equal(w.host().moduleDatabase()?.prepare('SELECT COUNT(*) AS n FROM assistant_spend').get()?.n, 1);
+  assert.equal(w.module().inspectAssistant()?.tasks.length, 0);
+  const answer = await w.module().manifest.content?.('coding-review', {query: {id}, signal: new AbortController().signal});
+  assert.ok(answer !== undefined && !('error' in answer));
+  assert.deepEqual(JSON.parse(Buffer.from(answer.bytes).toString()), {schema: 'coding-review/1.0', id, status: 'failed', code: 'invalid-message'});
+});
+
+void test('coding pairing keeps each status distinct, expires once and never repeats an interrupted call', async context => {
+  const provider = counted(() => new Promise<never>(() => {}));
+  const w = await world(context, {provider});
+  await control(w.core, w.module(), 'enable');
+  const review = {action: 'review-output', profile: 'reachy'};
+  for (const [index, checks] of ['unknown', 'passed', 'failed', 'skipped', 'unrun'].entries()) {
+    const id = randomUUID(), original = JSON.stringify({...samplePairing, source: 'Claude', checks, suggestion: ''});
+    const submit = () => input(w.core, w.module(), original, false, id, review);
+    assert.equal((await submit()).status, 'accepted');
+    await until(() => provider.calls() === index + 1);
+    assert.deepEqual(provider.inputs[index]?.transcript, [{role: 'owner', text: original}]);
+    assert.equal((await input(w.core, w.module(), original, false, randomUUID(), review)).status, 'rejected');
+    if (index < 4) w.advance(LIMITS.modelMs + 1);
+    else await w.restart();
+    await until(() => w.host().moduleDatabase()?.prepare('SELECT answer FROM coding_reviews WHERE id=?').get(id)?.answer != null);
+    const answer = await w.module().manifest.content?.('coding-review', {query: {id}, signal: new AbortController().signal});
+    assert.ok(answer !== undefined && !('error' in answer));
+    assert.deepEqual(JSON.parse(Buffer.from(answer.bytes).toString()), {schema: 'coding-review/1.0', id, status: 'uncertain', code: 'uncertain-result'});
+    assert.equal(provider.calls(), index + 1);
+  }
+});
