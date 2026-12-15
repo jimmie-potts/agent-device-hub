@@ -114,11 +114,19 @@ export function replaceZone(zones:NamedFloorZone[],id:string,next:NamedFloorZone
   return zones.some(item=>item.id===id)?zones.map(item=>item.id===id?next:item):[...zones,next];
 }
 
+function sameFootprint(a:FloorZone,b:FloorZone):boolean{
+  return a.roomId===b.roomId&&a.start.every((n,k)=>n===b.start[k])&&a.end.every((n,k)=>n===b.end[k]);
+}
+
+/** Legacy browser saves have neither a stable ID nor a source preference. */
+export function matchesLegacyZone(zone:NamedFloorZone,name:string,local:FloorZone):boolean{
+  return zone.name===name&&sameFootprint(zone,local);
+}
+
 export function sameZones(actual:NamedFloorZone[],expected:NamedFloorZone[]):boolean{
   return actual.length===expected.length&&actual.every((zone,i)=>{
     const other=expected[i];
-    return other!==undefined&&zone.id===other.id&&zone.name===other.name&&zone.roomId===other.roomId&&
-      (zone.preferredSensorId??null)===(other.preferredSensorId??null)&&
-      zone.start.every((n,k)=>n===other.start[k])&&zone.end.every((n,k)=>n===other.end[k]);
+    return other!==undefined&&zone.id===other.id&&zone.name===other.name&&sameFootprint(zone,other)&&
+      (zone.preferredSensorId??null)===(other.preferredSensorId??null);
   });
 }

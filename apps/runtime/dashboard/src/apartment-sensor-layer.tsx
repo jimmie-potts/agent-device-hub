@@ -6,7 +6,7 @@ import type {DashboardConnection} from './connection.ts';
 import type {RuntimeCopy} from './runtime-feeds.ts';
 import type {LivePresence,PresencePoint} from './apartment-presence.ts';
 import type {ApartmentRenderer,ApartmentZoneOverlay,ProjectedZone} from './apartment-renderer.ts';
-import {automaticPoints,floorZone,lastZoneRecord,readFloorZones,replaceZone,sameZones,sharedZones,zoneNameError,ZONE_IDS,ZONE_NAMES,zoneTracking,type FloorZone,type ZoneTracking} from './apartment-zones.ts';
+import {automaticPoints,floorZone,lastZoneRecord,matchesLegacyZone,readFloorZones,replaceZone,sameZones,sharedZones,zoneNameError,ZONE_IDS,ZONE_NAMES,zoneTracking,type FloorZone,type ZoneTracking} from './apartment-zones.ts';
 
 type Filter='auto'|0|1|null;
 type Draft={preferredSensorId:string|null;id:string;name:string;revision:number;first?:{roomId:string;point:ApartmentPoint};zone?:FloorZone};
@@ -156,7 +156,7 @@ export function ApartmentSensorTools({layer,failed,sensorCount,roomName}:{layer:
         const local=layer.legacy[id],name=ZONE_NAMES[id];
         const present=rows.some(zone=>zone.id===id||zone.name.toLowerCase()===name.toLowerCase());
         if(present&&!local)return null;
-        if(local&&rows.some(zone=>zone.name===name&&sameZones([zone],[{...local,id:zone.id,name:zone.name}])))return null;
+        if(local&&rows.some(zone=>matchesLegacyZone(zone,name,local)))return null;
         return <li key={'preset:'+id}><span>{name}</span>
           <button type="button" disabled={failed} onClick={()=>{layer.openEdit(present?crypto.randomUUID():id,name,local);}}
             aria-label={(local?'Import ':'Draw ')+name}>{local?'Import from browser':'Draw'}</button>
