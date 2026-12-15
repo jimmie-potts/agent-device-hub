@@ -36,6 +36,7 @@ export abstract class VendorHttp implements ReachyTransport {
     return parse(text+decoder.decode());
   }
   protected abstract identity(signal:AbortSignal, cancelling?:string):Promise<void>;
+  protected sample(value:Observation, _frame:unknown):Observation {return value;}
   async connect(observer: Observer, signal: AbortSignal): Promise<() => void> {
     try {await this.identity(signal);} catch {observer.lost(true);throw new Error('vendor unavailable or mismatched');}
     const sockets: WebSocket[] = []; let closed = false;
@@ -45,7 +46,10 @@ export abstract class VendorHttp implements ReachyTransport {
     try {
       for (const [path, receive] of [
         ['/api/move/ws/updates', (value: unknown) => {if (isEvent(value)) observer.event(value);}],
-        ['/api/state/ws/full?frequency=10', (value: unknown) => {if (isState(value)) observer.state({antennas: value.antennas_position});}],
+        ['/api/state/ws/full?frequency=10', (value: unknown) => {if (isState(value)) {
+          try {observer.state(this.sample({antennas: value.antennas_position},value));}
+          catch {lost();}
+        }}],
       ] satisfies readonly [string, (value: unknown) => void][]) {
         signal.throwIfAborted();
         const socket = new WebSocket(this.endpoint.replace(/^http:/, 'ws:') + path); sockets.push(socket);
@@ -64,7 +68,10 @@ export abstract class VendorHttp implements ReachyTransport {
     } catch (error) {close(); throw error;}
   }
   async move(target: readonly [number, number], signal: AbortSignal, beforeEffect: () => void | Promise<void> = () => {}): Promise<string> {
-    await this.identity(signal); signal.throwIfAborted(); await beforeEffect(); signal.throwIfAborted();
+    await this.identity(signal); signal.throwIfAborted();
+    const check = beforeEffect();
+    if (check !== undefined) await check;
+    signal.throwIfAborted();
     const value = await this.json('/api/move/goto', signal, {antennas: target, duration: .6});
     if (!isMove(value)) throw new Error('unknown vendor task identity');
     return value.uuid;

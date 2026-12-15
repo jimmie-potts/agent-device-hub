@@ -312,13 +312,21 @@ it('an unanswered endpoint publication retires within five seconds while its str
 
 it('an endpoint interrupt bypasses a running command and both handlers retire together', async () => {
   assert.ok(permissions.endpoint);
-  const grant = {...permissions, endpoint: {...permissions.endpoint, respond: ['test-mode', 'test-interrupt']}};
+  const grant = {...permissions, endpoint: {...permissions.endpoint, respond: ['test-mode', 'test-interrupt'], requiredInterrupt:'test-interrupt'}};
   const edge = await startEdge({permissions: {'bunny/wall': grant}}), held = deferred<Reply>();
   try {
     const page = await edge.connect('bunny/wall'), core = edge.bus.connect('bunny/core');
     let started = false, interrupted = false;
     const options = {family: 'test-mode', respond: () => {started = true; return held.promise;},
       interrupt: {family: 'test-interrupt', respond: () => {interrupted = true; return {status: 'accepted' as const};}}};
+    const stream = await rawStream(edge);
+    try {
+      const id = stream.connection + '-1';
+      for (const family of grant.endpoint.respond) {
+        const response = await call(edge, 'respond', {...stream,id,pattern:'bunny.cmd.'+family+'.'+id});
+        assert.equal(response.status,403);
+      }
+    } finally {await stream.cancel();}
     const endpoint = await page.openEndpoint(options);
     const issue = (family: string) => core.request(`bunny.cmd.${family}.${endpoint.id}`, {...setMode('work'), subject: endpoint.id}, {timeoutMs: 3000});
     const pending = issue('test-mode');

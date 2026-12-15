@@ -9,7 +9,7 @@ export type Family = typeof families[number];
 export const schemaOf = (family: string): string => `https://bunny.invalid/events/${family}/2.0`;
 export const typeOf = (family: string): string => `org.bunny.reachy.${family.slice(7)}.requested`;
 export type Guards = CommandGuards & {heldRequestId?: string; recovered?: true; validUntilMs?: number};
-export type Observation = {antennas: [number, number]};
+export type Observation = {observedAtMs?: number; antennas: [number, number]};
 export type Active = {requestId: string; gesture: Gesture; moveId: string | null; automatic: boolean};
 export type Hold = {requestId: string; heldAtMs: number; moveId: string | null};
 export type ReachyState = {

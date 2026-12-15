@@ -1,6 +1,7 @@
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {promisify} from 'node:util';
+import type {Observation} from './contracts.js';
 import {BeforeSendError, VendorHttp} from './transport.js';
 
 const run = promisify(execFile);
@@ -67,7 +68,19 @@ export async function macIdentity(signal:AbortSignal) {
   return {...usb,pid};
 }
 
+export function sampleTime(frame:unknown, previous:number, now:number):number {
+  if (!record(frame) || typeof frame.timestamp !== 'string') return refused();
+  const time = Date.parse(frame.timestamp);
+  if (!Number.isFinite(time) || time <= previous || time > now || now-time >= 500) return refused();
+  return time;
+}
+
 export class LiteDaemon extends VendorHttp {
+  #previous = 0;
+  protected override sample(value:Observation, frame:unknown):Observation {
+    this.#previous = sampleTime(frame,this.#previous,Date.now());
+    return {...value,observedAtMs:this.#previous};
+  }
   readonly #identity:Awaited<ReturnType<typeof macIdentity>>;
   constructor(identity:Awaited<ReturnType<typeof macIdentity>>) {
     super('http://127.0.0.1:8000');

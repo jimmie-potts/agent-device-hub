@@ -12,7 +12,7 @@ void test('USB selection has a separate identity and no endpoint or name can red
   assert.ok('error' in configureReachy({...REACHY_SIMULATED_SECTION, id:physical.id}));
 });
 
-import {parseUsb, liteReady} from '../src/mac-usb.js';
+import {parseUsb, liteReady, sampleTime} from '../src/mac-usb.js';
 
 const device = (name:string, vendor:number, product:number, id:string) =>
   '    +-o ' + name + '@01  <class IOUSBHostDevice, id 0x' + id + ', registered>\n' +
@@ -27,6 +27,14 @@ void test('USB identity needs the unique serial adapter and direct Mini siblings
   for (const other of [tree+serial, tree.replace('4098','4096'), tree.replace(serial,serial+'  +-o Other@02\n'),tree.replace('synthetic-a','')])
     assert.throws(() => parseUsb(other,port));
   assert.throws(() => parseUsb(tree,port.replace('0xa','0xb')));
+});
+void test('replayed, absent, future and stale vendor timestamps cannot refresh a USB pose', () => {
+  const sample = {timestamp:new Date(123456).toISOString()};
+  assert.equal(sampleTime(sample,123450,123500),123456);
+  assert.throws(()=>sampleTime(sample,123456,123500));
+  assert.throws(()=>sampleTime(sample,123450,123455));
+  assert.throws(()=>sampleTime(sample,123450,123956));
+  assert.throws(()=>sampleTime({},123450,123500));
 });
 void test('a live USB daemon still refuses capture, a stale backend, simulation or another writer', () => {
   const backend = {ready:true, motor_control_mode:'enabled', last_alive:100, error:null};
@@ -50,4 +58,19 @@ void test('a private pilot names a one-shot ordered sequence and expires without
       {sequence:[{gesture:'sleep',automatic:false}]},{sequence:[{gesture:'notice',automatic:false,raw:[1,2]}]}]) {
     assert.throws(()=>parsePilot({...pilot,...change},10000));
   }
+});
+
+import {evidence, type Receipt} from '../src/usb-route.js';
+void test('no completion credit for missing stage authorization, replayed receipts, stale poses or conflicting results', () => {
+  const receipt:Receipt = {target:'mini-lite-usb',configurationRevision:1,operationId:'operation',result:'completed',code:null,
+    receipts:[{task:'one',pose:{observedAtMs:1000,antennas:[.2,-.2]}},{task:'two',pose:{observedAtMs:1900,antennas:[0,0]}}]};
+  const judge = (checks:number[], patch:Partial<Receipt> = {}) => evidence('notice',checks,{...receipt,...patch},2000);
+  assert.equal(judge([300,1200]).result,'completed');
+  assert.equal(judge([],{receipts:[]}).result,'unknown');
+  assert.equal(judge([300]).result,'unknown');
+  assert.equal(judge([300,1200],{receipts:receipt.receipts.slice(0,1)}).result,'unknown');
+  assert.equal(judge([300,1200],{receipts:receipt.receipts.map(item=>({...item,task:'same'}))}).result,'unknown');
+  assert.equal(judge([300,1200],{result:'refused',code:'unavailable'}).result,'unknown');
+  assert.equal(judge([300,1200],{result:'cancelled',code:'cancelled'}).transmitted,true);
+  assert.equal(evidence('notice',[300,1200],receipt,3050).result,'unknown');
 });

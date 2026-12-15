@@ -29,6 +29,8 @@ export const stateSchema = {
 } as const;
 const route = {target: {const: 'mini-lite-usb'}, configurationRevision: integer};
 const operation = {...route, operationId: id};
+const pose = closed({observedAtMs:integer, antennas:{type:'array',minItems:2,maxItems:2,items:{type:'number'}}});
+const proof = closed({task:id,pose:nullable(pose)});
 const usbTypes: Record<string, string> = {
   'reachy-usb-endpoint': 'org.bunny.reachy-usb.endpoint.requested',
   'reachy-usb-verify': 'org.bunny.reachy-usb.verify.requested',
@@ -44,7 +46,8 @@ const entries: Record<string, object> = {
   'reachy-usb-work': closed({...operation, requestId:id, gesture:{enum:gestures}, automatic:{type:'boolean'}, deadlineMs:integer}),
   'reachy-usb-interrupt': closed({...operation, requestId:id}),
   'reachy-usb-observation': closed({...route, sequence:integer, observedAtMs:integer, antennas:{type:'array',minItems:2,maxItems:2,items:{type:'number'}}}),
-  'reachy-usb-result': closed({...operation, result:{enum:['completed','cancelled','refused','unknown']}}),
+  'reachy-usb-result': closed({...operation, result:{enum:['completed','cancelled','refused','unknown']},
+    receipts:{type:'array',maxItems:2,items:proof}, code:nullable({enum:['invalid-state','unavailable','cancelled','expired','uncertain-result']})}),
   'reachy-usb-lost': closed({id}),
   'reachy-gesture': command({gesture: {enum: gestures}},true),
   'reachy-stop': command({},true),

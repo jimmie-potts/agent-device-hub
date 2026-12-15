@@ -121,7 +121,9 @@ USB mount or vendor listener in the container.
 
 4. Only after sequence approval run
    `node modules/reachy-mini/dist/src/mac-pilot.js --supervised /absolute/private/permit.json`.
-   A nonzero launch exit means admission failed. Confirm the physical USB label
+   A nonzero exit means the pilot failed or lost its route. After the
+   private file is validated, look beside it for a `.diagnostic` file
+   with a bounded reason. An earlier admission failure writes no file. Confirm the physical USB label
    and fresh state in the dashboard before Take over. A permit limits the next
    requests. It never initiates one. An automatic step additionally requires
    explicit enablement or resume and a live qualifying event. Never leave the

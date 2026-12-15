@@ -31,13 +31,13 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
     setRecoveryFor(undefined);
     void command.run({family, target: state.id, requestId: crypto.randomUUID(), data: {...data,
       expectedConfigurationRevision: state.configurationRevision, expectedGeneration: state.generation,
-      ...(state.held !== null && recovered ? {recovered: true, heldRequestId: state.held.requestId} : {})}});
+      ...(state.held !== null && recovered && (state.simulated || family === 'reachy-gesture') ? {recovered: true, heldRequestId: state.held.requestId} : {})}});
   };
   const disabled = state === undefined || !context.control || !context.operationsLive || state.connection !== 'available';
   return <section className="reachy-panel" aria-label="Reachy robot controls">
     <h2>Reachy robot</h2>
     <p>{state === undefined ? 'Waiting for robot identity' : state.simulated ? 'Simulation · bounded antenna gestures' : 'Physical Mini Lite · USB'}</p>
-    <p role="status">{state === undefined ? 'State unavailable' : (state.simulated ? 'Simulator ' : 'USB helper and robot ') + state.connection}</p>
+    <p role="status">{state === undefined ? 'State unavailable' : (state.simulated ? 'Simulator ' : 'Mini Lite USB route ') + state.connection}</p>
     <p>Task cancellation leaves the last target active. Physical stopping is unqualified.</p>
     {state !== undefined && <>
       <p>{state.takeover ? 'Manual takeover' : 'Automatic expression ' + (state.enabled ? 'enabled' : 'disabled')}</p>
@@ -56,7 +56,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
         <p className="reachy-feedback" role="status">{command.text}</p>
       </div>}</Command>
       <Command context={context} target={state.id} attemptKey={`module:reachy-mini:stop:${state.id}:${state.held?.requestId ?? state.lastRecovery?.requestId ?? 'initial'}`}>{command => <div className="reachy-actions">
-        <button disabled={!context.control || !context.connected || !context.operationsLive || command.locked || state.held !== null && (!recovered || state.held.moveId === null)}
+        <button disabled={!context.control || !context.connected || !context.operationsLive || command.locked || state.held !== null && (state.simulated ? !recovered || state.held.moveId === null : state.active === null)}
           onClick={() => {send(command, 'reachy-stop', {});}}>Stop task</button>
         <p className="reachy-feedback" role="status">{command.text}</p>
       </div>}</Command>
