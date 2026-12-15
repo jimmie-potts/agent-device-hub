@@ -7,6 +7,7 @@ import {openJourneyContext} from './browser-context.ts';
 import type {HomeArrangements} from '@jimmie-potts/event-contracts/v2/families';
 import {browserArtifactDirectory} from './browser-artifacts.ts';
 import {changes, feed, startWorld} from './harness.ts';
+import {artPartialJourney} from './art-partial-journey.ts';
 import {artSelectionJourney} from './art-selection-journey.ts';
 import {artScheduleJourney} from './art-schedule-journey.ts';
 import {artNoticeJourney} from './art-notice-journey.ts';
@@ -16,6 +17,7 @@ import {destinationLink} from './navigation-helpers.ts';
 
 await namedBrowserEntry(artScheduleJourney);
 await namedBrowserEntry(artNoticeJourney);
+await namedBrowserEntry(artPartialJourney);
 await namedBrowserEntry(artSelectionJourney);
 await namedBrowserEntry(artShowJourney);
 await namedBrowserEntry(artBackdropJourney);

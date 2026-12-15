@@ -3,7 +3,7 @@ import test from 'node:test';
 import type {ArtworkSummary} from '@jimmie-potts/event-contracts/v2/art-state';
 import {artShowSurfaces} from '@jimmie-potts/event-contracts/v2/art-show';
 import type {OperationRecord} from '@jimmie-potts/event-contracts/v2/families';
-import {artworkOf, browserArt, catalogOf, latestBrowserArt, money, selectedBrowserArtwork, showTargetsOf, showableSurfaces, surfaceLabel, surfaceText} from '../src/frontend/model.js';
+import {artworkOf, browserArt, catalogOf, galleryArt, latestBrowserArt, latestGalleryArt, money, selectedBrowserArtwork, showTargetsOf, showableSurfaces, surfaceLabel, surfaceText} from '../src/frontend/model.js';
 
 const hash = 'a'.repeat(64);
 const artwork = (): ArtworkSummary => ({artworkId: 'synthetic-one', createdAtMs: 1, favorite: false, feedback: null, variationOf: null,
@@ -33,6 +33,28 @@ void test('browser presentation selects rich stills and never promotes a display
   composition.target = 'pixoo'; composition.motion = 'gif';
   assert.equal(browserArt(row), undefined);
   assert.equal(money(3500), '$0.0035');
+});
+
+void test('only the Gallery previews retained display frames when there is no browser composition', () => {
+  const rich = artwork();
+  const panel: ArtworkSummary = {...rich, artworkId: 'display', createdAtMs: 2, compositions: [
+    {target: 'tidbyt', compositionId: hash, motion: 'local', outcome: 'succeeded', renditions: [
+      {renditionId: hash, ref: `rendition.${hash}`, width: 64, height: 32, bytes: 400, frames: 8, durationMs: 1600, format: 'gif'}]},
+  ]};
+  assert.deepEqual(galleryArt(panel)?.preview, {target: 'tidbyt', local: true});
+  assert.equal(latestGalleryArt([panel]), panel);
+  assert.equal(latestBrowserArt([panel]), undefined);
+  assert.equal(latestGalleryArt([{...panel, feedback: 'dismiss'}]), undefined);
+  assert.equal(latestGalleryArt([panel, rich]), rich);
+  assert.deepEqual(showableSurfaces(panel, ['browser'], []), []);
+  const both = {...rich, compositions: [...panel.compositions, ...rich.compositions]};
+  assert.deepEqual(galleryArt(both), browserArt(both));
+  const ui = rich.compositions[0]; assert.ok(ui);
+  ui.renditions = [];
+  assert.equal(galleryArt(both), undefined, 'do not hide a malformed browser composition');
+  const display = panel.compositions[0]; assert.ok(display);
+  display.outcome = 'failed';
+  assert.equal(galleryArt(panel), undefined);
 });
 
 void test('authoritative selection admits only the exact validated usable browser composition', () => {

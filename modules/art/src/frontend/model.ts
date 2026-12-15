@@ -1,4 +1,4 @@
-import type {ArtComposition, ArtOutcome, ArtRendition, ArtSelection, ArtTarget, ArtworkSummary} from '@jimmie-potts/event-contracts/v2/art-state';
+import type {ArtComposition, ArtDisplayTarget, ArtJobTarget, ArtOutcome, ArtRendition, ArtSelection, ArtTarget, ArtworkSummary} from '@jimmie-potts/event-contracts/v2/art-state';
 import {usableArtComposition} from '@jimmie-potts/sdk/frontend';
 import type {ArtShowSurface} from '@jimmie-potts/event-contracts/v2/art-show';
 import type {OperationRecord} from '@jimmie-potts/event-contracts/v2/families';
@@ -58,6 +58,26 @@ export function browserArt(artwork: ArtworkSummary, compact = false): BrowserArt
   const rendition = compact ? renditions[0] : renditions.at(-1);
   return rendition === undefined ? undefined : {artwork, compositionId: composition.compositionId, rendition};
 }
+export type GalleryArt = BrowserArt & {preview?: {target: ArtDisplayTarget; local: boolean}};
+/** A saved panel frame is a Gallery preview only. Never substitute it for a broken browser rendition. */
+export function galleryArt(artwork: ArtworkSummary, compact = false): GalleryArt | undefined {
+  if (artwork.compositions.some(item => item.target === 'ui')) return browserArt(artwork, compact);
+  for (const target of ['pixoo', 'tidbyt'] as const) {
+    const composition = usableArtComposition(artwork, target);
+    if (composition === undefined || composition.compositionId === null) continue;
+    const rendition = composition.renditions.find(item => item.width === 64 && item.height === (target === 'pixoo' ? 64 : 32)
+      && (item.format === 'gif' || item.format === 'png'));
+    if (rendition !== undefined) return {artwork, compositionId: composition.compositionId, rendition,
+      preview: {target, local: composition.motion === 'local'}};
+  }
+  return undefined;
+}
+
+export function latestGalleryArt(artworks: readonly ArtworkSummary[]): ArtworkSummary | undefined {
+  return latestBrowserArt(artworks) ?? artworks.filter(item => item.feedback !== 'dismiss' && galleryArt(item) !== undefined)
+    .sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+}
+
 export function latestBrowserArt(artworks: readonly ArtworkSummary[]): ArtworkSummary | undefined {
   return [...artworks].filter(artwork => artwork.feedback !== 'dismiss' && browserArt(artwork) !== undefined).sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
 }
@@ -74,6 +94,26 @@ export const reasonText: Readonly<Record<string, string>> = {
   'preview-refused': 'The image route refused this request', 'lost-response': 'Response lost; reserved spend remains uncertain',
   restart: 'Runtime restarted; no request was repeated', cancelled: 'Cancelled; already sent work may remain spent', storage: 'Artwork could not be saved',
 };
+
+const providerRefusal: Readonly<Record<string, string>> = {
+  unauthenticated: 'The image provider rejected the credentials',
+  forbidden: 'The image provider denied access',
+  capacity: 'The image provider reported a rate or quota limit',
+  'invalid-request': 'The image provider rejected the request as invalid',
+  'not-found': 'The image provider could not find the requested resource',
+  'too-large': 'The image provider rejected the request size',
+};
+
+/** A successful display fallback retains the reason the provider could not supply its image. */
+export function targetResult(target: ArtJobTarget): string {
+  const {outcome, reason, code} = target;
+  const result = `${TARGET_LABELS[target.target]}: ${outcome}`;
+  if (reason === null) return result;
+  const local = outcome === 'succeeded' && target.target !== 'ui' ? ' locally' : '';
+  const detail = reason === 'provider-refused' && code !== null ? providerRefusal[code] ?? `Provider refused the call (${code})`
+    : reasonText[reason] ?? 'Unavailable';
+  return `${result}${local} (${detail})`;
+}
 
 /** A configured display an owner show can name, from the core's `/api/v2/automation/art/targets` read. */
 export type ShowTarget = {target: string; kind: 'pixoo' | 'tidbyt'};

@@ -18,3 +18,5 @@
   inline-size: min(100%, 16rem);
   image-rendering: pixelated;
 }
+
+.art-image canvas[data-preview] { image-rendering: pixelated; }

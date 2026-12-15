@@ -208,6 +208,11 @@ The browser SHALL show the shared private catalog through authenticated bounded 
 ### Requirement: Complete rich browser art before presentation
 The browser SHALL use the artwork's rich UI rendition, preserve its proportions and identify it as generated art with its supplied provenance. It SHALL validate content metadata and finish decoding all required image data before replacing the current presentation or reporting completion. Missing, malformed, refused or failed content SHALL produce an explicit unavailable state. Disconnect or incomplete sync SHALL preserve readable prior evidence marked stale. Obsolete image loads SHALL NOT replace newer choices.
 
+#### Scenario: Only display artwork was saved
+- **WHEN** a saved artwork has a usable display rendition and no browser composition
+- **THEN** the Gallery shows a labelled still preview of that display and states that no browser image was saved
+- **AND** the preview does not supply a browser composition, Home backdrop, palette or scheduled notice, and viewing it sends no command or provider request
+
 #### Scenario: A late response loses its selection
 - **WHEN** the owner selects B while A is still loading and A finishes last
 - **THEN** only the current successfully decoded selection can replace the visible art and obsolete resources are released
