@@ -4,6 +4,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
+import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import {InProcessBus} from '@jimmie-potts/sdk';
 import {ModuleHarness} from '@jimmie-potts/sdk/testing';
 import {controlKey, helper, schema, settingsResult, settingsState, target, workKey, type Action, type State} from '../src/contract.js';
@@ -93,10 +94,16 @@ void test('Apply binds work to the observed effect and trace, remembers layers a
   const seen: string[] = [];
   const traces: string[] = [];
   await core.subscribe<State>('bunny.state.blisslights-state.*', message => {state = message.data;});
-  await core.subscribe('bunny.event.blisslights-control.*', message => {traces.push(message.traceparent.slice(3, 35));});
+  let lastOutcome: unknown;
+  await core.subscribe('bunny.event.blisslights-control.*', message => {
+    lastOutcome = message.data;
+    traces.push(message.traceparent.slice(3, 35));
+  });
   await mac.respond<{action: string; expected?: object; lighting?: object; observedAtMs?: number}>(workKey, async command => {
     const {requestId, action, expected, lighting, observedAtMs} = command.data;
     seen.push(requestId);
+    traces.push(command.traceparent.slice(3, 35));
+    if (requestId === 'replacement') return errorBody('invalid-state');
     if (action === 'apply') {
       assert.match(command.dataschema, /blisslights-work\/2\.1$/);
       assert.deepEqual(expected, physical);
@@ -105,7 +112,6 @@ void test('Apply binds work to the observed effect and trace, remembers layers a
       physical = {...physical, ...lighting};
       if (requestId === 'wrong') physical.motor++;
     }
-    traces.push(command.traceparent.slice(3, 35));
     await mac.publish('bunny.event.blisslights-result.sky-lite', {kind: 'occurrence', subject: target,
       type: 'org.bunny.blisslights.result.reported', dataschema: settingsResult,
       data: {requestId, result: {rotation: 'rotating', settings: physical, resumable: false, observedAtMs: Date.now()}}}, {parent: command});
@@ -139,10 +145,18 @@ void test('Apply binds work to the observed effect and trace, remembers layers a
   assert.equal((await send('external')).status, 'accepted');
   await settled(3);
   assert.equal(state?.previous, undefined);
-  assert.equal((await send('wrong', layer)).status, 'accepted');
+  assert.equal((await send('replacement', layer)).status, 'accepted');
   await settled(4);
+  assert.deepEqual(lastOutcome, {requestId: 'replacement', result: 'failed', evidence: 'none',
+    error: {code: 'invalid-state', retryable: false}});
+  assert.equal(state?.available, false);
+  assert.equal(state?.uncertain, false);
+  assert.equal((await send('check')).status, 'accepted');
+  await settled(5);
+  assert.equal((await send('wrong', layer)).status, 'accepted');
+  await settled(6);
   assert.equal(state?.uncertain, true);
   assert.equal((await send('blocked', layer)).status, 'rejected');
-  assert.deepEqual(seen, ['read', 'stars', 'external', 'wrong']);
+  assert.deepEqual(seen, ['read', 'stars', 'external', 'replacement', 'check', 'wrong']);
   assert.deepEqual(host.failures, []);
 });

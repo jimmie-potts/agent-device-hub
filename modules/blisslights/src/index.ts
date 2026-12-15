@@ -2,13 +2,13 @@ import {simulation, simulatedProjector} from './simulation.js';
 export {simulatedProjector};
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {errorBody} from '@jimmie-potts/event-contracts/v2';
+import {errorBody, type ErrorCode} from '@jimmie-potts/event-contracts/v2';
 import type {CompletedOutcome, DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import {Outbox, fullDisk, Outcome, recordLog, type BunnyModule, type Cancel, type Command, type Keyed, type ModuleContext,
   type ModuleRegistration, type Reply, type StateDraft} from '@jimmie-potts/sdk';
 import {controlKey, edited, freshMs, helper, layerState, lightingControl, lightingWork, owner, remember,
   resultKey, rotationOf, sameEffect, schema, settingsResult, settingsState, target, workKey,
-  type Control, type Report, type Result, type State, type Work} from './contract.js';
+  type Control, type Reading, type Report, type State, type Work} from './contract.js';
 import {registerFamilies, schemas, validatorForModule} from './families.js';
 import {serveWriter} from './link.js';
 import {Rotation, type Projector} from './rotation.js';
@@ -162,11 +162,11 @@ class Owner {
     try {
       const reply = await sdk.request(workKey, {subject: target, type: 'org.bunny.blisslights.work.requested',
         dataschema: work.action === 'apply' ? lightingWork : schema('blisslights-work'), data: work}, {requestId, timeoutMs, parent: job});
-      if (reply.status !== 'accepted') await this.#finish(requestId, {code: reply.status === 'uncertain' ? 'uncertain-result' : 'unavailable'});
+      if (reply.status !== 'accepted') await this.#finish(requestId, {code: reply.status === 'uncertain' ? 'uncertain-result' : reply.error.error.code});
     } catch {await this.#finish(requestId, {code: 'uncertain-result'});}
   }
 
-  #finish(requestId: string, result: Result): Promise<void> {
+  #finish(requestId: string, result: Reading | {code: ErrorCode}): Promise<void> {
     return this.#exclusive(async () => {
       const {job} = this.#snapshot;
       if (this.#closed || job?.requestId !== requestId) return;
