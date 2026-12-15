@@ -1007,3 +1007,23 @@ it('refuses a dim racing the first Play acknowledgment, then scales the acknowle
   assert.deepEqual(w.records<LifxLight>('lifx-light', BEAM.id).at(-1)?.pattern, {phase: 'playing', canRestore: true});
   assert.ok(w.packets(BEAM.address, PACKET.setZones) > 2);
 });
+it('sync stays stable between frames and Stop publishes the latest acknowledged frame', async () => {
+  const w = await open({section: {bulbs: [manualBeam]}});
+  await w.clock.advance(1);
+  accepted(await w.send(patternRequest(w, 'play', moving), {requestId: 'play-for-evidence'}));
+  await w.clock.advance(1);
+  const first = w.device(BEAM.id);
+  const initial = first?.lastTransmission;
+  assert.ok(initial?.status === 'known');
+  await w.clock.advance(300);
+  assert.equal(w.packets(BEAM.address, PACKET.setZones), 3);
+  assert.deepEqual(await synced(w, BEAM.id), first);
+  accepted(await w.send(patternRequest(w, 'stop')));
+  await w.clock.advance(1);
+  const final = w.device(BEAM.id);
+  const latest = final?.lastTransmission;
+  assert.ok(latest?.status === 'known');
+  assert.equal(latest.transmittedAtMs, initial.transmittedAtMs + 250);
+  assert.deepEqual(await synced(w, BEAM.id), final);
+  assert.equal(w.packets(BEAM.address, PACKET.setZones), 3);
+});

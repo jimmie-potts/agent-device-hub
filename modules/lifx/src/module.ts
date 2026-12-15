@@ -114,6 +114,8 @@ type Bulb = {
   readonly pending: Map<string, CommandFamily>;
   lastOutcome: CompletedOutcome | undefined;
   lastTransmission: DeviceRecord['lastTransmission'];
+  /** A sync serves exactly the evidence of the published device revision. */
+  publishedTransmission: DeviceRecord['lastTransmission'];
   deviceRevision: number;
   lightRevision: number;
   /** When the last read began, which spaces on-demand reads. */
@@ -308,7 +310,7 @@ class LifxRun {
       generationSequence: 0, configurationRevision: row?.configurationRevision ?? 0, mode: supportsModes ? row?.mode ?? config.initialMode ?? 'free' : undefined,
       player: new BeamPlayer(), zoneCount: undefined, publishedZoneCount: undefined,
       shown: row?.shown, desired: {power: UNKNOWN, brightness: UNKNOWN}, observed: undefined, deviceSeen: undefined, lightSeen: undefined, pending: new Map(), lastOutcome: undefined,
-      lastTransmission: UNKNOWN, deviceRevision: this.#revision, lightRevision: this.#revision, readAtMs: undefined, probe: undefined,
+      lastTransmission: UNKNOWN, publishedTransmission: UNKNOWN, deviceRevision: this.#revision, lightRevision: this.#revision, readAtMs: undefined, probe: undefined,
       probeDelayMs: PROBE_FIRST_MS,
     };
   }
@@ -328,7 +330,7 @@ class LifxRun {
       },
       pending: bulb.pending.size, pendingKinds: kinds,
       lastOutcome: bulb.lastOutcome === undefined ? UNKNOWN : {status: 'known', outcome: bulb.lastOutcome},
-      lastTransmission: bulb.lastTransmission, externalControl: UNKNOWN,
+      lastTransmission: bulb.publishedTransmission, externalControl: UNKNOWN,
     };
     return {type: 'org.bunny.device.updated', subject: bulb.config.id, dataschema: DEVICE_SCHEMA, data: record};
   }
@@ -378,6 +380,7 @@ class LifxRun {
     if (device) {
       bulb.deviceRevision = this.#revision;
       bulb.deviceSeen = bulb.observed;
+      bulb.publishedTransmission = bulb.lastTransmission;
       add(`bunny.state.device.${bulb.config.id}`, {kind: 'state', ...this.#device(bulb)}, options);
     }
     if (light) {
@@ -609,8 +612,7 @@ class LifxRun {
     if (this.#closing) return;
     if (attempt.failure === 'unrecorded') {this.#scheduleFrame(bulb, parent); return;}
     frame.finish(attempt);
-    // Keep the public transmission tied to its published revision between frames.
-    this.#observe(bulb, attempt, bulb.player.playing ? undefined : 'pattern', undefined, call.context);
+    this.#observe(bulb, attempt, 'pattern', undefined, call.context);
     if (!bulb.player.playing) await this.#publish(bulb, true, call.context);
     else this.#scheduleFrame(bulb, parent);
   }
