@@ -147,7 +147,7 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     await page.mouse.click(kitchenX-23,kitchenY+12);await page.mouse.click(kitchenX-11,kitchenY+24);
     await apartment.getByRole('button',{name:'Save zone',exact:true}).click();
     await apartment.getByRole('button',{name:'Edit Kitchen work area',exact:true}).waitFor();
-    for(const [index,name] of ['Table','Window seat','Reading chair'].entries()){
+    for(const [index,name] of ['Table','Window seat'].entries()){
       await apartment.getByRole('button',{name:'Add zone',exact:true}).click();
       await apartment.getByRole('textbox',{name:'Zone name'}).fill(name);
       await floor.scrollIntoViewIfNeeded();
@@ -157,6 +157,29 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
       await apartment.getByRole('button',{name:'Save zone',exact:true}).click();
       await apartment.getByRole('button',{name:'Edit '+name,exact:true}).waitFor();
     }
+    run.step('Draw in the other room from the whole apartment');
+    await frame.selectOption({label:'Whole apartment'});
+    await apartment.getByRole('button',{name:'Add zone',exact:true}).click();
+    assert.equal(await frame.inputValue(),'','adding a zone keeps the whole apartment visible');
+    assert.ok(await frame.isEnabled());
+    const nameInput=apartment.getByRole('textbox',{name:'Zone name'});
+    await nameInput.fill('Reading chair');
+    const pickCorner=async(dx:number,dy:number):Promise<void>=>{
+      const bounds=await floor.boundingBox();assert.ok(bounds);
+      const scale=Math.min(bounds.width,bounds.height);
+      await floor.click({position:{x:bounds.width/2+dx*scale,y:bounds.height/2+dy*scale}});
+    };
+    // Reading room is right of center. Both sensors are assigned to Studio on the left.
+    await pickCorner(.15,-.06);
+    await pickCorner(-.15,.06);
+    const saveZone=apartment.getByRole('button',{name:'Save zone',exact:true});
+    assert.ok(await saveZone.isDisabled(),'corners in different rooms cannot be saved');
+    await frame.selectOption('reading');
+    await frame.selectOption('');
+    assert.equal(await nameInput.inputValue(),'Reading chair');
+    await pickCorner(.23,.06);
+    await saveZone.click();
+    await apartment.getByRole('button',{name:'Edit Reading chair',exact:true}).waitFor();
     assert.equal(await apartment.locator('[data-zone-status]').count(),5);
     await apartment.locator('[data-floor-zone=kitchen]').waitFor();
     await frame.selectOption({label:'Whole apartment'});
@@ -239,6 +262,23 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
       await mobileButton('Edit Reading chair').waitFor();
       assert.equal(await other.locator('[data-zone-status]').count(),5);
       await other.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth);
+      const mobileFrame=other.getByRole('combobox',{name:'Frame the apartment or a room'});
+      await mobileButton('Add zone').tap();
+      assert.equal(await mobileFrame.inputValue(),'');
+      assert.ok(await mobileFrame.isEnabled());
+      await input.fill('Temporary');
+      await mobileFrame.selectOption('reading');
+      const mobileFloor=mobileButton('Pick floor corners');
+      const size=await mobileFloor.boundingBox();assert.ok(size);
+      await mobileFloor.tap({position:{x:size.width/2,y:size.height/2}});
+      await mobileFrame.selectOption('');
+      await mobileButton('Clear corner').tap();
+      assert.ok(await mobileButton('Save zone').isDisabled());
+      assert.equal(await input.inputValue(),'Temporary');
+      await mobileButton('Cancel').tap();
+      await mobileButton('Edit Reading chair').tap();
+      assert.equal(await mobileFrame.inputValue(),'reading','the first corner chose the saved room');
+      await mobileButton('Cancel').tap();
       await mobileButton('Import Couch').tap();
       assert.ok(await mobileButton('Save zone').isDisabled());
       await mobileButton('Cancel').tap();assert.equal(requests.length,0);
@@ -254,6 +294,7 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
       await mobileButton('Save zone').tap();
       await other.getByText(/Waiting for the shared copy/).waitFor();
       assert.ok(await mobileButton('Save zone').isDisabled());
+      assert.ok(await mobileFrame.isDisabled(),'wait for the shared copy while the save is uncertain');
       await mobileButton('Refresh zones').tap();
       await other.getByText(/The shared copy is unchanged/).waitFor();
       assert.equal(requests.length,2);

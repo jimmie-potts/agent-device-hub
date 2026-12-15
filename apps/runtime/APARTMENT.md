@@ -8,9 +8,12 @@ fictional apartment.
 
 ## Shared floor zones
 
-In Rooms, frame a room and open **Sensors**. Choose **Add zone**, enter a
-name and pick two opposite corners in the overhead view. Keep the rectangle
-inside the room. **Save zone** shares it with the other clients on this
+In Rooms, open **Sensors** and choose **Add zone**. Enter a name and pick
+two opposite corners in the overhead view. In **Whole apartment**, the first
+corner selects the room. If the corner lies on a shared edge, select the room
+in **Frame** first. Keep the rectangle inside that room. You can switch frames
+without losing the draft. **Clear corner** lets you start again with the same
+name. **Save zone** shares it with the other clients on this
 runtime. **Edit** lets you rename it, pick new corners or clear just that
 zone. Use **Cancel** to leave the shared set unchanged.
 

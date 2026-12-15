@@ -132,6 +132,12 @@ The apartment SHALL keep Sensors hidden by default. It SHALL support operator-na
 - **WHEN** the operator frames a room, chooses a name, picks two opposite corners in the overhead view and saves
 - **THEN** the rectangle is available on reopening Sensors for that plan after reload
 
+#### Scenario: Draw from the whole apartment
+
+- **WHEN** the operator adds a zone in Whole apartment
+- **THEN** the frame stays on the apartment, the first corner selects a room independently of sensor assignments, and an ambiguous corner requires an explicit room
+- **AND** changing frames preserves the draft and the rectangle must fit inside one room
+
 #### Scenario: Edit and recover shared zones
 
 - **WHEN** an operator draws at least five uniquely named rectangles, including several in one room, and renames, redraws or removes one
