@@ -3,6 +3,8 @@ import type {ReadReceipt} from './read-receipts.js';
 import {assistantFamilies} from './assistant.js';
 import {beamLibraryFamilies} from './beam-library.js';
 import {lightingLayoutFamilies} from './lighting-layout.js';
+import {apartmentZoneFamilies} from './apartment-zones.js';
+export type {NamedFloorZone, ApartmentZonesRecord, ApartmentZonesSetRequest} from './apartment-zones.js';
 import {playbackLayoutFamilies} from './playback-layout.js';
 import {normalizeModeState} from './mode.js';
 import {homeLayoutFamilies} from './home-layout.js';
@@ -556,6 +558,7 @@ export const coreFamilies: readonly CoreFamily[] = [
   ...beamLibraryFamilies,
   ...lightingLayoutFamilies,
   ...playbackLayoutFamilies,
+  ...apartmentZoneFamilies,
   ...homeLayoutFamilies,
 ];
 

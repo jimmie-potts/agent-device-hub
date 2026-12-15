@@ -6,6 +6,31 @@ original floor plan, scans, artwork, editing source, real names and bindings in
 owner-private storage outside Git, build output and GitHub. Source checks use a
 fictional apartment.
 
+## Shared floor zones
+
+In Rooms, frame a room and open **Sensors**. Choose **Add zone**, enter a
+name and pick two opposite corners in the overhead view. Keep the rectangle
+inside the room. **Save zone** shares it with the other clients on this
+runtime. **Edit** lets you rename it, pick new corners or clear just that
+zone. Use **Cancel** to leave the shared set unchanged.
+
+The runtime keeps up to 32 zones per plan. Give each a distinct name of
+1 to 48 characters. If the plan's coordinate system changes, assign a new
+`calibration.planId`. Zones also follow the room outlines and floor
+heights. A corrected outline starts a separate set even under the same
+plan ID. Returning to the original plan and geometry restores its set.
+Furniture and artwork edits keep the existing set.
+When a browser has old Couch or Kitchen work area rectangles, choose
+**Import from browser** and review each one before saving. The browser
+keeps the original. A name conflict requires a different name.
+
+If another client saves first, cancel and reopen the latest version.
+If the result is uncertain, use **Refresh zones** to check the shared
+copy before deciding whether to save again. Opening the layer and
+refreshing it send no device commands. A tracked point only indicates
+an anonymous position inside the rectangle. The layer does not identify
+a person, change device settings or change reported occupancy.
+
 ## Prepare the model
 
 1. Create a private working directory (0700) outside all checkouts. Keep

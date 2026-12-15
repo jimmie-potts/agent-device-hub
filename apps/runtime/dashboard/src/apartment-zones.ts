@@ -1,11 +1,14 @@
+import type {ApartmentZonesRecord,NamedFloorZone} from '@jimmie-potts/event-contracts/v2/families';
+import type {RuntimeCopy} from './runtime-feeds.ts';
 import {apartmentContainsShape,type ApartmentModel,type ApartmentPoint,type ApartmentRoom} from '../../src/apartment-model.ts';
 import type {PresencePoint,PresenceSensor} from './apartment-presence.ts';
 
 export const ZONE_NAMES={couch:'Couch',kitchen:'Kitchen work area'} as const;
-export type ZoneId=keyof typeof ZONE_NAMES;
-export const ZONE_IDS:readonly ZoneId[]=['couch','kitchen'];
+export type ZoneId=string;
+type Preset=keyof typeof ZONE_NAMES;
+export const ZONE_IDS:readonly Preset[]=['couch','kitchen'];
 export type FloorZone={roomId:string;start:ApartmentPoint;end:ApartmentPoint};
-export type FloorZones=Partial<Record<ZoneId,FloorZone>>;
+export type FloorZones=Partial<Record<Preset,FloorZone>>;
 export type ZoneTracking='tracked'|'none'|'unavailable';
 
 export function zoneCorners({start:[x1,z1],end:[x2,z2]}:FloorZone):[ApartmentPoint,ApartmentPoint,ApartmentPoint,ApartmentPoint]{
@@ -62,10 +65,42 @@ export function readFloorZones(model:ApartmentModel):FloorZones{
   try{return readStoredZones(model);}catch{return {};}
 }
 
-export function saveFloorZone(model:ApartmentModel,id:ZoneId,zone:FloorZone|undefined):FloorZones{
-  const next={...readFloorZones(model)};
-  if(zone===undefined)delete next[id];
-  else next[id]=zone;
-  window.localStorage.setItem(storageKey(model),JSON.stringify(next));
-  return next;
+/** A new plan needs a real revision-zero record. An empty copy is unavailable. */
+export function sharedZones(model:ApartmentModel,copies:readonly RuntimeCopy[],connected:boolean,floorId:string):ApartmentZonesRecord|undefined{
+  const copy=copies.find(item=>item.owner==='bunny/core'&&item.family==='apartment-zones');
+  if(!connected||copy?.synced!==true)return undefined;
+  return lastZoneRecord(model,copies,floorId);
+}
+
+/** While disconnected retain names for the unavailable list only. */
+export function lastZoneRecord(model:ApartmentModel,copies:readonly RuntimeCopy[],floorId:string):ApartmentZonesRecord|undefined{
+  const {planId}=model.calibration;
+  const copy=copies.find(item=>item.owner==='bunny/core'&&item.family==='apartment-zones');
+  if(copy?.records.length!==1)return undefined;
+  const record=copy.records[0] as ApartmentZonesRecord;
+  if(record.planId!==planId||record.floorId!==floorId||!record.zones.every(zone=>{
+    const room=model.rooms.find(item=>item.id===zone.roomId);
+    return room!==undefined&&floorZone(room,zone.start,zone.end)!==undefined;
+  }))return undefined;
+  return record;
+}
+
+export function zoneNameError(zones:NamedFloorZone[],id:string,name:string):string{
+  const key=(text:string)=>text.normalize('NFKC').trim().toLowerCase();
+  if(key(name)===''||[...name.trim()].length>48||/\p{Cc}/u.test(name.trim()))return 'Choose a name between 1 and 48 characters.';
+  if(zones.some(item=>item.id!==id&&key(item.name)===key(name)))return 'Choose a different name. This one is in use.';
+  return '';
+}
+
+export function replaceZone(zones:NamedFloorZone[],id:string,next:NamedFloorZone|undefined):NamedFloorZone[]{
+  if(!next)return zones.filter(item=>item.id!==id);
+  return zones.some(item=>item.id===id)?zones.map(item=>item.id===id?next:item):[...zones,next];
+}
+
+export function sameZones(actual:NamedFloorZone[],expected:NamedFloorZone[]):boolean{
+  return actual.length===expected.length&&actual.every((zone,i)=>{
+    const other=expected[i];
+    return other!==undefined&&zone.id===other.id&&zone.name===other.name&&zone.roomId===other.roomId&&
+      zone.start.every((n,k)=>n===other.start[k])&&zone.end.every((n,k)=>n===other.end[k]);
+  });
 }

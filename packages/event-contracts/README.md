@@ -412,6 +412,19 @@ forms, malformed and stale evidence, unchanged default registration, old
 observation compatibility and immutable reference decisions. Existing event CI
 discovers this suite.
 
+### Apartment floor zones (`apartment-zones/2.0`)
+
+Core publishes one `apartment` record for the active plan, with its
+`planId`, `floorId`, revision and up to 32 named rectangles. Each has a stable ID,
+a room ID and ordered `start` and `end` X/Z pairs in plan metres. Names
+must be distinct after Unicode NFKC normalization, trimming and lowercasing.
+The browser operator command `apartment-zones-set/2.0` carries a request ID,
+expected revision, both IDs and the replacement list. The floor ID is the
+SHA-256 of the JSON room IDs, floor heights and footprints in room ID order. Core validates
+the whole shape against the prepared room footprint before committing
+the list and tracked result together. These are private map definitions.
+They convey no observation, sensor configuration or device action.
+
 ### Playback card placement (`playback-layout/2.0`)
 
 Core owns one private presentation record with `id: playback`, a revision and at

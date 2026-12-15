@@ -27,6 +27,7 @@ import {InboxRecords} from './inbox.js';
 import {OperationRecords} from './operation-records.js';
 import {ModePart} from './mode.js';
 import {LightingLayoutPart} from './lighting-layout.js';
+import {ApartmentZonesPart} from './apartment-zones.js';
 import {BeamLibraryPart} from './beam-library.js';
 import {PlaybackLayoutPart} from './playback-layout.js';
 import {HomeLayoutPart} from './home-layout.js';
@@ -359,6 +360,7 @@ class Core {
   setArtCatalog(read: ArtCatalogRead): void {this.#automation.setArtCatalog(read);}
   readonly #mode: ModePart;
   readonly #music: MusicCapturePart;
+  readonly #apartmentZones: ApartmentZonesPart;
   readonly #lighting: MusicLightingPart;
   readonly #show: ArtShowPart;
   readonly #sdk: Sdk;
@@ -442,12 +444,17 @@ class Core {
       complete: (tx, command, result) => this.#tracker.completeCore(tx, command, result),
       end: command => this.#tracker.endOperator(command),
     });
+    this.#apartmentZones = new ApartmentZonesPart(() => context.files(), {
+      admit: command => this.#tracker.admitOperator(command),
+      complete: (tx, command, result) => this.#tracker.completeCore(tx, command, result),
+      end: command => this.#tracker.endOperator(command),
+    });
     const homeLayout = new HomeLayoutPart({
       admit: command => this.#tracker.admitOperator(command),
       complete: (tx, command, result) => this.#tracker.completeCore(tx, command, result),
       end: command => this.#tracker.endOperator(command),
     });
-    const parts: readonly CorePart[] = [new OperationRecords(operationLimit), this.#inbox, this.#mode, beamLibrary, lightingLayout, playbackLayout, homeLayout, this.#automation, this.#companions, this.#art, this.#show, this.#music, this.#lighting, ...added];
+    const parts: readonly CorePart[] = [new OperationRecords(operationLimit), this.#inbox, this.#mode, beamLibrary, lightingLayout, playbackLayout, this.#apartmentZones, homeLayout, this.#automation, this.#companions, this.#art, this.#show, this.#music, this.#lighting, ...added];
     this.#parts = parts;
     this.#consumers = consumers;
     this.#ready = new Promise<void>((resolve, reject) => {
@@ -1030,6 +1037,8 @@ class Core {
       return errorBody('unavailable', {detail: 'the core could not open its store'});
     }
     if (this.#stopped) return errorBody('unavailable', {detail: 'the core is stopping'});
+    // Resolve optional content outside the transaction queue. A later sync can recover a failed read.
+    if (request.data.families.includes('apartment-zones')) await this.#apartmentZones.prepare();
     return this.#run(async () => {
       // A store that could not open, as at a first start on a full disk, has nothing to serve until it opens.
       if (await this.#ensureStore() !== undefined || !await this.#refresh()) {

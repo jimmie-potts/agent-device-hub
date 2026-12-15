@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bunny.invalid/events/apartment-zones-set/2.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "requestId",
+    "expectedRevision",
+    "planId",
+    "floorId",
+    "zones"
+  ],
+  "properties": {
+    "requestId": {
+      "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+    },
+    "expectedRevision": {
+      "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+    },
+    "floorId": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "planId": {
+      "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+    },
+    "zones": {
+      "$ref": "https://bunny.invalid/events/apartment-zones/2.0#/$defs/zones"
+    }
+  }
+}

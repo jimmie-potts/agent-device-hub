@@ -42,6 +42,7 @@ export const STATE_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'beam-library/2.0': [],
   'lighting-layout/2.0': [], 'lighting-layout/2.1': [],
   'playback-layout/2.0': [],
+  'apartment-zones/2.0': [],
   'home-layout/2.0': [], 'home-layout/2.1': [], 'home-layout/2.2': [],
   'art/2.0': [], 'art/2.1': [],
   // Each module's own families.

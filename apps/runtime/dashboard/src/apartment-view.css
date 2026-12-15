@@ -136,13 +136,16 @@
   padding: 4px 8px;
 }
 .apartment-zone-editor {flex-basis: 100%;}
+.apartment-zone-list,.apartment-zone-list li,.apartment-zone-editor label {min-width: 0;max-width: 100%;overflow-wrap: anywhere;}
+.apartment-zone-editor input {max-width: 100%;box-sizing: border-box;font: inherit;padding: 6px 8px;border-radius: 6px;border: 1px solid var(--apartment-rule);background: var(--apartment-control);color: var(--apartment-ink);}
 .apartment-zone-error {flex-basis: 100%;margin: 0;font-size: var(--type-small);}
 .apartment-sensor-details>summary {cursor: pointer;padding: 9px 14px;font-size: var(--type-small);}
 .apartment-floor-zones,.apartment-floor-zone-item,[data-floor-zone] {position: absolute;inset: 0;pointer-events: none;}
 [data-floor-zone] {background: color-mix(in srgb,var(--apartment-presence-occupied) 26%,transparent);}
-[data-floor-zone=kitchen] {background: color-mix(in srgb,var(--apartment-presence-vacant) 28%,transparent);}
+:where(.apartment-floor-zone-item:nth-child(even)) [data-floor-zone] {background: color-mix(in srgb,var(--apartment-presence-vacant) 28%,transparent);}
 [data-floor-zone][data-tracking=tracked] {background: color-mix(in srgb,var(--apartment-presence-occupied) 57%,transparent);}
 [data-floor-zone-label] {
+  max-width: 14ch;overflow: hidden;text-overflow: ellipsis;
   position: absolute;
   transform: translate(-50%,calc(-100% - 13px));
   padding: 2px 6px;
