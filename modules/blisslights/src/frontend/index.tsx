@@ -1,13 +1,32 @@
 import React, {useEffect, useState} from 'react';
 import type {FrontendCommand, FrontendContext, FrontendContribution} from '@jimmie-potts/sdk/frontend';
 import {followCopy} from '@jimmie-potts/sdk/remote';
-import {freshMs, target, type Action, type State} from '../contract.js';
+import {freshMs, target, type Action, type Settings, type State} from '../contract.js';
 import './rotation.css';
 
 function ageLabel(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   if (minutes > 0) return minutes === 1 ? '1 minute ago' : minutes + ' minutes ago';
   return seconds === 0 ? 'just now' : seconds === 1 ? '1 second ago' : seconds + ' seconds ago';
+}
+
+const channels = [
+  ['red', 'Red'], ['green', 'Green'], ['blue', 'Blue'], ['stars', 'Stars'],
+  ['motor', 'Motor'], ['brightness', 'Brightness'], ['breathing', 'Breathing'],
+] as const;
+
+function Readings({settings, current}: {settings: Settings; current: boolean}): React.JSX.Element {
+  return <div className="sky-lite-readings">
+    <h3>{current ? 'Projector settings' : 'Last known settings'} <span>Raw values · 0–255</span></h3>
+    <dl>{channels.map(([key, name]) =>
+      <div key={key}><dt>{name}</dt><dd>{settings[key]}</dd></div>)}</dl>
+  </div>;
+}
+
+function restriction(settings: Settings): string {
+  if (settings.breathing !== 0) return 'Breathing is active.';
+  if (settings.brightness === 0) return 'Brightness is zero.';
+  return 'No light channels are active.';
 }
 
 function Page({context}: {context: FrontendContext}): React.JSX.Element {
@@ -37,8 +56,9 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
   const age = reading ? now - reading.observedAtMs : 0;
   const stale = age >= freshMs || age < 0;
   const ready = Boolean(state && context.control && context.operationsLive && !state.pending);
-  const fresh = ready && !stale && state?.available === true && !state.uncertain;
-  const label = reading?.rotation === 'rotating' ? 'Rotating' : 'Paused';
+  const current = !stale && state?.available === true && !state.uncertain;
+  const fresh = ready && current && reading?.rotation !== 'unknown';
+  const label = reading?.rotation === 'rotating' ? 'Rotating' : reading?.rotation === 'paused' ? 'Paused' : 'Rotation unknown';
   function send(command: FrontendCommand, action: Action) {
     if (!ready || !state || command.locked || (action !== 'refresh' && !fresh)) return;
     const attempt = command.run({family: 'blisslights-control', target, requestId: crypto.randomUUID(),
@@ -57,7 +77,11 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
         {age >= 0 ? 'Observed ' + ageLabel(Math.floor(age / 1000)) : 'Check the clock'}</span>}
     </div>
     {state?.uncertain === true && <p role="alert">Rotation may have changed. Refresh to check before making another change.</p>}
-    {state?.available === true && reading?.rotation === 'paused' && !reading.resumable &&
+    {reading?.settings ? <Readings settings={reading.settings} current={current}/> :
+      reading && <p>This reading includes rotation only.</p>}
+    {current && reading?.rotation === 'unknown' && reading.settings &&
+      <p>{restriction(reading.settings)} Rotation controls require a steady effect with a light channel and brightness above zero.</p>}
+    {current && reading?.rotation === 'paused' && !reading.resumable &&
       <p>The previous speed is unknown. Use the projector or the BlissLights app to resume.</p>}
     <div className="sky-lite-actions">
       {reads.map((read, index) => <Command key={read} context={context} target={target} attemptKey={'module:blisslights:read:' + read}>
@@ -70,7 +94,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
       <Command context={context} target={target}
         attemptKey={'module:blisslights:rotation:' + state?.generation.epoch + ':' + state?.observationRevision}>{command => <>
         <button disabled={!fresh || command.locked || reading?.rotation !== 'rotating'} onClick={() => send(command, 'pause')}>Pause rotation</button>
-        <button disabled={!fresh || command.locked || reading?.resumable !== true} onClick={() => send(command, 'resume')}>Resume rotation</button>
+        <button disabled={!fresh || command.locked || reading?.rotation !== 'paused' || !reading.resumable} onClick={() => send(command, 'resume')}>Resume rotation</button>
         {command.requestId !== undefined && <span role="status">{command.text}</span>}
       </>}</Command>
     </div>

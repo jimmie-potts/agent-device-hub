@@ -78,13 +78,16 @@ export function encodeZoneBrightness(colors: readonly Hsbk[], percent: number): 
   if (colors.length < 1 || colors.length > 82 || !Number.isInteger(percent) || percent < 0 || percent > 100) throw new Error('invalid-zone-update');
   const peak = Math.max(...colors.map(color => color.brightness));
   const level = Math.round(percent * 65535 / 100);
+  return encodeZones(colors.map(color => ({...color, brightness: peak === 0 ? level : Math.round(color.brightness * level / peak)})));
+}
+
+/** Preserve every wire field on restore. A percentage round trip would lose intensity. */
+export function encodeZones(colors: readonly Hsbk[]): Buffer {
+  if (colors.length < 1 || colors.length > 82) throw new Error('invalid-zone-update');
   const data = Buffer.alloc(664);
-  data[4] = 1; // APPLY now, duration and first index both zero.
+  data[4] = 1;
   data[7] = colors.length;
-  colors.forEach((color, index) => {
-    const brightness = peak === 0 ? level : Math.round(color.brightness * level / peak);
-    encodeColor({...color, brightness}).copy(data, 8 + index * 8, 1, 9);
-  });
+  colors.forEach((color, index) => { encodeColor(color).copy(data, 8 + index * 8, 1, 9); });
   return data;
 }
 

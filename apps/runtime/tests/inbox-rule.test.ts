@@ -26,12 +26,17 @@ it('a refusal the dashboard could never send again stays in history only', () =>
     ['an art-plan moment refused by a display holding a pin', refused('moment-play', 'invalid-state', {requestedBy: CORE, data: {momentId: 'm', art: ART}})],
     ['core-dispatched Music lighting work refused', refused('music-lighting-work', 'invalid-state', {requestedBy: CORE})],
     ['a companion speech line refused', refused('companion-speech-play', 'unavailable', {requestedBy: COMPANIONS})],
+    ['a busy Beam command', refused('lifx-pattern-control', 'capacity')],
+    ['a stale Beam library', refused('beam-library-set', 'revision-conflict')],
     ['a MicroDuck command refused', refused('microduck-auto', 'invalid-state', {command: 'org.bunny.microduck.auto.requested', requestedBy: 'bunny/modules/microduck'})],
     ['an omitted ONN text refused', refused('onn-text', 'invalid-state', {payload: {status: 'omitted', hmac: 'h'}})],
     ['an owner mode change refused for a stale revision', refused('mode-set', 'revision-conflict', {data: {mode: 'quiet', expectedRevision: 4}})],
     ['an assistant mode change refused for a stale revision', refused('mode-set', 'revision-conflict', {requestedBy: COMPANIONS, data: {mode: 'quiet', expectedRevision: 4}})],
   ];
   for (const [name, each] of dismissOnly) {
+    if (each.family === 'lifx-pattern-control' || each.family === 'beam-library-set') {
+      assert.equal(resendRefusal(each, 'bunny/parts/operator')?.error.code, 'forbidden');
+    }
     assert.ok(resendRefusal(each, DASHBOARD) !== undefined, `Send again refuses ${name}`);
     assert.equal(historyOnly(each), true, `${name} opens no item`);
   }

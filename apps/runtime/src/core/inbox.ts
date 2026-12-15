@@ -30,6 +30,9 @@ export function resendRefusal(operation: Operation, handler: string): ErrorBody 
   if (operation.observationBasis !== undefined) return errorBody('revision-conflict', {
     detail: 'a relative command needs a fresh observation and a new request',
   });
+  if (operation.family === 'lifx-pattern-control' || operation.family === 'beam-library-set') {
+    return errorBody('forbidden', {detail: 'Choose a fresh action in the Beam pattern editor'});
+  }
   if (operation.target === 'mini-lite-usb' && operation.command.startsWith('org.bunny.reachy.')) return errorBody('forbidden', {
     detail: 'Choose a new action from the Mini Lite controls',
   });

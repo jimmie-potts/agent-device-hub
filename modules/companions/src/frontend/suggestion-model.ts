@@ -1,10 +1,11 @@
+import {CHECK_STATES} from '../assistant/review-contract.js';
 import {attentionPriority, presentationRefusal} from '../presentation-policy.js';
 import type {CompanionOpportunity, CompanionSettings} from '@jimmie-potts/event-contracts/v2/companions';
 import type {Mode} from '@jimmie-potts/event-contracts/v2/families';
 import type {SessionView} from '@jimmie-potts/event-contracts/v2/session-view';
 export const checkNames = ['tests', 'build', 'browser', 'accessibility'] as const;
 export type CheckName = typeof checkNames[number];
-export type CheckStatus = 'passed' | 'failed' | 'skipped' | 'unrun' | 'unknown';
+export type CheckStatus = typeof CHECK_STATES[number];
 export type CheckResult = {status: CheckStatus; reference: string};
 /** The selected session as the suggestion names it: the exact entity, revision, generation, identity and turn. */
 export type SessionSnapshot = Pick<SessionView, 'id' | 'revision' | 'generation' | 'identity' | 'turn'>;
@@ -24,7 +25,7 @@ export function observationTime(value: string): number {
   const at = Date.parse(value);
   return Number.isFinite(at) && new Date(at).toISOString() === value ? at : Number.NaN;
 }
-const statuses: readonly string[] = ['passed', 'failed', 'skipped', 'unrun', 'unknown'];
+const statuses: readonly string[] = CHECK_STATES;
 const sha = (value: string): boolean => /^[a-f0-9]{40}$/.test(value);
 const bounded = (value: string, max: number): boolean => typeof value === 'string' && value.length <= max && Array.from(value).every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127);
 /** Pure, deliberate inspection. No submission, provider or clipboard effect. */

@@ -198,6 +198,39 @@ half-second bound. Unsupported or ambiguous output remains unavailable or
 uncertain. Source tests use synthetic text and fake synthesis. These contracts
 and source checks do not establish installed audio or human perception.
 
+## Pair on coding output
+
+Enable **Conversation**. On the companion page, open **Pair on coding output**.
+Paste one Codex or Claude response. Leave the source or session unknown if
+you cannot identify it. The form treats all labels, claims, evidence and any
+suggested reply as supplied by you. It never inspects either client.
+
+1. Add a question and choose **Review output**. Keep credentials and secrets
+   out of every field. The configured Conversation provider receives this
+   selection and the public persona, with no prior chat, preferences or tools.
+   The synthetic provider returns sample wording. Hosted requests use the
+   same sharing rules and spending limits as Conversation.
+2. Compare the advice with the original. Edit the reply or change your
+   question and choose **Refine reply**. Changing the source or session starts
+   over. Editing the output clears its supporting fields. A failed review
+   leaves the form readable.
+3. Choose **Copy reply** to copy the exact draft. To hear it, enable speech
+   on **Voice** in this tab, then choose **Read reply aloud**. Quiet, mute,
+   Stop and the existing single-speaker rules apply. Playback gives no evidence
+   that anyone heard or accepted the reply. Only you can send it to the client.
+
+One request accepts up to 20,000 characters of output, 4,096 of evidence,
+2,048 of suggested text, 1,024 of questions, 128 of session label and 512 of
+draft, within 32 KiB of serialized input. Each review uses one call of up to
+2,048 output tokens with a six-minute timeout. The module keeps submitted
+selections, results and requested readings privately. An interrupted call
+can still cost money. The module never retries it or replays missed audio.
+
+The default name comes from `REACHY_PROFILE.name` in
+`src/knowledge/model.ts`. Change that value for a future form of address.
+Keep the `reachy` profile key for saved preferences, history and routing.
+This page has no wake listener, microphone or robot connection.
+
 ## Coding suggestions
 
 On Reachy, choose a current coding session in **Coding suggestions**, then enter

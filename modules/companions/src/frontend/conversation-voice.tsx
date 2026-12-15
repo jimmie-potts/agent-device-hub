@@ -1,3 +1,4 @@
+import {REACHY_PROFILE} from '../knowledge/model.js';
 import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
 import type {FrontendContext} from '@jimmie-potts/sdk/frontend';
 import {playbackLabels, SpeechRecovery, type SpeechControlsSession} from './speech.js';
@@ -85,7 +86,7 @@ export function ConversationVoice({context, speech, open, onOpenChange, stopSpea
           <h3 id={titleId}>Spoken replies</h3>
           <button type="button" className="secondary" aria-label="Close spoken replies" onClick={close}>Close</button>
         </header>
-        <p>This tab becomes the one speaker for B.U.N.N.Y.’s and Reachy’s conversation replies and eligible Reachy alerts. MicroDuck’s replies are never spoken: its audio is quacks only. Voice uses audio output only.</p>
+        <p>This tab becomes the one speaker for B.U.N.N.Y.’s and {REACHY_PROFILE.name}’s conversation replies and eligible {REACHY_PROFILE.name} alerts. MicroDuck’s replies are never spoken: its audio is quacks only. Voice uses audio output only.</p>
         <p className="conversation-voice-note">Mute before calls or media. The browser cannot detect them.</p>
         <div className="conversation-voice-actions">
           {mayMute

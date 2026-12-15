@@ -2507,6 +2507,14 @@ reads and acknowledgments. After the build, run
 simulated write. The runtime unit suite and dashboard controls journey already
 include these tests. They use only synthetic devices.
 
+For [#2231](https://github.com/jimmie-potts/agent-device-hub/issues/2231),
+the same runtime suite checks guarded library saves and restart. The lighting
+journey paints on desktop and phone and counts simulated device writes before
+playback. Run `node scripts/native-test.mjs test:runtime-dashboard:built` for
+drafts and effects and `node scripts/native-test.mjs test:lifx-module:built`
+for playback, interruptions and restore. Physical timing and color checks
+need a separate, authorized installation and watched test.
+
 Hub #928 copies the LIFX controller into the runtime module `modules/lifx`, under
 the [strict profile](#strict-profile-for-new-code) and the module boundary. Its
 [README](../modules/lifx/README.md) records the provenance and maps each copied
@@ -3358,6 +3366,13 @@ runs under the App verification checks; the dashboard speech journey shares the
 same browser fixture. Run `npm run build` before either. This capture covers
 manual availability and controls without playing native audio; installed Chrome
 acceptance remains separate.
+
+Coding pairing (#1101) runs under the existing companions jobs. After the root
+build, run `npm run test:companions:built` for the staged upload, provider and
+speech guards, then `npm run test:companions:browser` for manual input, draft
+revisions, copy and explicit playback in the disposable dashboard. Use
+synthetic output and the fake speech driver. Real audibility stays with the
+installed desk trial.
 
 Coding suggestions (#1098) use the existing companion unit discovery and
 `test:companions:browser` hosted journey. After the root build, run

@@ -29,6 +29,7 @@ const SINGLETONS: Readonly<Record<string, string>> = {
   'bunny/core:mode': 'hub',
   'bunny/core:art-schedule': 'art',
   'bunny/core:music-capture-state': 'music',
+  'bunny/core:beam-library': 'patterns',
   'bunny/core:lighting-layout': 'lighting',
   'bunny/core:playback-layout': 'playback',
   'bunny/core:home-layout': 'home',

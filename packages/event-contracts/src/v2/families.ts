@@ -1,6 +1,7 @@
 import type {ArtShowEffects, ArtShowRequest, ArtTargets} from './art-show.js';
 import type {ReadReceipt} from './read-receipts.js';
 import {assistantFamilies} from './assistant.js';
+import {beamLibraryFamilies} from './beam-library.js';
 import {lightingLayoutFamilies} from './lighting-layout.js';
 import {playbackLayoutFamilies} from './playback-layout.js';
 import {normalizeModeState} from './mode.js';
@@ -552,6 +553,7 @@ export const coreFamilies: readonly CoreFamily[] = [
       ? routedSubject('routing')(message) : 'every selected display needs one identity guard';
   }, '2.1'),
   ...assistantFamilies,
+  ...beamLibraryFamilies,
   ...lightingLayoutFamilies,
   ...playbackLayoutFamilies,
   ...homeLayoutFamilies,

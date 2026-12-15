@@ -13,6 +13,7 @@ type Tab = 'Power' | 'Color' | 'Scenes' | 'Timer';
 const tabs: Tab[] = ['Power', 'Color', 'Scenes', 'Timer'];
 export type LightCardProps = {
   card: LightingCard; devices: readonly LightingDevice[]; capabilities: ReturnType<typeof lightCapabilities>;
+  patterns?: React.ReactNode;
   artwork: React.ReactNode; modeChoice?: React.ReactNode; options: React.ReactNode; status: readonly (FrontendCommandView & {name: string})[];
   act: (intent: LightingIntent) => void; currentObservationsOnly?: boolean;
   /** The operation records, so the Small square dial can tell a request newer than the lights' last report. */
@@ -45,7 +46,7 @@ function Slider({label, value, min = 0, max = 100, unit = '%', disabled, commit}
 }
 function common<T>(values: readonly (T | undefined)[]): T | undefined { return values.length > 0 && values.every(value => value !== undefined && value === values[0]) ? values[0] : undefined; }
 /** Artwork and the menu remain mounted. Only the labelled control face changes on a tab switch. */
-export function LightCard({card, devices, capabilities: cap, artwork, modeChoice, options, status, act, currentObservationsOnly = false, operations = [], drag, drop, notice, handle}: LightCardProps): React.JSX.Element {
+export function LightCard({card, devices, capabilities: cap, artwork, patterns, modeChoice, options, status, act, currentObservationsOnly = false, operations = [], drag, drop, notice, handle}: LightCardProps): React.JSX.Element {
   const id = useId(), shape = useHomeShape(), unfold = useHomeUnfold(), modeNote = useDeviceModeNote(card.selection.kind === 'device' ? card.selection.id : undefined);
   // Unfolding on Home (#1932): after the arrow or Escape, focus moves into the opened controls or back to the arrow.
   const arrow = useRef<HTMLButtonElement>(null), opened = useRef<HTMLDivElement>(null);
@@ -176,6 +177,7 @@ export function LightCard({card, devices, capabilities: cap, artwork, modeChoice
     {notice !== undefined && <p className="light-card-notice" role="status" title={notice}>{notice}</p>}
     {/* A room or group with no lights says so where its artwork would be, instead of a blank panel (#1672). */}
     <div className="light-artwork" data-light-artwork={card.selection.id} {...(card.members.length === 0 ? {} : lampAttributes(glow))}>{card.members.length === 0 ? <p className="light-empty">No lights in this {card.selection.kind} yet. Assign lights on the Rooms page.</p> : artwork}</div>
+    {patterns}
     {compact && <div className="light-compact">
       <div className="light-power"><button type="button" disabled={!cap.power} aria-pressed={power === true} onClick={() => { act({family: 'power-set', data: {on: true}}); }}>On</button>
         <button type="button" disabled={!cap.power} aria-pressed={power === false} onClick={() => { act({family: 'power-set', data: {on: false}}); }}>Off</button></div>

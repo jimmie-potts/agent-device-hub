@@ -5,6 +5,7 @@
  * room and Music instances in home-catalog.ts. On the runtime (Hub #922) widgets read named families through sync.
  * Wispr (#927) reads private numeric content on demand; it never joins the broadcast families.
  */
+import {companionName} from '@jimmie-potts/companions/profile';
 import type {HomeShape} from './home-shapes.ts';
 export type SourceKind = 'core' | 'module' | 'external';
 /** Small prefers a compact width, medium a wider card and large a whole row; narrow screens stack every size. */
@@ -43,7 +44,7 @@ export const widgetCatalog: readonly WidgetDefinition[] = [
     sizes: ['small', 'medium', 'large'], shapes: ['square', 'wide', 'tall', 'large-square'], standard: 'large-square', open: '#/module/art/gallery', source: {kind: 'module', families: ['art'], content: ['art/catalog', 'art/rendition']}, commands: true,
   },
   {
-    id: 'reachy', name: 'Reachy', description: 'Latest fixed-text reaction, guarded text controls and separately enabled browser speech.',
+    id: 'reachy', name: companionName, description: 'Latest fixed-text reaction, guarded text controls and separately enabled browser speech.',
     sizes: ['medium', 'large'], shapes: ['square'], standard: 'square', generic: ['square'], open: '#/module/companions/reachy', source: {kind: 'module', families: ['companion-state', 'companion-speech-state']}, commands: true,
   },
   {
@@ -55,7 +56,7 @@ export const widgetCatalog: readonly WidgetDefinition[] = [
     sizes: ['small', 'medium', 'large'], shapes: ['square'], standard: 'square', generic: ['square'], source: {kind: 'module', families: ['volcano-status'], content: ['volcano/timeline', 'volcano/sessions', 'volcano/totals', 'volcano/gaps']}, commands: true,
   },
   {
-    id: 'duck-latest', name: 'MicroDuck', description: 'Latest intended meaning from one explicitly selected Reachy–Duck conversation.',
+    id: 'duck-latest', name: 'MicroDuck', description: 'Latest intended meaning from one explicitly selected ' + companionName + '–Duck conversation.',
     sizes: ['medium', 'large'], shapes: ['square'], standard: 'square', generic: ['square'], open: '#/module/companions/microduck', source: {kind: 'module', families: ['assistant-state'], content: ['companions/duck-widget', 'companions/companion-history']}, commands: true,
   },
   {

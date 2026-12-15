@@ -1,3 +1,4 @@
+import {REACHY_PROFILE} from '../knowledge/model.js';
 import React, {useEffect, useState} from 'react';
 import type {AssistantState} from '@jimmie-potts/event-contracts/v2/assistant';
 import type {PreferenceState} from '@jimmie-potts/event-contracts/v2/companions';
@@ -143,7 +144,7 @@ function Management({context, command, view, profiles, live, preferenceRevision,
     <button type="button" disabled={!live || busy} onClick={() => {void contextRead(true);}}>Copy current context</button>
     {preview !== '' && <label>Context to copy<textarea readOnly value={preview} rows={10} style={{width: '100%', boxSizing: 'border-box'}}/></label>}
     <h3>Attributed conversation</h3>
-    <button type="button" disabled={locked} onClick={() => {send({action: 'fixture'}); setProfile('reachy'); setConversation(''); setSelected([]);}}>Create synthetic Reachy–Duck exchange</button>
+    <button type="button" disabled={locked} onClick={() => {send({action: 'fixture'}); setProfile('reachy'); setConversation(''); setSelected([]);}}>Create synthetic {REACHY_PROFILE.name}–Duck exchange</button>
     <p>This fixture stores fictional dialogue only. It produces no audio or device output.</p>
     <label htmlFor="knowledge-conversation">Conversation</label><select id="knowledge-conversation" value={conversation} disabled={!live || !historyLive} onChange={event => {setConversation(event.target.value); setSelected([]); setEditing(undefined);}} style={{maxWidth: '100%'}}>
       <option value="">No conversation selected</option>{listed.conversations.map(value => <option key={value.id} value={value.id}>{value.participants.join(' + ')} · {value.id}</option>)}

@@ -1,3 +1,4 @@
+import {REACHY_PROFILE} from '../knowledge/model.js';
 import React, {useEffect, useId, useRef, useState} from 'react';
 import type {AssistantState} from '@jimmie-potts/event-contracts/v2/assistant';
 import type {FrontendApi, FrontendCommand, FrontendContext} from '@jimmie-potts/sdk/frontend';
@@ -11,7 +12,7 @@ function readError(error: unknown): string {
   const code = value?.body?.error?.code ?? value?.error?.code;
   return code === 'forbidden' || code === 'unauthenticated' ? 'Access denied. Private conversation hidden.' : 'Conversation unavailable. Refresh to try again.';
 }
-export const conversationLabel = (value: Conversation): string => `${value.participants.map(id => id === 'microduck' ? 'MicroDuck' : id === 'reachy' ? 'Reachy' : 'B.U.N.N.Y.').join(' + ')} · ${value.id}`;
+export const conversationLabel = (value: Conversation): string => `${value.participants.map(id => id === 'microduck' ? 'MicroDuck' : id === 'reachy' ? REACHY_PROFILE.name : 'B.U.N.N.Y.').join(' + ')} · ${value.id}`;
 function useDuck(context: FrontendContext, history = false, after = 0) {
   const {api, connected} = context;
   const [revision, setRevision] = useState<number>();
@@ -84,7 +85,7 @@ export function DuckSelection({context, command, conversation, locked, revision}
     <button type="button" disabled={conversation === undefined || !conversation.participants.includes('reachy') || !conversation.participants.includes('microduck')}
       onClick={() => {if (conversation !== undefined) save(conversation.id);}}>Show selected conversation on Home</button>
     <button type="button" disabled={document?.conversation == null} onClick={() => {save(null);}}>Clear Home conversation</button>
-    <p>Select a conversation containing Reachy and MicroDuck above. Home reads only that conversation.</p>
+    <p>Select a conversation containing {REACHY_PROFILE.name} and MicroDuck above. Home reads only that conversation.</p>
   </fieldset>;
 }
 function DuckControls({context, document, onReadFailure}: {context: FrontendContext; document: Document | undefined; onReadFailure: (error: string) => void}): React.JSX.Element {
@@ -170,13 +171,13 @@ export function DuckConversation({context}: {context: FrontendContext}): React.J
   const {document, error, refresh} = useDuck(context, true, after);
   const changed = document !== undefined && after > 0 && document.conversation?.id !== page.conversationId;
   useEffect(() => {if (changed) setPage({after: 0, conversationId: null});}, [changed]);
-  return <section className="panel" aria-label="Duck and Reachy conversation"><h2>Duck and Reachy conversation</h2>
+  return <section className="panel" aria-label={'Duck and ' + REACHY_PROFILE.name + ' conversation'}><h2>Duck and {REACHY_PROFILE.name} conversation</h2>
     <a href="#/">Back to Home</a>
     {document === undefined || changed ? <p role="status">{error ?? 'Loading selected conversation.'}</p> : document.conversation === null ? <p>No conversation selected.</p> : <>
       <Selected conversation={document.conversation}/>
       {document.messages.length === 0 && <p>No remaining messages on this page.</p>}
       {document.messages.map(message => <article key={message.messageId} aria-label={`${message.speakerId} message ${message.ordering.sequence}`}>
-        <h3>{message.speakerId === 'microduck' ? 'MicroDuck' : message.speakerId === 'reachy' ? 'Reachy' : message.speakerId}</h3>
+        <h3>{message.speakerId === 'microduck' ? 'MicroDuck' : message.speakerId === 'reachy' ? REACHY_PROFILE.name : message.speakerId}</h3>
         <MessageMeaning message={message}/><MessageEvidence message={message}/>
       </article>)}
     </>}

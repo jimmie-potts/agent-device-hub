@@ -63,6 +63,18 @@ function assertNoToken(a: Actions): void {
   assert.equal(JSON.stringify(a.answers.map(answer => answer.text)).includes(MARKER), false, 'no token in an answer');
 }
 
+it('only a dashboard session can save or play Beam patterns', async context => {
+  const operator = OPERATOR();
+  const a = await actions(context, [operator]);
+  for (const family of ['beam-library-set', 'lifx-pattern-control']) {
+    const answer = await a.ask(a.url, '/api/v2/commands/' + family, {method: 'POST', token: operator.token,
+      body: {target: 'patterns', requestId: family, data: {}}});
+    assert.deepEqual([answer.status, codeOf(answer)], [403, 'forbidden']);
+    assert.equal(a.handle()?.operation(family), undefined);
+  }
+  assertNoToken(a);
+});
+
 it('an operator\'s action goes through the core\'s dispatcher as its own source, and the lamp switches once', async context => {
   const operator = OPERATOR();
   const a = await actions(context, [operator]);

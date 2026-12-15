@@ -1,0 +1,64 @@
+.light-card .beam-launch {
+  display:flex; align-items:center; justify-content:center; gap:10px; width:100%; margin:0 0 12px;
+  color:var(--text); border:1px solid var(--light-edge); background:var(--light-inset);
+}
+.beam-launch span {width:35px; height:8px; border-radius:5px; background:var(--beam-spectrum)}
+.beam-editor {
+  width:min(780px,calc(100% - 24px)); max-height:92dvh; max-width:none; border:1px solid var(--light-edge);
+  border-radius:22px; padding:0; color:var(--text); background:var(--raised); font:var(--type-small)/1.45 var(--font);
+  box-shadow:0 30px 90px var(--beam-shadow); overscroll-behavior:contain; overflow:auto; scroll-padding-block:110px 140px;
+}
+.beam-editor::backdrop {background:var(--beam-shade); backdrop-filter:blur(8px)}
+.beam-editor :is(h2,h3) {margin:0; letter-spacing:-.02em}
+.beam-editor h2 {font-size:var(--type-title)}
+.beam-editor h3 {font-size:1rem; margin-bottom:10px}
+.beam-editor :is(button,select,input[type=text]) {
+  min-height:36px; min-width:0; max-width:100%; border-radius:10px; border:1px solid var(--light-edge);
+  background:var(--light-inset); padding:6px 10px; color:var(--text); font:inherit;
+}
+.beam-editor button:not(:disabled) {cursor:pointer}
+.beam-editor button:disabled {opacity:.45}
+.beam-editor label,.beam-row,.beam-brushes {display:flex; align-items:center; gap:8px}
+.beam-editor label {min-width:0}
+.beam-editor input[type=range] {min-width:0; flex:1}
+.beam-editor input {accent-color:var(--accent)}
+.beam-editor input[type=color] {width:36px; height:36px; border:0; padding:0; background:transparent; cursor:pointer}
+.beam-editor .beam-play {background:var(--text); color:var(--raised); font-weight:650}
+.beam-row,.beam-brushes {flex-wrap:wrap}
+.beam-editor header,.beam-preview .beam-row {justify-content:space-between}
+.beam-row strong {margin-right:auto}
+.beam-editor small {display:block; font-size:.83rem; color:var(--muted-dense)}
+.beam-editor :is(header,footer),.beam-body {padding:16px clamp(12px,3vw,24px)}
+.beam-editor footer {position:sticky; z-index:1; bottom:0; background:var(--raised); border-top:1px solid var(--light-edge)}
+.beam-editor footer small,.beam-editor section small {margin-top:7px}
+.beam-preview {position:sticky; top:0; z-index:1; background:var(--beam-stage); color:var(--beam-label); padding:12px 18px 22px; font-size:.8rem}
+.beam-editor .beam-preview button {background:var(--beam-glass); color:var(--beam-ink); border-color:var(--beam-rim)}
+.beam-strip {display:flex; margin:17px 0 4px; gap:1px; height:22px}
+.beam-strip span {flex:1; box-shadow:0 0 13px; border-radius:2px}
+.beam-body {display:grid; gap:15px}
+.beam-editor .beam-brushes button {min-height:29px; width:29px; border-radius:50%; padding:0; border-color:var(--beam-outline)}
+.beam-editor button[aria-pressed=true] {outline:2px solid var(--accent); outline-offset:2px}
+.beam-zones {display:grid; grid-template-columns:repeat(16,minmax(0,1fr)); gap:4px; touch-action:none; user-select:none}
+.beam-editor .beam-zones button {
+  padding:0; min-height:34px; font-size:12px; font-variant-numeric:tabular-nums; border:0;
+  color:var(--beam-ink); text-shadow:0 1px 3px var(--beam-contrast),0 0 3px var(--beam-contrast); border-radius:6px; cursor:crosshair;
+}
+.beam-zones button[data-selected=false] {box-shadow:inset 0 0 0 4px var(--raised)}
+.beam-panels {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px}
+.beam-editor section {border:1px solid var(--light-edge); border-radius:14px; padding:14px; min-width:0}
+.beam-editor section>label {margin:12px 0}
+.beam-editor section .beam-row>* {flex:1}
+.beam-editor section .beam-row label {justify-content:center}
+.beam-editor section input[type=checkbox] {margin:0; width:16px; height:16px}
+.beam-editor input[type=text] {flex-basis:135px}
+.beam-editor button:not(:disabled):not(.beam-play):hover {border-color:var(--accent); filter:brightness(1.07)}
+@media(max-width:680px){
+  .beam-panels {grid-template-columns:minmax(0,1fr)}
+  .beam-zones {grid-template-columns:repeat(8,minmax(0,1fr))}
+  .beam-editor footer strong {flex-basis:100%}
+  .beam-editor footer button {flex:1; padding-inline:4px}
+  .beam-editor section input[type=text] {flex-basis:100%}
+  .beam-preview {padding-inline:10px}
+  .beam-editor .beam-brushes {gap:10px}
+  .beam-editor section {padding:10px}
+}

@@ -1,3 +1,4 @@
+import {CodingReviews, validReview} from './reviews.js';
 import {statusQuestion, type CodingJobEntry} from '../coding/job-page.js';
 import {CLOUD_DISABLED, codingChoice, codingDestinationChoice, isCloudChoice, type CodingChoice, type CodingRequirements} from '../coding/routing.js';
 import type {CodingDestination} from '@jimmie-potts/event-contracts/v2/coding';
@@ -77,6 +78,8 @@ export type AssistantOptions = {
    * the owner asked for (Hub #500). `line` is the message's conversation, which keeps one waiting reply (Hub #2027).
    */
   speak?: (reply: SpokenReply, key: string, parent: TraceContext, line: string) => void;
+  /** Stop a waiting or playing draft when another tab supersedes the selected review. */
+  invalidateSpeech?: () => void;
   /**
    * Whether a coding worker is connected and the revision a delegation proposal binds to (Hub #502), which moves only
    * when the worker's endpoint does (Hub #2028). The profile names the companion whose slot the hand-off would use.
@@ -345,6 +348,7 @@ export class AssistantEngine {
    * The shared spend ledger (Hub #2024). Task model calls reserve and settle here in their receipt's transaction; a
    * conversation-level call uses the same `reserve` and `settle` (see spend.ts), so every paid call counts once.
    */
+  readonly #reviews: CodingReviews;
   readonly spend: SpendLedger;
   readonly titles: ConversationTitles;
   readonly #validator = coreValidator();
@@ -379,6 +383,8 @@ export class AssistantEngine {
   constructor(readonly context: ModuleContext, readonly outbox: Outbox, readonly options: AssistantOptions = {}) {
     this.store = new AssistantStore(context.database());
     this.spend = new SpendLedger(context.database(), options.prices ?? {}, () => context.clock.now(), options.timeZone, options.monthlyLimitMicros, options.provider?.name === 'openai' || options.alternateProvider?.name === 'openai');
+    this.#reviews = new CodingReviews({context, share: options.share, spend: this.spend,
+      complete: (save, parent) => this.outbox.transaction(add => {save(); this.#publish(add, parent);})});
     this.#historyTimeZone = options.historyTimeZone ?? this.spend.timeZone;
     this.titles = new ConversationTitles(context.database(), {outbox, spend: this.spend, now: () => context.clock.now(), after: (ms, callback) => context.scheduler.after(ms, callback),
       provider: () => options.syntheticTitleProvider,
@@ -557,6 +563,7 @@ export class AssistantEngine {
     this.#confirmationsStopped.abort();
     const active = [...this.#active.values()];
     for (const run of active) run.controller.abort();
+    await this.#reviews.stop();
     await this.titles.stop();
     await Promise.all(this.#subscriptions.map(subscription => subscription.close()));
     await Promise.all(active.map(run => run.work));
@@ -764,6 +771,7 @@ export class AssistantEngine {
     if (revision > this.store.meta().revision || (conversationId !== undefined && this.store.queue.changedAt(conversationId) > revision)) fail('revision-conflict');
   }
   canSpeak(taskId: string, messageId: string): boolean {
+    if (taskId.startsWith('pair-')) return this.#reviews.canSpeak(taskId, messageId);
     const task = this.store.task(taskId);
     const message = this.store.savedMessage(taskId, messageId);
     if (task === undefined || task.localJobStatus !== undefined || message?.role !== 'assistant' || !spokenAloud(task.profile)) return false;
@@ -907,7 +915,7 @@ export class AssistantEngine {
         if (data.taskId !== undefined) fail('invalid-request');
         if (data.action === 'enable' && !this.available()) fail('unavailable');
         // One switch serves every conversation, so any conversation's unfinished task refuses it (Hub #2027).
-        if (data.action === 'disable' && this.store.unfinished().length > 0) fail('invalid-state');
+        if (data.action === 'disable' && (this.store.unfinished().length > 0 || this.#reviews.busy())) fail('invalid-state');
         this.store.enable(data.action === 'enable'); return undefined;
       }
       if (data.action === 'speak') {
@@ -989,6 +997,7 @@ export class AssistantEngine {
       const value: unknown = JSON.parse(Buffer.from(request.bytes).toString('utf8'));
       // New conversation (Hub #2029) names its profile and the revision the page read, and nothing else. It runs no work,
       // so it is admitted while conversation is off, as a rename is.
+      const pairing = object(value) && validReview(value, request.requestId);
       const fresh = object(value) && value.action === 'new-conversation';
       const jobAction = object(value) && (value.action === 'stop-coding-job' || value.action === 'message-coding-job' || value.action === 'open-native-terminal' || value.action === 'open-claude-desktop');
       if (jobAction) {
@@ -1002,11 +1011,11 @@ export class AssistantEngine {
       if (!fresh && !jobAction && !(object(value) && value.action === 'edit-queued')) this.#ready();
       if (fresh && (Object.keys(value).some(key => !['action', 'profile', 'expectedRevision'].includes(key)) || !profile(value.profile) ||
         typeof value.expectedRevision !== 'number' || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 0)) fail('invalid-request');
-      if (!fresh && !jobAction && (!object(value) || Object.keys(value).some(key => !['action', 'profile', 'text', 'expectedRevision', 'taskId', 'questionId', 'queuedId', 'harness', 'destination', 'requirements', 'provider'].includes(key)) ||
+      if (!fresh && !jobAction && !pairing && (!object(value) || Object.keys(value).some(key => !['action', 'profile', 'text', 'expectedRevision', 'taskId', 'questionId', 'queuedId', 'harness', 'destination', 'requirements', 'provider'].includes(key)) ||
         !profile(value.profile) || !['start', 'answer', 'queue', 'edit-queued', 'steer'].includes(String(value.action)) || typeof value.text !== 'string' || value.text.trim() === '' || textBytes(value.text) > LIMITS.inputBytes ||
         typeof value.expectedRevision !== 'number' || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 0)) fail('invalid-request');
       // A steer names the turn it expects (Hub #2031), and with a question the one it skips or declines.
-      if (!fresh && !jobAction && (value.action === 'answer' ? typeof value.taskId !== 'string' || typeof value.questionId !== 'string' || value.queuedId !== undefined
+      if (!fresh && !jobAction && !pairing && (value.action === 'answer' ? typeof value.taskId !== 'string' || typeof value.questionId !== 'string' || value.queuedId !== undefined
         : value.action === 'steer' ? typeof value.taskId !== 'string' || !(value.questionId === undefined || typeof value.questionId === 'string') || value.queuedId !== undefined
           : value.action === 'edit-queued' ? value.taskId !== undefined || value.questionId !== undefined || typeof value.queuedId !== 'string' || !QUEUED_ID.test(value.queuedId)
             : value.taskId !== undefined || value.questionId !== undefined || value.queuedId !== undefined)) fail('invalid-request');
@@ -1016,7 +1025,7 @@ export class AssistantEngine {
         if (value.destination !== undefined && !codingDestinationChoice(value.destination)) fail('invalid-request');
         if (value.requirements !== undefined && !codingRequirements(value.requirements)) fail('invalid-request');
       }
-      if (!fresh && !jobAction && value.provider !== undefined && (!['start', 'queue'].includes(String(value.action)) ||
+      if (!fresh && !jobAction && !pairing && value.provider !== undefined && (!['start', 'queue'].includes(String(value.action)) ||
         (value.provider !== 'anthropic' && value.provider !== 'openai'))) fail('invalid-request');
       const input = (fresh ? {...value, text: ''} : value) as Stage['input'];
       this.store.expireStages(this.context.clock.now());
@@ -1060,7 +1069,7 @@ export class AssistantEngine {
   }
   #input(command: Command<AssistantInput>): Promise<Reply> {
     let titled: {id: string; conversationId: string; profile: AssistantProfile; event: TitleEvent} | undefined;
-    let jobCommitted: (() => Promise<void>) | undefined;
+    let afterCommit: (() => Promise<void>) | undefined;
     return this.#admit(command, digest(command.data), () => {
       const staged = this.store.input(command.data.inputRef) ?? fail('invalid-request');
       if (staged.requestId !== command.data.requestId) fail('invalid-request');
@@ -1069,25 +1078,47 @@ export class AssistantEngine {
       if (input.action === 'open-native-terminal' || input.action === 'open-claude-desktop') {
         const action = this.options.openNativeClient?.({...input, requestId: command.data.requestId}, command) ?? fail('unavailable');
         if ('code' in action) fail(action.code);
-        jobCommitted = action.committed;
+        afterCommit = action.committed;
         this.store.discard(staged.ref);
         return undefined;
       }
       if (input.action === 'message-coding-job') {
         const message = this.options.messageCodingJob?.({...input, requestId: command.data.requestId}, command) ?? fail('unavailable');
         if ('code' in message) fail(message.code);
-        jobCommitted = message.committed;
+        afterCommit = message.committed;
         this.store.discard(staged.ref);
         return undefined;
       }
       if (input.action === 'stop-coding-job') {
         const stop = this.options.stopCodingJob?.(input.jobId, input.operationId) ?? fail('unavailable');
         if ('code' in stop) fail(stop.code);
-        jobCommitted = stop.committed;
+        afterCommit = stop.committed;
         this.store.discard(staged.ref);
         return undefined;
       }
       if (input.action !== 'new-conversation' && input.action !== 'edit-queued') this.#ready();
+      if (input.action === 'review-output' || input.action === 'read-draft') {
+        this.#revision(input.expectedRevision);
+        if (input.action === 'review-output') {
+          const work = this.#reviews.reserve(staged.requestId, input.text, this.#providerFor(input.profile));
+          if (typeof work === 'string') fail(work);
+          afterCommit = () => {
+            this.options.invalidateSpeech?.();
+            return this.#reviews.launch(work, command);
+          };
+        } else {
+          const reading = this.#reviews.reading(staged.requestId, input);
+          if (typeof reading === 'string') fail(reading);
+          afterCommit = () => Promise.resolve().then(() => {
+            if (this.#closed || this.context.signal.aborted) return;
+            this.#reviews.select(reading);
+            this.options.invalidateSpeech?.();
+            this.options.speak?.(reading, reading.messageId, command, 'coding-pairing');
+          });
+        }
+        this.store.discard(staged.ref);
+        return undefined;
+      }
       if (input.action === 'queue' || input.action === 'edit-queued') {
         this.#queueRevision(input.expectedRevision, this.store.conversation(input.profile));
         this.store.discard(staged.ref);
@@ -1185,7 +1216,7 @@ export class AssistantEngine {
       // The title check runs beside the task, after its admission committed; it never delays, fails or rolls back the task.
       if (!('error' in reply)) {
         if (titled !== undefined) this.#checkTitle(titled, titled.event);
-        if (jobCommitted !== undefined) void jobCommitted().catch(() => {
+        if (afterCommit !== undefined) void afterCommit().catch(() => {
           recordLog(this.context.log, 'message.received', {'bunny.operation': 'storage', 'bunny.outcome': Outcome.uncertain, 'bunny.code': 'internal'}, command);
         });
       }
@@ -1273,6 +1304,7 @@ export class AssistantEngine {
       destination('coding', 'brief', job.repository);
   }
   content(ref: string, request?: ModuleContentRequest): ModuleContent | ErrorBody | undefined {
+    if (ref === 'coding-review') return this.#reviews.content(request);
     if (ref === 'spend') {
       // The shared spend of today and this month (Hub #2024): amounts and counts only, no prompt, model text or call identity.
       if (request?.signal.aborted === true || Object.keys(request?.query ?? {}).length > 0) return errorBody('invalid-request');
