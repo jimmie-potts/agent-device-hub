@@ -75,6 +75,11 @@ all of the following privately, with the phone app disconnected.
   stalled native call ends the helper. Restart only after checking ownership,
   then refresh.
 
+Each operation scans once. If there is no candidate after 2.5 seconds, the
+helper keeps listening in 2.5-second intervals for up to 10 seconds total.
+It reserves at least 8 seconds of the existing command deadline before
+connecting. A missed scan never triggers another request.
+
 Each operation releases its connection. The helper refuses a busy or ambiguous
 target, uses type `0x68` and firmware `v001.13`, and requires an active,
 non-breathing effect for changes. Rotation changes only the motor. Apply changes

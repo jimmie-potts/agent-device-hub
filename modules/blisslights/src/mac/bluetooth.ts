@@ -30,7 +30,12 @@ export type Radio = {
 export type Settings = Enrollment & {name: string; password: string};
 const uuid = (suffix: string) => '000102030405060708090a0b0c0d' + suffix;
 
-async function discover(radio: Radio, settings: Settings) {
+const scanWindowMs = 2500;
+const maxScanWindows = 4;
+// Leave room in the owner's 20 s deadline for login, reads, verification and release.
+const sessionReserveMs = 8000;
+
+async function discover(radio: Radio, settings: Settings, deadline: number) {
   const seen: {id: string; data: Buffer; device: Peripheral}[] = [];
   const collect = (device: Peripheral) => {
     const data = device.advertisement.manufacturerData;
@@ -41,13 +46,20 @@ async function discover(radio: Radio, settings: Settings) {
   radio.on('discover', collect);
   try {
     await radio.startScanningAsync([], true);
-    await delay(2500);
+    // Keep one uninterrupted scan. Finish the current window even after a
+    // match so a competing advertisement still prevents a connection.
+    for (let i = 0; i < maxScanWindows; i++) {
+      if (deadline - Date.now() < scanWindowMs + sessionReserveMs) throw new Error('Unavailable');
+      await delay(scanWindowMs);
+      if (seen.length !== 0) break;
+    }
   } finally {
     radio.removeListener('discover', collect);
     await radio.stopScanningAsync();
   }
   const {device, data} = selectTarget(seen, settings);
-  if (!device.connectable || device.state !== 'disconnected') throw new Error('Unavailable');
+  if (deadline - Date.now() < sessionReserveMs || !device.connectable || device.state !== 'disconnected')
+    throw new Error('Unavailable');
   return {device, field: data.subarray(4, 8)};
 }
 
@@ -129,7 +141,7 @@ export function bluetooth(radio: Radio, settings: Settings, terminate: () => nev
     const watchdog = setTimeout(terminate, Math.max(1, deadline - Date.now()));
     let candidate: Peripheral | undefined;
     try {
-      const {device, field} = await discover(radio, settings);
+      const {device, field} = await discover(radio, settings, deadline);
       candidate = device;
       const session = await open(device, field, settings, deadline);
       return {...session, async close() {
