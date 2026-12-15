@@ -5,6 +5,7 @@ import {Rotation, type Projector} from '../src/rotation.js';
 import {selectTarget, sequence} from '../src/mac/protocol.js';
 
 const original = [11, 23, 0, 42, 139, 98, 0];
+const sample = (motor: number, green = 23) => ({red: 11, green, blue: 0, stars: 42, motor, brightness: 98, breathing: 0});
 function fixture() {
   const db = new DatabaseSync(':memory:');
   const light = {
@@ -37,10 +38,10 @@ function fixture() {
 void test('one verified pause and resume across disconnect and restart preserve all six other fields', async () => {
   const {writer, light, start} = fixture();
   const pause = await writer.run('one', 'pause', 200);
-  assert.deepEqual(pause, {rotation: 'paused', resumable: true, observedAtMs: 100});
+  assert.deepEqual(pause, {rotation: 'paused', resumable: true, observedAtMs: 100, settings: sample(0)});
   assert.equal(light.occupied, false);
   const next = start();
-  assert.deepEqual(await next.run('two', 'resume', 200), {rotation: 'rotating', resumable: false, observedAtMs: 100});
+  assert.deepEqual(await next.run('two', 'resume', 200), {rotation: 'rotating', resumable: false, observedAtMs: 100, settings: sample(139)});
   assert.deepEqual(light.writes, [[11, 23, 0, 42, 0, 98, 0], original]);
   assert.equal(light.reads, 6);
   assert.equal(light.releases, 2);
@@ -82,7 +83,7 @@ void test('lost readback fences commands through restart until explicit observat
   light.lost = false;
   assert.deepEqual(await next.run('one', 'pause', 200), {code: 'duplicate-conflict'});
   assert.deepEqual(await next.run('two', 'resume', 200), {code: 'invalid-state'});
-  assert.deepEqual(await next.run('three', 'refresh', 200), {rotation: 'paused', resumable: true, observedAtMs: 100});
+  assert.deepEqual(await next.run('three', 'refresh', 200), {rotation: 'paused', resumable: true, observedAtMs: 100, settings: sample(0)});
   assert.deepEqual(await next.run('four', 'resume', 100), {code: 'expired'});
   assert.equal(light.writes.length, 1);
 });
@@ -124,7 +125,7 @@ void test('expiry during qualification prevents a write and an altered readback 
   light.busy = true;
   assert.deepEqual(await writer.run('app', 'refresh', 400), {code: 'unavailable'});
   light.busy = false;
-  assert.deepEqual(await writer.run('observe', 'refresh', 400), {rotation: 'paused', resumable: false, observedAtMs: 201});
+  assert.deepEqual(await writer.run('observe', 'refresh', 400), {rotation: 'paused', resumable: false, observedAtMs: 201, settings: sample(0, 99)});
   assert.equal(light.writes.length, 1);
 });
 
@@ -134,7 +135,37 @@ void test('an observed mismatch retires the saved motor even if the app puts the
   assert.deepEqual(await writer.run('edit', 'pause', 200), {code: 'uncertain-result'});
   light.fields[1] = 23;
   const next = start();
-  assert.deepEqual(await next.run('check', 'refresh', 200), {rotation: 'paused', resumable: false, observedAtMs: 100});
+  assert.deepEqual(await next.run('check', 'refresh', 200), {rotation: 'paused', resumable: false, observedAtMs: 100, settings: sample(0)});
   assert.deepEqual(await next.run('revert', 'resume', 200), {code: 'invalid-state'});
+  assert.equal(light.writes.length, 1);
+});
+
+void test('refresh returns all seven bytes, including dark and breathing effects, without a write', async () => {
+  const {writer, light} = fixture();
+  for (const [index, fields] of [original, [0, 0, 0, 0, 255, 98, 0], [1, 2, 3, 4, 0, 0, 0], [255, 3, 0, 5, 6, 8, 1]].entries()) {
+    light.fields = [...fields];
+    const [red, green, blue, stars, motor, brightness, breathing] = fields;
+    assert.deepEqual(await writer.run('read-' + index, 'refresh', 200), {
+      rotation: index === 0 ? 'rotating' : 'unknown', resumable: false, observedAtMs: 100,
+      settings: {red, green, blue, stars, motor, brightness, breathing},
+    });
+    assert.equal(light.writes.length, 0);
+    assert.equal(light.occupied, false);
+  }
+});
+
+void test('refresh rejects malformed settings and cannot recreate a saved speed after an inactive reading', async () => {
+  const {writer, light} = fixture();
+  await writer.run('pause', 'pause', 200);
+  const paused = [...light.fields];
+  light.fields = [0, 0, 0, 0, 0, 90, 0];
+  const inactive = await writer.run('inactive', 'refresh', 200);
+  assert.ok('rotation' in inactive && !inactive.resumable);
+  light.fields = paused;
+  assert.deepEqual(await writer.run('resume', 'resume', 200), {code: 'invalid-state'});
+  for (const [index, fields] of [[], original.slice(0, 6), [...original, 1], ...[-1, 0.5, 256].map(byte => [byte, ...original.slice(1)])].entries()) {
+    light.fields = fields;
+    assert.deepEqual(await writer.run('bad-' + index, 'refresh', 200), {code: 'invalid-state'});
+  }
   assert.equal(light.writes.length, 1);
 });

@@ -5,7 +5,9 @@ class SimulatedProjector implements Projector {
   #effect = [44, 20, 0, 7, 135, 33, 0];
   #writes = 0;
   #pending = false;
-  constructor(private loseNext = false) {}
+  constructor(private loseNext = false, dark = false) {
+    if (dark) this.#effect.fill(0, 0, 4);
+  }
 
   act(action: DeviceAction): void {
     if (action.action === 'lose-readback') this.loseNext = true;
@@ -37,7 +39,8 @@ const session = {
   identify: () => Promise.resolve({type: 104, firmware: 'v001.13'}),
   close: () => Promise.resolve(),
 };
-export const simulatedProjector = (loseFirstReadback = false): Projector => new SimulatedProjector(loseFirstReadback);
+export const simulatedProjector = (loseFirstReadback = false, dark = false): Projector =>
+  new SimulatedProjector(loseFirstReadback, dark);
 
 function remote(link: DeviceLink): Projector {
   const call = async (method: string, args?: unknown) => {

@@ -40,6 +40,17 @@ it('a loopback writer can answer exactly one Sky Lite work key and report the co
   await assert.rejects(mac.publish(report, {kind: 'occurrence', subject: 'sky-lite', type: 'org.bunny.blisslights.result.reported',
     dataschema: 'https://bunny.invalid/events/blisslights-result/2.0',
     data: {requestId: 'invalid', result: {error: {code: 'unavailable', retryable: !RETRYABLE.unavailable}}}}));
+  const settings = {red: 0, green: 255, blue: 3, stars: 4, motor: 5, brightness: 6, breathing: 0};
+  const reading = {rotation: 'rotating', resumable: false, observedAtMs: 100};
+  const reportSettings = (result: object) => mac.publish(report, {kind: 'occurrence', subject: 'sky-lite',
+    type: 'org.bunny.blisslights.result.reported', dataschema: 'https://bunny.invalid/events/blisslights-result/2.1',
+    data: {requestId: 'settings', result}});
+  for (const invalid of [{red: 44}, {...settings, red: -1}, {...settings, stars: 256}, {...settings, motor: 0.5}, {...settings, extra: 0}])
+    await assert.rejects(reportSettings({...reading, settings: invalid}));
+  await assert.rejects(reportSettings({error: {code: 'unavailable', retryable: !RETRYABLE.unavailable}}));
+  await reportSettings({...reading, settings});
+  await waitFor(() => replies.length === 1);
+  assert.deepEqual(replies.splice(0), ['settings']);
   await mac.respond(key, async command => {
     await mac.publish(report, {kind: 'occurrence', subject: 'sky-lite', type: 'org.bunny.blisslights.result.reported',
       dataschema: 'https://bunny.invalid/events/blisslights-result/2.0',

@@ -1,8 +1,14 @@
 # Sky Lite rotation
 
 Open **Lighting → BlissLights → Sky Lite rotation** and choose **Refresh**.
-The page shows when the projector last reported its state. A reading over two
-minutes old needs another refresh. A missed reading says nothing about power.
+Refresh reads the projector once without changing it. The page shows red,
+green, blue, stars, motor, brightness and breathing together with their age.
+These are raw values from 0 to 255. A dark effect or a missed reading cannot
+establish power. After two minutes or a failed request, the page shows the
+last known values until the next successful refresh.
+
+If all light channels are zero, brightness is zero or breathing is active,
+the page reports rotation as unknown and disables both rotation controls.
 
 **Pause rotation** saves the motor speed privately. **Resume rotation** uses
 that speed only if the same effect is still paused. A change in color, stars,
@@ -17,7 +23,10 @@ takes only a nonnegative integer `configurationRevision`. Bump it when replacing
 the enrollment. The page uses the tracked `blisslights-control` family.
 The SDK carries `blisslights-work` to the Mac and returns
 `blisslights-result` on the same trace. The runtime publishes
-`device/2.1` and `blisslights-state/2.0`. Only the Mac talks to Bluetooth.
+`device/2.1` and `blisslights-state`. The 2.1 result and state schemas carry
+all seven settings. Install the runtime before the matching Mac helper.
+The runtime accepts 2.0 results and keeps older readings rotation-only
+until a 2.1 reading replaces them. Only the Mac talks to Bluetooth.
 
 The Mac helper runs under one account. A separate deployment must provision
 all of the following privately, with the phone app disconnected.
@@ -43,7 +52,7 @@ all of the following privately, with the phone app disconnected.
 
 Each operation releases its connection. The helper refuses a busy or ambiguous
 target, uses type `0x68` and firmware `v001.13`, and requires an active,
-non-breathing effect. It sends the six current lighting fields unchanged with
+non-breathing effect for changes. It sends the six current lighting fields unchanged with
 the new motor value, then compares a fresh reply with all seven fields.
 The private database holds consumed request IDs, a recovery flag, the motor
 and a digest of the remaining fields bound to enrollment.
