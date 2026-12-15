@@ -73,6 +73,8 @@ export const OTHER_MODULE_FAMILIES: readonly string[] = [
   'nanoleaf-favorite-edit/2.1', 'nanoleaf-notice-acknowledge/2.1',
   'pixoo-media-show/2.0', 'pixoo-monitor-set/2.0', 'pixoo-now-playing-set/2.0', 'pixoo-moments-set/2.0', 'pixoo-playlist-change/2.0',
   'pixoo-asset-change/2.0', 'pixoo-notice-dismiss/2.0',
+  'reachy-usb-endpoint/2.0', 'reachy-usb-verify/2.0', 'reachy-usb-work/2.0', 'reachy-usb-interrupt/2.0',
+  'reachy-usb-observation/2.0', 'reachy-usb-result/2.0', 'reachy-usb-lost/2.0',
   'reachy-gesture/2.0', 'reachy-stop/2.0', 'reachy-control/2.0', 'reachy-auto/2.0',
   'volcano-session-gap/2.0',
   'weather-changed/2.0',

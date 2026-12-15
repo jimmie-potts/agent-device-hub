@@ -725,6 +725,9 @@ export class RemoteEdge {
         const connection = this.#connection(principal, body);
         const id = this.#fresh(connection, body);
         const pattern = text(body, 'pattern');
+        if (body.interrupt !== undefined && (endpoint === undefined || typeof body.interrupt !== 'string'
+          || principal.endpoint?.respond.includes(body.interrupt) !== true || body.interrupt === parseKey(pattern)?.family
+          || parseKey(`bunny.cmd.${body.interrupt}.${id}`) === undefined)) throw refuse('forbidden', 'ungranted interrupt family');
         if (endpoint === undefined) allowKey(principal, pattern);
         else {
           if (connection.endpointId !== undefined) throw refuse('invalid-state', 'this connection already has an endpoint');
@@ -738,18 +741,26 @@ export class RemoteEdge {
         }
         // The forward settles a command with a reply or one of the bus's markers, which the bus reads in place of a
         // reply; the participant's types know only replies.
-        try {
-          const handler = await connection.participant.respond(pattern, command =>
-            this.#forward(connection, 'command', id, command, 'command', {responder: id, command}) as Promise<Reply>);
+        const handlers: Subscription[] = [];
+        const close = async (): Promise<void> => {await Promise.all(handlers.map(handler => handler.close()));};
+        const register = async (key: string, interrupt: boolean): Promise<void> => {
+          handlers.push(await connection.participant.respond(key, command =>
+            this.#forward(connection, 'command', id, command, 'command', {responder: id, command,
+              ...(interrupt ? {interrupt: true} : {})}) as Promise<Reply>));
           if (endpoint !== undefined && (!connection.open || connection.endpointId !== id)) {
-            await handler.close(); throw refuse('unavailable', 'the endpoint closed during registration');
+            throw refuse('unavailable', 'the endpoint closed during registration');
           }
-          connection.opened.set(id, handler);
+        };
+        try {
+          if (typeof body.interrupt === 'string') await register(`bunny.cmd.${body.interrupt}.${id}`, true);
+          await register(pattern, false);
+          connection.opened.set(id, {close});
         } catch (error) {
           if (endpoint !== undefined) this.#retireEndpoint(connection, id);
+          await close();
           throw error;
         }
-        return {status: 'responding'};
+        return {status: 'responding', ...(body.interrupt === undefined ? {} : {interrupt: body.interrupt})};
       }
       case 'serve': {
         const connection = this.#connection(principal, body);

@@ -675,3 +675,25 @@ test('only production with device control and a Sky Lite section admits the Mac 
     assert.deepEqual(server.health().modules.map(({name, state}) => [name, state]), [['core', 'running'], ['blisslights', 'running']]);
   } finally {await server.stop();}
 });
+
+test('only a production USB section with enabled control admits the dedicated Mini Lite credential', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'bunny-usb-')));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const file = join(root, 'edge.json');
+  const writer = {id: 'mini', source: 'bunny/parts/reachy-mac', digest: 'd'.repeat(64), scopes: [], role: 'reachy-mac'};
+  const config = {edge: {credentials: file}, modules: {'reachy-mini': {id: 'mini-lite-usb', backend: 'mac-usb', configurationRevision: 1, ownership: 'exclusive'}}};
+  const enabled = {control: 'enabled', access: 'production'};
+  const save = patch => writeFile(file, JSON.stringify({schema: 'edge-credentials/1.0', credentials: [{...writer, ...patch}]}), {mode: 0o600});
+  for (const patch of [{source:'bunny/parts/other'}, {scopes:['read']}, {role:undefined}, {robotId:'other'}]) {
+    await save(patch);
+    await assert.rejects(entrypoint.checkConfiguredCredentials(config, enabled));
+  }
+  await save({});
+  assert.deepEqual(await entrypoint.checkConfiguredCredentials(config, enabled), {status:'admitted', credentials:1});
+  for (const options of [{...enabled,control:'disabled'}, {access:'private-proxy'}, {access:'host-local'}]) {
+    await assert.rejects(entrypoint.checkConfiguredCredentials(config, options), /container-browser-config-refused/);
+  }
+  for (const modules of [{}, {'reachy-mini':{id:'reachy-sim'}}, {'reachy-mini':{...config.modules['reachy-mini'],endpoint:'http://127.0.0.1:8888'}}]) {
+    await assert.rejects(entrypoint.checkConfiguredCredentials({...config, modules}, enabled), /container-browser-config-refused/);
+  }
+});

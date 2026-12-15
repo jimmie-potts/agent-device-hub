@@ -40,7 +40,9 @@ ONN is hibernated after device retirement. Its retained [module guide](modules/o
 The current [Tidbyt](modules/tidbyt/README.md), [LIFX](modules/lifx/README.md),
 [Pixoo](modules/pixoo/README.md), [Nanoleaf](modules/nanoleaf/README.md),
 [playback](modules/playback/README.md) and [Codex Desktop](modules/codex-desktop/README.md)
-guides own their module behavior and configuration. The [Reachy](modules/reachy-mini/README.md) and [MicroDuck](modules/microduck/README.md) robot modules admit separately qualified simulators only. Tidbyt uses the official cloud;
+guides own their module behavior and configuration. [Reachy Mini](modules/reachy-mini/README.md) supports simulation and a separate,
+supervised USB pilot that still needs physical qualification.
+[MicroDuck](modules/microduck/README.md) admits its simulator only. Tidbyt uses the official cloud;
 LIFX uses configured LAN addresses. The [Wispr module](modules/wispr/README.md)
 retains its selected-file handoff; activation and browser/text exposure have their
 own scope. The runtime guide describes configuration refusals and health.

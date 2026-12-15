@@ -81,7 +81,9 @@ export type RemoteEndpoint = Subscription & {
   publish<T extends object>(family: string, draft: Omit<Draft<T>, 'subject'>, options?: SendOptions): Promise<Message<T>>;
   request<T extends object>(family: string, draft: Omit<CommandDraft<T>, 'subject'>, options: RequestOptions): Promise<RequestResult>;
 };
-export type RemoteEndpointOptions<T extends object> = {family: string; respond: Responder<T>; onClosed?: () => void};
+export type RemoteEndpointOptions<T extends object> = {family: string; respond: Responder<T>; onClosed?: () => void;
+  /** A separately granted command on the same stream with an independent queue. */
+  interrupt?: {family: string; respond: Responder<T>}};
 /** A participant whose close ends its stream, sync copies and explicitly opened endpoint. */
 export type RemoteParticipant = Participant & {
   /** One explicitly opened output handler on this connection. It is never registered again after a disconnect. */
@@ -129,7 +131,7 @@ const named = (refused: ErrorBody, ids: {requestId: string; traceId: string}): E
 type Item = {message: Message} | {gap: Overflow};
 /** `ready` holds a gap notice back until the subscription is registered again after a reconnect. */
 type Local = {pattern: string; queue: DeliveryQueue<Item>; dropped: number; unknownGap: boolean; ready: Promise<void>};
-type Answering<T> = {queue: DeliveryQueue<Message<T>>; register: (connection: string) => Promise<unknown>};
+type Answering<T> = {interrupt?: DeliveryQueue<Message<T>>; queue: DeliveryQueue<Message<T>>; register: (connection: string) => Promise<unknown>};
 type EndpointBinding = {connection: string; endpoint: string; signal: AbortSignal};
 /** One open stream, as its `ready` frame named it. A new stream is a new object, so a stream's loss shows as a change. */
 type Stream = {connection: string; endpointCapability: string | undefined; endpointSequence: number};
@@ -321,9 +323,11 @@ class RemoteClient {
         this.#gap(String(frame.subscription), dropped === undefined ? {} : {dropped});
         return;
       }
-      case 'command':
-        this.#answering.get(String(frame.responder))?.queue.push(frame.command as Message<object>);
+      case 'command': {
+        const target = this.#answering.get(String(frame.responder));
+        (frame.interrupt === true ? target?.interrupt : target?.queue)?.push(frame.command as Message<object>);
         return;
+      }
       case 'sync-request':
         this.#answering.get(String(frame.server))?.queue.push(frame.request as Message<object>);
         return;
@@ -508,7 +512,7 @@ class RemoteClient {
     return {close: () => this.#unregister(id, () => answering.queue.close(), () => this.#answering.delete(id))};
   }
 
-  async #openEndpoint<T extends object>({family, respond, onClosed}: RemoteEndpointOptions<T>): Promise<RemoteEndpoint> {
+  async #openEndpoint<T extends object>({family, respond, interrupt, onClosed}: RemoteEndpointOptions<T>): Promise<RemoteEndpoint> {
     this.#live();
     const current = this.#current;
     if (current === undefined) throw new SdkError(body('unavailable', 'the connection is unavailable'));
@@ -521,22 +525,24 @@ class RemoteClient {
     const live = (): void => {
       if (controller.signal.aborted || this.#current !== current || this.#closed) throw new SdkError(body('unavailable', 'the endpoint is closed'));
     };
-    const answering: Answering<object> = {
-      // It is removed synchronously on loss, before ordinary responders reconnect.
-      register: () => Promise.resolve(),
-      queue: new DeliveryQueue<Message<object>>(this.#maxQueued, async message => {
+    const queue = (handler: Responder<T>) =>
+      new DeliveryQueue<Message<object>>(this.#maxQueued, async message => {
         if (controller.signal.aborted || this.#current !== current || Date.parse(message.expiresat ?? '') <= this.#now()) return;
-        try {await this.#reply(message as Command<T>, respond, id, binding);} catch (error) {
+        try {await this.#reply(message as Command<T>, handler, id, binding);} catch (error) {
           if (!controller.signal.aborted) this.#report(error, scope);
         }
-      }),
+      });
+    const answering: Answering<object> = {
+      register: () => Promise.resolve(),
+      queue: queue(respond),
+      ...(interrupt === undefined ? {} : {interrupt: queue(interrupt.respond)}),
     };
     const lease = {close: (notifyServer: boolean): Promise<void> => {
       if (controller.signal.aborted) return closing ?? Promise.resolve();
       controller.abort(); this.#answering.delete(id);
       if (this.#endpoint === lease) this.#endpoint = undefined;
       try {onClosed?.();} catch (error) {this.#report(error, scope);}
-      const drained = answering.queue.close();
+      const drained = Promise.all([answering.queue.close(), answering.interrupt?.close()]);
       const notify = notifyServer && this.#current === current && !this.#closed
         ? this.#within(5_000, false, async signal => {
           try {await this.#post('close', {connection: binding.connection, endpoint: binding.endpoint, id}, signal); return true;} catch {return false;}
@@ -547,8 +553,9 @@ class RemoteClient {
     this.#endpoint = lease; this.#answering.set(id, answering);
     try {
       const registered = await this.#within(5000, false, async signal => {
-        await this.#post('respond', {connection: binding.connection, endpoint: binding.endpoint, id, pattern}, signal);
-        return true;
+        const result = await this.#post('respond', {connection: binding.connection, endpoint: binding.endpoint, id, pattern,
+          ...(interrupt === undefined ? {} : {interrupt: interrupt.family})}, signal);
+        return interrupt === undefined || fields(result).interrupt === interrupt.family;
       }, {signal: controller.signal, answer: false});
       if (!registered) throw new SdkError(body('unavailable', 'the endpoint registration did not complete'));
       live();

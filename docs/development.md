@@ -34,6 +34,12 @@ current commands and paths in CI, including Markdown-only changes.
 
 ## Reachy simulator checks
 
+For USB source changes, also run `npm run test:sdk:built`, `npm run test:events:built`,
+`npm run test:runtime:built` and `npm run test:container:operator:built` after build.
+Their CI jobs discover the paired endpoint, gateway and startup cases. The Reachy
+suite covers synthetic USB identity and the disposable helper. Never start the
+vendor daemon or move a robot for these checks.
+
 Use Node 24. The runtime and browser harness no longer needs Linux: the runtime
 unit suite, the scenario catalog and the runtime dashboard browser journeys run
 [natively on macOS](../apps/runtime/DEVELOPMENT.md#native-runs-on-macos). The

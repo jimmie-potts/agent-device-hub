@@ -14,7 +14,7 @@ export type Active = {requestId: string; gesture: Gesture; moveId: string | null
 export type Hold = {requestId: string; heldAtMs: number; moveId: string | null};
 export type ReachyState = {
   id: string; revision: number; configurationRevision: number; generation: Ticket;
-  simulated: true; connection: 'unknown' | 'available' | 'unavailable' | 'stale' | 'mismatch';
+  simulated: boolean; connection: 'unknown' | 'available' | 'unavailable' | 'stale' | 'mismatch';
   enabled: boolean; takeover: boolean; observation: null | (Observation & {observedAtMs: number});
   lastRecovery: {requestId:string;heldRequestId:string} | null; active: Active | null; pending: number; held: Hold | null; lastOutcome: CompletedOutcome | null; lastTransmission: DeviceRecord['lastTransmission'];
 };

@@ -183,6 +183,7 @@ export class Gateway {
         if (own === undefined || this.#closed) return;
         // Each connection-bound endpoint tells its owner when its connection is lost.
         const lost = source === BROWSER_SOURCE ? {family: 'companion-speech-lost', type: 'org.bunny.companion-speech.endpoint-lost'}
+          : source === 'bunny/parts/reachy-mac' ? {family: 'reachy-usb-lost', type: 'org.bunny.reachy-usb.endpoint-lost'}
           : source === MUSIC_PRODUCER_SOURCE ? {family: 'music-capture-lost', type: 'org.bunny.music-capture.endpoint-lost'}
           : source === MUSIC_PLAYBACK_SOURCE ? {family: 'music-playback-lost', type: 'org.bunny.music-playback.endpoint-lost'}
           : codingDestinationForSource(source) !== undefined ? {family: 'coding-lost', type: 'org.bunny.coding.endpoint-lost'} : undefined;
@@ -944,6 +945,7 @@ export class Gateway {
       return errorBody('forbidden', {detail: 'a Conversation attachment requires the Art binary upload'});
     }
     if (family === 'art-upload-stage' && uploadOwner !== 'art') return errorBody('forbidden', {detail: 'a local GIF requires the Art binary upload'});
+    if (input.target === 'mini-lite-usb' && family.startsWith('reachy-') && principal.kind !== 'browser') return errorBody('forbidden');
     if (family.startsWith('blisslights-') && principal.kind !== 'browser') return errorBody('forbidden');
     if (family.startsWith('microduck-') && principal.kind !== 'browser') return errorBody('forbidden', {detail: 'MicroDuck controls require the operator dashboard session'});
     const command = this.#command(principal.source, family, input);
@@ -999,6 +1001,7 @@ export class Gateway {
     const verb = family.lastIndexOf('-');
     if (!FAMILY.test(family) || family.length > 64 || verb < 0) return errorBody('invalid-request', {detail: 'a command family is lowercase words joined by hyphens, its verb last'});
     if (family.startsWith('companion-speech-')) return errorBody('forbidden', {detail: 'speech requires its current browser endpoint and companions owner'});
+    if (family.startsWith('reachy-usb-')) return errorBody('forbidden');
     if (family === 'reachy-auto' || family === 'reachy-dispatch') return errorBody('forbidden', {detail: 'automatic Reachy dispatch belongs to its module'});
     if (family === 'blisslights-work') return errorBody('forbidden');
     if (family === 'microduck-auto' || family === 'microduck-dispatch') return errorBody('forbidden', {detail: 'automatic MicroDuck dispatch belongs to its module'});

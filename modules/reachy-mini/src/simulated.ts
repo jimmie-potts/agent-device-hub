@@ -21,10 +21,10 @@ export class SimulatedReachy implements ReachyTransport {
     const close = (): void => {clearInterval(timer);signal.removeEventListener('abort',close);if (this.observer === observer) this.observer = undefined;};
     signal.addEventListener('abort', close, {once: true}); return close;
   }
-  async move(target: readonly [number, number], signal: AbortSignal, beforeEffect: () => void = () => {}): Promise<string> {
+  async move(target: readonly [number, number], signal: AbortSignal, beforeEffect: () => void | Promise<void> = () => {}): Promise<string> {
     await Promise.resolve();
     signal.throwIfAborted(); if (!this.online) throw new Error('offline');
-    beforeEffect(); const id = randomUUID(); this.effects.push({kind: 'move', id, target});
+    await beforeEffect(); signal.throwIfAborted(); const id = randomUUID(); this.effects.push({kind: 'move', id, target});
     const done = (): void => {if (!this.tasks.has(id)) return; this.antennas = [target[0], target[1]]; this.observer?.state({antennas: [...this.antennas]}); this.#event({uuid: id, type: 'move_completed'}); this.tasks.delete(id);};
     this.tasks.set(id, {target, done}); this.#event({uuid: id, type: 'move_started'});
     if (this.autoComplete) queueMicrotask(done);

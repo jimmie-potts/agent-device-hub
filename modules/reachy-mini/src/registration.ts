@@ -32,7 +32,7 @@ const simulation:DeviceSimulation<SimulatedReachy,SimulatedReachy>={
         await poll();const timer=setInterval(()=>{void poll();},100);
         const close=():void=>{closed=true;clearInterval(timer);signal.removeEventListener('abort',close);};signal.addEventListener('abort',close,{once:true});return close;
       },
-      async move(target,signal,beforeEffect){beforeEffect?.();const answer=await link.call('move',target,signal);if(answer.status!=='answered'||typeof answer.value!=='string')throw new Error('simulation task unanswered');return answer.value;},
+      async move(target,signal,beforeEffect){await beforeEffect?.();const answer=await link.call('move',target,signal);if(answer.status!=='answered'||typeof answer.value!=='string')throw new Error('simulation task unanswered');return answer.value;},
       async cancel(id,signal,beforeEffect){beforeEffect?.();const answer=await link.call('cancel',id,signal);if(answer.status!=='answered')throw new Error('simulation cancellation unanswered');},
     }}),
   },
