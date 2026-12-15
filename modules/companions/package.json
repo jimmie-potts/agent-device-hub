@@ -9,6 +9,10 @@
       "types": "./dist/src/index.d.ts",
       "import": "./dist/src/index.js"
     },
+    "./profile": {
+      "types": "./dist/src/profile.d.ts",
+      "import": "./dist/src/profile.js"
+    },
     "./frontend": {
       "types": "./dist/src/frontend/index.d.ts",
       "import": "./src/frontend/index.tsx"

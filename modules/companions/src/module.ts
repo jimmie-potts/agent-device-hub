@@ -280,7 +280,7 @@ class Companions {
       deviceHistory: query => (this.deviceHistory ?? this.options.deviceHistory)?.(query) ?? errorBody('unavailable'),
       retainedArtwork: (id, timeoutMs) => (this.retainedArtwork ?? this.options.retainedArtwork)?.(id, timeoutMs) ?? Promise.resolve(undefined), preferences: () => preferences.store.active().entries,
       // The owner's knowledge notes reach a companion's context only once the owner turns them on for it (Hub #2029).
-      knowledge: () => this.knowledge?.store.active().entries ?? [], speak,
+      knowledge: () => this.knowledge?.store.active().entries ?? [], speak, invalidateSpeech: () => {this.speech?.invalidate();},
       codingRequirements: text => codingRequirementsFromOwner(text, (context.config as CompanionsConfig | undefined)?.codingResources),
       coding: this.options.coding ?? (() => coding.endpoint()), delegate, backgroundCoding: this.options.delegate === undefined, codingJob: requestId => coding.jobForAttempt(requestId), codingJobRead: (...args) => coding.jobRead(...args), stopCodingJob: (jobId, operationId) => coding.prepareStop(jobId, operationId),
       readJobStatus: jobId => coding.jobs('', true, jobId).jobs[0],

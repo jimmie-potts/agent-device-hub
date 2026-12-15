@@ -211,8 +211,9 @@ suggested reply as supplied by you. It never inspects either client.
    The synthetic provider returns sample wording. Hosted requests use the
    same sharing rules and spending limits as Conversation.
 2. Compare the advice with the original. Edit the reply or change your
-   question and choose **Refine reply**. Editing the input, source or evidence
-   sets the current reply aside. A failed review leaves the form readable.
+   question and choose **Refine reply**. Changing the source or session starts
+   over. Editing the output clears its supporting fields. A failed review
+   leaves the form readable.
 3. Choose **Copy reply** to copy the exact draft. To hear it, enable speech
    on **Voice** in this tab, then choose **Read reply aloud**. Quiet, mute,
    Stop and the existing single-speaker rules apply. Playback gives no evidence

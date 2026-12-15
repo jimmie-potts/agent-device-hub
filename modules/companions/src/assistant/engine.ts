@@ -78,6 +78,8 @@ export type AssistantOptions = {
    * the owner asked for (Hub #500). `line` is the message's conversation, which keeps one waiting reply (Hub #2027).
    */
   speak?: (reply: SpokenReply, key: string, parent: TraceContext, line: string) => void;
+  /** Stop a waiting or playing draft when another tab supersedes the selected review. */
+  invalidateSpeech?: () => void;
   /**
    * Whether a coding worker is connected and the revision a delegation proposal binds to (Hub #502), which moves only
    * when the worker's endpoint does (Hub #2028). The profile names the companion whose slot the hand-off would use.
@@ -1100,13 +1102,17 @@ export class AssistantEngine {
         if (input.action === 'review-output') {
           const work = this.#reviews.reserve(staged.requestId, input.text, this.#providerFor(input.profile));
           if (typeof work === 'string') fail(work);
-          afterCommit = () => this.#reviews.launch(work, command);
+          afterCommit = () => {
+            this.options.invalidateSpeech?.();
+            return this.#reviews.launch(work, command);
+          };
         } else {
           const reading = this.#reviews.reading(staged.requestId, input);
           if (typeof reading === 'string') fail(reading);
           afterCommit = () => Promise.resolve().then(() => {
             if (this.#closed || this.context.signal.aborted) return;
             this.#reviews.select(reading);
+            this.options.invalidateSpeech?.();
             this.options.speak?.(reading, reading.messageId, command, 'coding-pairing');
           });
         }

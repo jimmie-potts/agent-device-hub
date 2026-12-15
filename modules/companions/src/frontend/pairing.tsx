@@ -5,7 +5,7 @@ import {followCopy} from '@jimmie-potts/sdk/remote';
 import {LIMITS} from '../assistant/limits.js';
 import {CHECK_STATES, SOURCES, codingSelection, reviewResult, type CodingSelection, type ReviewAnswer} from '../assistant/review-contract.js';
 import {REACHY_PROFILE} from '../knowledge/model.js';
-import {playbackLabels, type SpeechControlsSession} from './speech.js';
+import type {SpeechControlsSession} from './speech.js';
 
 const blank: CodingSelection = {source: 'Unknown', session: '', output: '', checks: 'unknown', evidence: '', suggestion: '', question: '', draft: ''};
 type Selection = {id: string; answer: ReviewAnswer};
@@ -13,10 +13,11 @@ type Props = {context: FrontendContext; speech: SpeechControlsSession};
 
 export function CodingPairing({context, speech}: Props): React.JSX.Element {
   const {Command} = context.ui;
-  return <details className="companion-evidence pairing"><summary>Pair on coding output</summary>
-    <Command context={context} target="assistant" attemptKey="companions/pairing">
+  const [opened, setOpened] = useState(false);
+  return <details className="pairing" onToggle={event => {if (event.currentTarget.open) setOpened(true);}}><summary>Pair on coding output</summary>
+    {opened && <Command context={context} target="assistant" attemptKey="companions/pairing">
       {command => <PairingForm context={context} speech={speech} command={command}/>}
-    </Command>
+    </Command>}
   </details>;
 }
 
@@ -75,7 +76,12 @@ function PairingForm({context, speech, command}: Props & {command: FrontendComma
     withdrawDraft(); setPending(undefined); setNotice('');
     const replacing = field !== 'question' && field !== 'draft';
     if (replacing) setSelected(undefined);
-    setForm(previous => ({...previous, [field]: value, ...(replacing ? {draft: ''} : {})}));
+    setForm(previous => {
+      if (field === 'source') return {...blank, source: value as CodingSelection['source']};
+      if (field === 'session') return {...blank, source: previous.source, session: value};
+      if (field === 'output') return {...blank, source: previous.source, session: previous.session, output: value};
+      return {...previous, [field]: value, ...(replacing ? {draft: ''} : {})};
+    });
   };
   const body = JSON.stringify(form);
   const tooLarge = new TextEncoder().encode(body).length > LIMITS.inputBytes;
@@ -107,6 +113,7 @@ function PairingForm({context, speech, command}: Props & {command: FrontendComma
   const name = REACHY_PROFILE.name;
   return <section aria-label="Coding review">
     <p>Paste one result. You supply the source and check status. Neither is verified. Leave out credentials and secrets.</p>
+    <p>Changing the source or session starts a new selection. Editing the output clears its evidence, suggestion, question and draft.</p>
     <div className="pairing-fields">
       <label>Reported source<select value={form.source} onChange={event => {edit('source', event.target.value);}}>
         {SOURCES.map(source => <option key={source}>{source}</option>)}</select></label>
@@ -130,13 +137,13 @@ function PairingForm({context, speech, command}: Props & {command: FrontendComma
         {speech.selected && <button type="button" onClick={() => {void speech.stop();}}>Stop reading</button>}
       </div>
       {!speech.selected && <p>Enable speech under Voice in this tab to hear the selected reply.</p>}
-      {speech.playback != null && <p>{playbackLabels[speech.playback.status]}</p>}
+      {speech.selected && <p>Voice shows playback for all speech in this tab. Stop reading stops any current speech.</p>}
     </>}
     {enabled ? <p>Review sends these fields to {state?.provider} ({state?.model}) under the Conversation spending limit. Nothing is sent to the coding agent.</p>
       : <p>Review needs a live connection and enabled <a href="#/module/companions/assistant">Conversation</a>.</p>}
     {tooLarge && <p role="alert">Reduce the combined input to 32 KiB or less.</p>}
     <button type="button" className="companion-primary" disabled={locked || tooLarge || form.output.trim() === ''}
       onClick={() => {send('review-output');}}>{selected === undefined ? 'Review output' : 'Refine reply'}</button>
-    <p role="status">{pending !== undefined ? 'Review requested…' : notice !== '' ? notice : command.text}</p>
+    <p role="status">{pending !== undefined ? 'Review requested…' : notice !== '' ? notice : command.phase?.kind === 'completed' && command.phase.result === 'succeeded' ? '' : command.text}</p>
   </section>;
 }
