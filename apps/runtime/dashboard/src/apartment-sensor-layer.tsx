@@ -4,20 +4,21 @@ import {apartmentContains,apartmentFloorId,type ApartmentModel,type ApartmentPoi
 import {sendAction} from './actions.ts';
 import type {DashboardConnection} from './connection.ts';
 import type {RuntimeCopy} from './runtime-feeds.ts';
-import type {ApartmentPresence,PresencePoint} from './apartment-presence.ts';
+import type {LivePresence,PresencePoint} from './apartment-presence.ts';
 import type {ApartmentRenderer,ApartmentZoneOverlay,ProjectedZone} from './apartment-renderer.ts';
-import {floorZone,lastZoneRecord,readFloorZones,replaceZone,sameZones,sharedZones,zoneNameError,ZONE_IDS,ZONE_NAMES,zoneTracking,type FloorZone,type ZoneTracking} from './apartment-zones.ts';
+import {automaticPoints,floorZone,lastZoneRecord,readFloorZones,replaceZone,sameZones,sharedZones,zoneNameError,ZONE_IDS,ZONE_NAMES,zoneTracking,type FloorZone,type ZoneTracking} from './apartment-zones.ts';
 
-type Filter=0|1|null;
-type Draft={id:string;name:string;revision:number;first?:{roomId:string;point:ApartmentPoint};zone?:FloorZone};
+type Filter='auto'|0|1|null;
+type Draft={preferredSensorId:string|null;id:string;name:string;revision:number;first?:{roomId:string;point:ApartmentPoint};zone?:FloorZone};
 type Sync={connection:DashboardConnection;connected:boolean;copies:readonly RuntimeCopy[]};
 type Attempt={zones:NamedFloorZone[];phase:'sending'|'checking'};
-const filterOptions=[{label:'Pro 1',value:0},{label:'Pro 2',value:1},{label:'Both',value:null}] as const;
+const filterOptions=[{label:'Auto',value:'auto'},{label:'Pro 1',value:0},{label:'Pro 2',value:1},{label:'Both',value:null}] as const;
 const zoneLabels:Record<ZoneTracking,string>={tracked:'Tracked point',none:'No tracked point',unavailable:'Position unavailable'};
 
-export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentPresence,room:string|null,
+export function useApartmentSensorLayer(model:ApartmentModel,live:LivePresence,room:string|null,
   focusFloor:(id:string|null)=>void,{connection,connected,copies}:Sync){
-  const [enabled,setEnabled]=useState(true),[filter,setFilter]=useState<Filter>(null);
+  const {presence}=live;
+  const [enabled,setEnabled]=useState(true),[filter,setFilter]=useState<Filter>('auto');
   const [draft,setDraft]=useState<Draft|null>(null),[error,setError]=useState('');
   const [attempt,setAttempt]=useState<Attempt|null>(null);
   const busy=useRef(false);
@@ -32,12 +33,17 @@ export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentP
   const editable=!!record&&connection.getState().runtime.control;
   const conflict=!!record&&!!draft&&record.revision!==draft.revision;
   const nameError=record&&draft?zoneNameError(record.zones,draft.id,draft.name):'';
-  const sources=useMemo(()=>filter===null?presence.sensors:presence.sensors.slice(filter,filter+1),[filter,presence.sensors]);
-  const points:readonly PresencePoint[]=useMemo(()=>enabled?presence.points.filter(point=>sources.some(source=>source.record.sensorId===point.sensorId)):[],
-    [enabled,presence.points,sources]);
+  const sensorIds=presence.sensors.map(source=>source.record.sensorId);
+  const sources=useMemo(()=>typeof filter==='number'?presence.sensors.slice(filter,filter+1):presence.sensors,[filter,presence.sensors]);
+  const combined=!enabled||filter==='auto'?live.combined:undefined;
+  const points:readonly PresencePoint[]=useMemo(()=>{
+    if(!enabled||combined)return [];
+    if(filter==='auto')return automaticPoints(presence.points,record?.zones??[]);
+    return presence.points.filter(point=>sources.some(source=>source.record.sensorId===point.sensorId));
+  },[enabled,combined,filter,presence.points,record,sources]);
   const rows=useMemo(()=>(record??lastZoneRecord(model,copies,floorId))?.zones.map(zone=>({
-    ...zone,tracking:record?zoneTracking(zone,points,sources):'unavailable' as const,
-  }))??[],[model,copies,record,points,sources,floorId]);
+    ...zone,tracking:record?zoneTracking(zone,combined?[combined]:points,sources):'unavailable' as const,
+  }))??[],[model,copies,record,combined,points,sources,floorId]);
   const overlays:ApartmentZoneOverlay[]=useMemo(()=>{
     if(!enabled||!record)return [];
     const shapes=draft?.zone&&!conflict?replaceZone(record.zones,draft.id,{...draft.zone,id:draft.id,name:draft.name}):record.zones;
@@ -50,19 +56,20 @@ export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentP
   function openEdit(id:string,name:string,zone?:FloorZone):void{
     if(!editable||draft||busy.current)return;
     focusFloor(zone?.roomId??room);
-    setDraft({id,name,revision:record.revision,...(zone?{zone:{roomId:zone.roomId,start:zone.start,end:zone.end}}:{})});
+    const preferredSensorId=record.zones.find(item=>item.id===id)?.preferredSensorId??null;
+    setDraft({preferredSensorId,id,name,revision:record.revision,...(zone?{zone:{roomId:zone.roomId,start:zone.start,end:zone.end}}:{})});
     setError('');
   }
 
   function clearCorner():void{
     if(!draft?.first||busy.current)return;
-    setDraft({id:draft.id,name:draft.name,revision:draft.revision});
+    setDraft({preferredSensorId:draft.preferredSensorId,id:draft.id,name:draft.name,revision:draft.revision});
     setError('');
   }
 
   function pick(renderer:ApartmentRenderer|undefined,event:React.MouseEvent<HTMLButtonElement>):void{
     if(!draft||busy.current||conflict||!editable)return;
-    const {first,id,name,revision}=draft;
+    const {first,id,name,revision,preferredSensorId}=draft;
     // The frame filters visible floors. Only a picked corner binds a new rectangle to a room.
     const hits=model.rooms.flatMap(floor=>{
       if(room!==null&&floor.id!==room)return [];
@@ -75,11 +82,11 @@ export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentP
     if(hits.length>1){setError('Choose a room in Frame to draw on a shared edge.');return;}
     const {floor,point}=hit;
     if(!first){
-      setDraft({id,name,revision,first:{roomId:floor.id,point}});setError('');return;
+      setDraft({id,name,revision,preferredSensorId,first:{roomId:floor.id,point}});setError('');return;
     }
     const zone=floorZone(floor,first.point,point);
     if(zone===undefined){setError('Keep the whole zone inside the room.');return;}
-    setDraft({id,name,revision,zone});setError('');
+    setDraft({id,name,revision,preferredSensorId,zone});setError('');
   }
 
   // A successful HTTP response alone never replaces the shared copy.
@@ -103,7 +110,9 @@ export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentP
 
   async function submit(remove:boolean):Promise<void>{
     if(!record||!editable||!draft||conflict||busy.current)return;
-    const next=draft.zone?{...draft.zone,name:draft.name.trim(),id:draft.id}:undefined;
+    const previous=record.zones.find(item=>item.id===draft.id);
+    const preference=draft.preferredSensorId!==null||previous?.preferredSensorId!=null?{preferredSensorId:draft.preferredSensorId}:{};
+    const next=draft.zone?{...draft.zone,...preference,name:draft.name.trim(),id:draft.id}:undefined;
     if(remove?!record.zones.some(zone=>zone.id===draft.id):(!next||nameError!==''))return;
     const zones=replaceZone(record.zones,draft.id,remove?undefined:next);
     busy.current=true;setAttempt({zones,phase:'sending'});setError('');
@@ -119,9 +128,10 @@ export function useApartmentSensorLayer(model:ApartmentModel,presence:ApartmentP
   }
 
   function cancel():void{if(!busy.current){setDraft(null);setError('');}}
-  return {enabled,filter,points,rows,overlays,draft,legacy,editable,available:!!record,conflict,nameError,attempt,
+  return {enabled,filter,points,combined,sensorIds,rows,overlays,draft,legacy,editable,available:!!record,conflict,nameError,attempt,
     error:conflict&&!attempt?'Shared zones changed. Cancel and reopen to edit the latest version.':error,
     toggle:()=>{if(!busy.current){setEnabled(value=>!value);cancel();}},setFilter,openEdit,pick,clearCorner,cancel,submit,refresh,
+    prefer:(id:string)=>{if(draft&&!busy.current)setDraft({...draft,preferredSensorId:id===''?null:id});},
     rename:(name:string)=>{if(draft&&!busy.current){setDraft({...draft,name});setError('');}}};
 }
 type Layer=ReturnType<typeof useApartmentSensorLayer>;
@@ -133,7 +143,7 @@ export function ApartmentSensorTools({layer,failed,sensorCount,roomName}:{layer:
   return <section className="apartment-sensor-tools" aria-label="Sensor layer">
     <div className="apartment-segment" role="group" aria-label="Sensor filter">
       {filterOptions.map(({label,value})=><button key={label} type="button" aria-pressed={layer.filter===value}
-        disabled={value!==null&&value>=sensorCount} onClick={()=>{layer.setFilter(value);}}>{label}</button>)}
+        disabled={typeof value==='number'&&value>=sensorCount} onClick={()=>{layer.setFilter(value);}}>{label}</button>)}
     </div>
     {!layer.available?<span role="status">Shared zones unavailable.</span>:!editable?<span>Shared zones are read-only.</span>:null}
     {draft===null&&<ul className="apartment-zone-list">
@@ -157,6 +167,12 @@ export function ApartmentSensorTools({layer,failed,sensorCount,roomName}:{layer:
     </ul>}
     {draft!==null&&<div className="apartment-zone-editor">
       <label>Zone name <input maxLength={48} value={draft.name} disabled={!!attempt} onChange={event=>{layer.rename(event.target.value);}}/></label>
+      <label>Preferred sensor <select disabled={locked} value={draft.preferredSensorId??''} onChange={event=>{layer.prefer(event.target.value);}}>
+        <option value="">No preference</option>
+        {layer.sensorIds.map((id,index)=><option key={id} value={id}>Pro {index+1}</option>)}
+        {draft.preferredSensorId!==null&&!layer.sensorIds.includes(draft.preferredSensorId)&&
+          <option value={draft.preferredSensorId}>Saved sensor unavailable</option>}
+      </select></label>
       <span>{draft.zone?roomName(draft.zone.roomId)+' · Pick two corners to redraw':draft.first?'Pick the opposite corner in '+roomName(draft.first.roomId):'Pick the first floor corner'}</span>
       {draft.first&&<button type="button" disabled={locked} onClick={layer.clearCorner}>Clear corner</button>}
       <button type="button" disabled={locked||!draft.zone||layer.nameError!==''} onClick={()=>{void layer.submit(false);}}>Save zone</button>

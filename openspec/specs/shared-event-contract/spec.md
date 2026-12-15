@@ -154,6 +154,8 @@ The contract SHALL add closed control/state 2.2 schemas for bounded calibration,
 
 The core SHALL publish the prepared plan's private `apartment-zones` record with plan ID, floor geometry ID, revision and at most 32 named rectangles. The closed `apartment-zones-set` command SHALL carry the request ID, plan and floor IDs, expected revision and full replacement set. Each zone SHALL have a distinct stable ID, a unique nonblank name of up to 48 characters, a room ID and ordered opposite X/Z corners.
 
+The 2.1 state and command SHALL allow a preferred sensor ID per zone. Omission on an existing zone SHALL retain its preference and explicit null SHALL clear it. Version 2.0 SHALL remain closed and unchanged.
+
 Only a browser operator SHALL be able to save. The core SHALL check expiry, revision, active plan, floor identity and complete containment, then commit the set with its tracked outcome before publication. It SHALL issue no device command.
 
 #### Scenario: Shared edits and isolation
@@ -175,3 +177,8 @@ Only a browser operator SHALL be able to save. The core SHALL check expiry, revi
 
 - **WHEN** the prepared document cannot be read
 - **THEN** the editor stays unavailable until a new sync obtains an authoritative record, even for a new empty plan
+
+#### Scenario: Retain and clear priority
+
+- **WHEN** a browser edits a rectangle without specifying a preferred source
+- **THEN** the existing choice survives, and an explicit clear removes the preference without changing other zones

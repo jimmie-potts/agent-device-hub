@@ -1,7 +1,7 @@
 import type {ApartmentZonesRecord,NamedFloorZone} from '@jimmie-potts/event-contracts/v2/families';
 import type {RuntimeCopy} from './runtime-feeds.ts';
 import {apartmentContainsShape,type ApartmentModel,type ApartmentPoint,type ApartmentRoom} from '../../src/apartment-model.ts';
-import type {PresencePoint,PresenceSensor} from './apartment-presence.ts';
+import type {ApartmentMapPoint,PresencePoint,PresenceSensor} from './apartment-presence.ts';
 
 export const ZONE_NAMES={couch:'Couch',kitchen:'Kitchen work area'} as const;
 export type ZoneId=string;
@@ -22,11 +22,28 @@ export function floorZone(room:ApartmentRoom,a:ApartmentPoint,b:ApartmentPoint):
   return apartmentContainsShape(room.footprint,zoneCorners(zone))?zone:undefined;
 }
 
-export function zoneTracking(zone:FloorZone,points:readonly PresencePoint[],sensors:readonly PresenceSensor[]):ZoneTracking{
-  const {roomId,start:[x1,z1],end:[x2,z2]}=zone;
-  if(points.some(({roomId:id,position:[x,,z]})=>id===roomId&&x>=x1&&x<=x2&&z>=z1&&z<=z2))return 'tracked';
+function contains(zone:FloorZone,{roomId,position:[x,,z]}:ApartmentMapPoint):boolean{
+  const {start:[x1,z1],end:[x2,z2]}=zone;
+  return zone.roomId===roomId&&x>=x1&&x<=x2&&z>=z1&&z<=z2;
+}
+
+/** Resolve a disagreement only if exactly one device wins at its own position. */
+export function automaticPoints(points:readonly PresencePoint[],zones:readonly NamedFloorZone[]):readonly PresencePoint[]{
+  const [first,second]=points;
+  if(points.length!==2||!first||!second||first.sensorId===second.sensorId)return points;
+  const winners:PresencePoint[]=[];
+  for(const point of points){
+    const choices=new Set(zones.filter(zone=>zone.preferredSensorId!=null&&contains(zone,point)).map(zone=>zone.preferredSensorId));
+    if(choices.size>1)return points;
+    if(choices.has(point.sensorId))winners.push(point);
+  }
+  return winners.length===1?winners:points;
+}
+
+export function zoneTracking(zone:FloorZone,points:readonly ApartmentMapPoint[],sensors:readonly PresenceSensor[]):ZoneTracking{
+  if(points.some(point=>contains(zone,point)))return 'tracked';
   if(sensors.length===0||sensors.some(source=>!source.current||
-    (source.record.roomId===roomId&&source.record.occupancy.value!=='vacant'&&!points.some(point=>point.sensorId===source.record.sensorId))))return 'unavailable';
+    (source.record.roomId===zone.roomId&&source.record.occupancy.value!=='vacant'&&!source.slots.some(slot=>slot.point!==undefined))))return 'unavailable';
   return 'none';
 }
 
@@ -101,6 +118,7 @@ export function sameZones(actual:NamedFloorZone[],expected:NamedFloorZone[]):boo
   return actual.length===expected.length&&actual.every((zone,i)=>{
     const other=expected[i];
     return other!==undefined&&zone.id===other.id&&zone.name===other.name&&zone.roomId===other.roomId&&
+      (zone.preferredSensorId??null)===(other.preferredSensorId??null)&&
       zone.start.every((n,k)=>n===other.start[k])&&zone.end.every((n,k)=>n===other.end[k]);
   });
 }

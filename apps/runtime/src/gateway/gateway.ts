@@ -1020,6 +1020,8 @@ export class Gateway {
     if (DIRECT_COMMANDS.includes(family) && family !== 'inbox-handle') return errorBody('invalid-request', {detail: 'this command is the core\'s own and has its own route; it is not a tracked action'});
     const type = `org.bunny.${family.slice(0, verb)}.${family.slice(verb + 1)}.requested`;
     const version = family === 'blisslights-control' && data.action === 'apply' ? '2.1' :
+      family === 'apartment-zones-set' && Array.isArray(data.zones) &&
+        data.zones.some((zone:unknown) => zone !== null && typeof zone === 'object' && Object.hasOwn(zone, 'preferredSensorId')) ? '2.1' :
       family === 'art-show' && 'guards' in data ? '2.1' :
       family === 'music-capture-control' && typeof data.action === 'string' && ['calibrate', 'cancel-calibration', 'apply-tuning'].includes(data.action) ? '2.2' :
       family === 'music-capture-control' && data.action === 'start' && data.input === 'microphone' ? '2.1' :

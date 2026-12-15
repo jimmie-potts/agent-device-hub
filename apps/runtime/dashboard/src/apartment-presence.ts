@@ -11,6 +11,7 @@ export type PresenceSlot = {target:Target;point?:PresencePoint;reason:string};
 export type PresenceSensor = {record:PresenceObservation;current:boolean;slots:PresenceSlot[]};
 export type ApartmentPresence = {synced:boolean;sensors:PresenceSensor[];rooms:Map<string,RoomPresence>;points:PresencePoint[]};
 
+const markerLifetimeMs=5000;
 const maximumSeparationMeters=.65;
 const receiptWindowMs=2500;
 const maximumReceiptSpreadMs=1200;
@@ -71,6 +72,41 @@ export function combinedApartmentPoint(model:ApartmentModel,presence:ApartmentPr
   const rooms=model.rooms.filter(room=>apartmentContains(room.footprint,[x,z]));
   if(rooms.length!==1||rooms[0]?.id!==a.roomId)return undefined;
   return {id:'combined-presence',roomId:a.roomId,position:[x,y,z],expiresAtMs};
+}
+
+export type LivePresence = {
+  presence:ApartmentPresence;
+  combined:CombinedPresencePoint|undefined;
+  expiresAtMs:number|undefined;
+};
+
+/** Keep dated slot evidence even when the renderer and tracking cues must drop a marker. */
+export function liveApartmentPresence(model:ApartmentModel,reported:ApartmentPresence,nowMs:number,expiredThrough=0):LivePresence {
+  const points:PresencePoint[]=[];
+  let deadline=Infinity;
+  const sensors=reported.sensors.map(sensor=>{
+    const slots=sensor.slots.map((slot):PresenceSlot=>{
+      const {target,point}=slot;
+      if(!point)return slot;
+      if(point.held===true)return {target,reason:'Position held.'};
+      if(sensor.record.occupancy.value==='vacant')return {target,reason:'Source reports vacant.'};
+      const {xReceivedAtMs:x,yReceivedAtMs:y}=target.rawMm;
+      if(x.status!=='known'||y.status!=='known'||!Number.isFinite(x.value)||!Number.isFinite(y.value)||
+          Math.max(x.value,y.value)>nowMs)return {target,reason:'Missing or invalid coordinate time.'};
+      const expiry=Math.min(x.value,y.value)+markerLifetimeMs;
+      if(Math.max(nowMs,expiredThrough)>=expiry)return {target,reason:'Last-known position expired.'};
+      deadline=Math.min(deadline,expiry);
+      points.push(point);
+      return slot;
+    });
+    return {...sensor,slots};
+  });
+  const presence={...reported,sensors,points};
+  // A backwards wall-clock adjustment must not extend a deadline that has already fired.
+  const candidate=combinedApartmentPoint(model,presence,nowMs);
+  const combined=candidate&&candidate.expiresAtMs>expiredThrough?candidate:undefined;
+  if(combined)deadline=Math.min(deadline,combined.expiresAtMs);
+  return {presence,combined,expiresAtMs:Number.isFinite(deadline)?deadline:undefined};
 }
 
 export function presenceReceipt(value:Tagged<number>):string {

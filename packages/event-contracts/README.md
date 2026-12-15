@@ -412,7 +412,7 @@ forms, malformed and stale evidence, unchanged default registration, old
 observation compatibility and immutable reference decisions. Existing event CI
 discovers this suite.
 
-### Apartment floor zones (`apartment-zones/2.0`)
+### Apartment floor zones (`apartment-zones/2.0` and `2.1`)
 
 Core publishes one `apartment` record for the active plan, with its
 `planId`, `floorId`, revision and up to 32 named rectangles. Each has a stable ID,
@@ -424,6 +424,11 @@ SHA-256 of the JSON room IDs, floor heights and footprints in room ID order. Cor
 the whole shape against the prepared room footprint before committing
 the list and tracked result together. These are private map definitions.
 They convey no observation, sensor configuration or device action.
+
+Version 2.1 of both families adds an optional `preferredSensorId` routing ID
+to each zone. If a client omits this field, core retains the previous choice
+for that zone ID. An explicit null clears it. Core publishes 2.0 when no
+preferences remain. A missing source does not block edits to the geometry.
 
 ### Playback card placement (`playback-layout/2.0`)
 

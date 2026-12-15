@@ -33,3 +33,14 @@ test('named zones have bounded, unambiguous state and commands', () => {
   const stale=envelope(true);delete stale.data.expectedRevision;
   assert.equal(validator.validate(stale).ok,false);
 });
+
+test('2.1 carries an optional preferred sensor without widening 2.0',()=>{
+  for(const command of [false,true]){
+    for(const preferredSensorId of ['sensor-a',null,'','invalid id',false,'x'.repeat(129)]){
+      const original=envelope(command,[{...zone,preferredSensorId}]);
+      assert.equal(validator.validate(original).ok,false);
+      const updated={...original,dataschema:original.dataschema.replace('/2.0','/2.1')};
+      assert.equal(validator.validate(updated).ok,preferredSensorId==='sensor-a'||preferredSensorId===null);
+    }
+  }
+});
