@@ -268,8 +268,8 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     const prior = previous.ordering;
     const comparable = order.status === 'known' && prior.status === 'known' && order.epoch === prior.epoch;
     if (comparable && prior.status === 'known' && order.sequence <= prior.sequence) return {outcome: 'stale', fresh: false};
-    // An interrupt on a different turn can clear that turn's prompt, but cannot select it or retire the current one.
-    if (event.kind === 'turn-interrupted') {
+    // An unordered interrupt proves nothing about the selected turn. It can still clear its own prompt.
+    if (event.kind === 'turn-interrupted' && order.status === 'unknown') {
       forgetTurnApprovals(session, turn);
       if (session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
       remember();
@@ -355,7 +355,9 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       break;
     case 'turn-interrupted':
       session.activity = 'interrupted';
-      forgetTurnApprovals(session, turn);
+      // Activity and approvals have separate watermarks. An interrupt can advance activity but predate the prompt.
+      if (order.status === 'unknown' || !session.watermarks.some(item => item.dimension === 'attention:attention-approval' &&
+        item.epoch === order.epoch && item.sequence >= order.sequence)) forgetTurnApprovals(session, turn);
       break;
     case 'question-continuing':
     case 'attention-input':

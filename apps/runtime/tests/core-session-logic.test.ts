@@ -247,6 +247,26 @@ it('Interrupt can clear the approval on an unselected turn without retiring the 
   assert.deepEqual(approvals(s.record('session')), []);
 });
 
+it('an ordered Interrupt selects the newer turn and rejects its delayed start', async context => {
+  const s = await Sessions.open(context, desktop);
+  await s.observe('session', started, {sequence: 1});
+  await s.observe('session', ended, {sequence: 2});
+  assert.equal(await s.observe('session', {kind: 'turn-interrupted'}, {turn: 'b', sequence: 4}), 'applied');
+  assert.equal(await s.observe('session', started, {turn: 'b', sequence: 3}), 'stale');
+  assert.deepEqual(s.record('session').turn, {status: 'known', id: 'b'});
+  assert.equal(s.record('session').work.state, 'interrupted');
+});
+
+it('a delayed ordered Interrupt preserves a newer approval on the same turn', async context => {
+  const s = await Sessions.open(context, desktop);
+  await s.observe('session', started, {sequence: 1});
+  await s.observe('session', unknownApproval, {sequence: 3});
+  await s.observe('session', {kind: 'turn-interrupted'}, {sequence: 2});
+  assert.deepEqual(approvals(s.record('session')), [['turn-1', 'no-id']]);
+  await s.observe('session', {kind: 'turn-interrupted'}, {sequence: 4});
+  assert.deepEqual(approvals(s.record('session')), []);
+});
+
 it('a new approval after a tool completion on the same turn creates a marker', async context => {
   const s = await Sessions.open(context, claude);
   await s.observe('session', started, {turn: 'p1'});

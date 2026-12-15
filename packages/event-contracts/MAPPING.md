@@ -175,7 +175,8 @@ is the reference):
 
 | Event kind | Session record | Occurrence |
 | --- | --- | --- |
-| `session-started` with a known parent (a child start), `activity-observed`, `turn-interrupted` | created or updated; activity `active`, or `interrupted` | none of its own; see turn selection below |
+| `session-started` with a known parent (a child start), `activity-observed` | created or updated with activity `active` | none of its own. See turn selection below |
+| `turn-interrupted` | interrupt the work and remove approvals without a request ID on that known turn, unless the approval has an equal or higher sequence in the same epoch. No completion notice | `attention-cleared` with cause `turn-ended` for each removed approval. No `turn-ended` occurrence |
 | `session-started` without a known parent (a root start, #397) | a new root is created idle with an unknown turn, whatever turn the start carries; a known root keeps its activity and turn | none |
 | `turn-started` | activity `active`; see turn selection below | none of its own; see turn selection below |
 | `question-continuing`, `attention-input`, `attention-approval` | the attention item added on the observation's turn | `attention-raised`, whose `attention.turn` is the observation's turn |
@@ -238,12 +239,17 @@ Otherwise the observation's known turn becomes current in one of these ways:
   `question-continuing`, `attention-input`, `attention-approval`,
   `attention-resolved` and `evidence-unavailable`.
 
+An unordered `turn-interrupted` for a different known turn can clear that
+turn's approval without a request ID. It leaves the selected turn and its work
+unchanged. Without a matching approval it is stale. Ordered interrupts follow
+the usual selection and retirement rules above.
+
 The conflict path covers the remaining case: both turns are known and differ,
 the observation is an activity observation or has known ordering, and the
 orderings are not comparable. The owner selects no turn. It sets the turn
 unknown and marks turn and ordering ambiguous. It retires the current turn only
 on the best-effort path, which only an unordered `session-started`,
-`activity-observed`, `turn-ended` or `turn-interrupted` for a different known
+`activity-observed` or `turn-ended` for a different known
 turn reaches. The retired turn's approvals are then removed with cause
 `turn-retired`.
 
