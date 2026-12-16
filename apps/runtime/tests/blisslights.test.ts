@@ -65,7 +65,7 @@ it('a loopback writer can answer exactly one Sky Lite work key and report the co
   assert.deepEqual(replies, ['read']);
 });
 
-it('the Mac edge carries a guarded lighting draft on the existing work key without a browser launcher', async t => {
+it('the Mac edge carries guarded lighting and breathing requests on the existing work key without a browser launcher', async t => {
   const source = 'bunny/parts/blisslights-mac', token = 'tok_SYNTHETIC2235_lighting';
   const credentials = [{id: 'mac', source, scopes: [], digest: tokenDigest(token), role: 'blisslights-mac'}];
   const files = await edgeConfig(t, [], {credentials: JSON.stringify({schema: 'edge-credentials/1.0', credentials})});
@@ -89,5 +89,11 @@ it('the Mac edge carries a guarded lighting draft on the existing work key witho
   const answer = await sdk.request(key, {type: 'org.bunny.blisslights.work.requested', subject: 'sky-lite',
     dataschema, data}, {requestId: 'lighting', timeoutMs: 2000});
   assert.equal(answer.status, 'accepted');
-  assert.deepEqual(received, [{dataschema, data: {...data, requestId: 'lighting'}}]);
+  const schema = 'https://bunny.invalid/events/blisslights-work/2.2';
+  const effect = {action: 'set-breathing', expected, observedAtMs: Date.now(), enabled: true};
+  const send = (fields: object) => sdk.request(key, {type: 'org.bunny.blisslights.work.requested', subject: 'sky-lite',
+    dataschema: schema, data: fields}, {requestId: 'breathe', timeoutMs: 2000});
+  assert.equal((await send(effect)).status, 'accepted');
+  assert.deepEqual(received, [{dataschema, data: {...data, requestId: 'lighting'}},
+    {dataschema: schema, data: {...effect, requestId: 'breathe'}}]);
 });

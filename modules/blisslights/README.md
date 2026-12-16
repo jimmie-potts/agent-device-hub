@@ -29,7 +29,23 @@ Refresh discards unsent edits. A changed reading, missed verification or
 runtime restart can discard earlier layer values. Check the projector and
 refresh before deciding what to do next.
 
+## Breathing
+
+Choose **Start breathing** to fade the clouds and stars together. They can
+go completely dark and brighten again on their own. Choose **Return to steady**
+to stop the fade. Each choice takes effect immediately and discards any
+unsent lighting draft.
+
+Both layers must be enabled, the motor setting must be nonzero and brightness
+must be 1, 2 or 3. Only steady and breathing settings 0 and 1 are supported.
+During breathing the dashboard leaves rotation unknown. Return to steady
+before editing lighting or pausing rotation. After a missed verification,
+check the projection and choose **Refresh** before making another change.
+
 ## Rotation
+
+The motor reading is a raw setting. Distinct nonzero rotation speeds have
+not been verified, so the dashboard offers pause and resume only.
 
 **Pause rotation** saves the motor speed privately. **Resume rotation** uses
 that speed only if the same effect is still paused. A verified Apply keeps the
@@ -45,9 +61,10 @@ the enrollment. The page uses the tracked `blisslights-control` family.
 The SDK carries `blisslights-work` to the Mac and returns
 `blisslights-result` on the same trace. The runtime publishes
 `device/2.1` and `blisslights-state`. The 2.1 result and state schemas carry
-all seven settings. Apply uses the 2.1 control and work schemas. Only
+all seven settings. Apply uses the 2.1 control and work schemas.
+Breathing uses 2.2 control and work schemas with an explicit boolean target. Only
 the runtime supplies the expected settings and observation time. A new
-helper must supply a fresh observation before it accepts Apply. State 2.2
+helper must supply a fresh observation before it accepts Apply or a breathing change. State 2.2
 also carries the previous layers for manual selection. Install the runtime
 before the matching Mac helper.
 The runtime accepts 2.0 results and keeps older readings rotation-only
@@ -81,10 +98,11 @@ It reserves at least 8 seconds of the existing command deadline before
 connecting. A missed scan never triggers another request.
 
 Each operation releases its connection. The helper refuses a busy or ambiguous
-target, uses type `0x68` and firmware `v001.13`, and requires an active,
-non-breathing effect for changes. Rotation changes only the motor. Apply changes
-only the requested lighting fields. Both compare a fresh reply with all
-seven intended values.
+target, uses type `0x68` and firmware `v001.13`, and requires a steady effect for rotation and lighting edits.
+Rotation changes only the motor. Apply changes only the requested lighting
+fields. Both compare a fresh reply with all seven intended values.
+A breathing change requires two equal reads matching the current observation,
+one write affecting only breathing and two complete matching readbacks.
 The private database holds consumed request IDs, a recovery flag, the motor
 and a digest of the remaining fields bound to enrollment.
 

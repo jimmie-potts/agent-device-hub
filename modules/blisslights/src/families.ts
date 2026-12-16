@@ -1,7 +1,7 @@
 import {MessageValidator, RETRYABLE} from '@jimmie-potts/event-contracts/v2';
 import {registerCoreFamilies} from '@jimmie-potts/event-contracts/v2/families';
 import {registerDeviceFamilies} from '@jimmie-potts/event-contracts/v2/devices';
-import {actions, failures, layerState, lightingControl, lightingWork, schema, settingsResult, settingsState, target} from './contract.js';
+import {actions, effectControl, effectWork, failures, layerState, lightingControl, lightingWork, schema, settingsResult, settingsState, target} from './contract.js';
 
 const integer = {type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER};
 const id = {type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$'};
@@ -14,6 +14,7 @@ const common = {resumable: flag, observedAtMs: integer};
 const legacy = closed({rotation: {enum: ['rotating', 'paused']}, ...common});
 const byte = {type: 'integer', minimum: 0, maximum: 255};
 const layers = {red: byte, green: byte, blue: byte, stars: byte};
+const breathing = {requestId: id, action: {const: 'set-breathing'}, enabled: flag};
 const edit = {requestId: id, action: {const: 'apply'}, lighting: closed({...layers, brightness: {type: 'integer', minimum: 1, maximum: 3}})};
 const settings = closed({...layers, motor: byte, brightness: byte, breathing: byte});
 const current = closed({rotation: {enum: ['rotating', 'paused', 'unknown']}, ...common, settings});
@@ -25,6 +26,9 @@ const stateBody = (reading: object, extra = {}) => closed({...extra, id: {const:
 const families = [
   [schema('blisslights-control'), 'command', 'org.bunny.blisslights.control.requested',
     closed({...work, expectedConfigurationRevision: integer, expectedGeneration: ticket})],
+  [effectControl, 'command', 'org.bunny.blisslights.control.requested',
+    closed({...breathing, expectedConfigurationRevision: integer, expectedGeneration: ticket})],
+  [effectWork, 'command', 'org.bunny.blisslights.work.requested', closed({...breathing, expected: settings, observedAtMs: integer})],
   [lightingControl, 'command', 'org.bunny.blisslights.control.requested',
     closed({...edit, expectedConfigurationRevision: integer, expectedGeneration: ticket})],
   [lightingWork, 'command', 'org.bunny.blisslights.work.requested', closed({...edit, expected: settings, observedAtMs: integer})],
