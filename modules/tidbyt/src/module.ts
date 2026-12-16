@@ -289,8 +289,11 @@ class TidbytRun {
     this.#nextRevision = (stored?.revision ?? 0) + 1;
     await this.#change(this.#lease === undefined ? 'unavailable' : 'unknown', UNKNOWN, undefined);
 
-    // Sync serves only what committed, so no reader holds a revision the database never stored.
-    await sdk.serveSync(['device'], () => {
+    // A reader can join after the outbox published a revision but before
+    // its commit finished updating the in-memory snapshot. Wait for writes
+    // already in flight. A refused write leaves the previous snapshot intact.
+    await sdk.serveSync(['device'], async () => {
+      await this.#committing;
       if (this.#closing) return errorBody('unavailable', {detail: 'the Tidbyt module is stopping'});
       const committed = this.#committed;
       if (committed === undefined) return errorBody('unavailable', {detail: 'the Tidbyt module has not stored its device record yet'});
