@@ -14,6 +14,7 @@ import {recordLog, InProcessBus, SdkError, WorkerCalls, checkApiVersion, checkCo
   type Scheduler, type Sdk, type SendOptions, type SpanRecorder, type SubscribeOptions, type SyncHandler, type SyncOptions, type SyncProvider,
   type WorkerCallOptions,
 } from '@jimmie-potts/sdk';
+import {HistoryPreparationRequired} from './core/history-indexes.js';
 import {diagnosticWriter} from './diagnostics.js';
 import {faultFields, type LogLevel, type LogWriter, type Redactions, type RuntimeLogger} from './log.js';
 import {MODULE_SCOPE, RUNTIME_SCOPE} from './record.js';
@@ -298,17 +299,9 @@ export class ModuleHost {
    * Admits each module whose manifest was accepted, in list order, so that the first module to name a device keeps it.
    * Then starts every admitted module at once, and resolves when each start has finished, failed or timed out.
    */
-  async start(admitted?: (modules: readonly HostedModule[]) => void, prepareCore?: (module: BunnyModule) => Promise<void>): Promise<void> {
+  async start(admitted?: (modules: readonly HostedModule[]) => void): Promise<void> {
     const devices = new Set<string>();
     for (const slot of this.#slots) if (slot.state === 'starting') await this.#admit(slot, devices);
-    const core = this.#slots.find(slot => slot.name === CORE_MODULE && slot.state === 'starting');
-    if (core && prepareCore) {
-      try {
-        await prepareCore(core.module);
-      } catch (error) {
-        this.#refuse(core, {code: 'unavailable', detail: 'core history migration failed'}, error, 'start');
-      }
-    }
     admitted?.(this.modules());
     await Promise.all(this.#slots.filter(slot => slot.state === 'starting').map(slot => this.#start(slot)));
   }
@@ -431,6 +424,11 @@ export class ModuleHost {
         recordLog(this.#log, 'runtime.module.started', {'bunny.module': slot.name});
         return;
       case 'failed':
+        if (slot.name === CORE_MODULE && outcome.error instanceof HistoryPreparationRequired) {
+          this.#refuse(slot, {code: 'unavailable', detail: outcome.error.message}, outcome.error, 'start');
+          await this.#teardown(slot);
+          return;
+        }
         this.#fail(slot, {code: 'internal', detail: 'start failed', phase: 'start'}, outcome.error);
         return;
       case 'timed-out':

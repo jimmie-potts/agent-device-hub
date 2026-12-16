@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {symlink, readdir} from 'node:fs/promises';
 import {createCoreModule, startRuntime, type LogRecord} from '../src/index.js';
+import {initializeHistoryIndexes, HistoryPreparationRequired} from '../src/core/history-indexes.js';
 import {prepareHistoryIndexes} from '../src/core/history-migration.js';
 import {openModuleDatabase} from '../src/state.js';
 import {hostname, userInfo} from 'node:os';
@@ -58,6 +59,7 @@ void it('a store written by the release before #1740 migrates every row to this 
   const database = openModuleDatabaseFile(file);
   context.after(() => { if (database.isOpen) database.close(); });
   database.exec(RELEASED_SCHEMA);
+  initializeHistoryIndexes(database); // The separate stopped preparation precedes fact-log compatibility.
   // Rows as the release writes them: every kind, an operation step without a message ID, a removal and its tombstone,
   // instants out of order, and a gap in `seq` that the per-origin sequence must not copy.
   const insert = database.prepare(`INSERT INTO core_history (seq, at_ms, revision, kind, source, message_id, type, subject, request_id, record)
@@ -93,8 +95,7 @@ void it('a store written by the release before #1740 migrates every row to this 
   const newSchema = (after.schema as {name: string}[]);
   for (const entry of oldSchema) assert.ok(newSchema.some(item => JSON.stringify(item) === JSON.stringify(entry)), `${entry.name} is unchanged`);
   assert.deepEqual(newSchema.map(entry => entry.name).filter(name => !oldSchema.some(item => item.name === name)).sort(),
-    ['core_history', 'core_history_data_session', 'core_history_filter', 'core_history_origin', 'core_history_origin_message', 'core_history_session',
-      'core_history_span', 'core_history_subject', 'core_history_time', 'core_origin', 'sqlite_autoindex_core_history_span_1'],
+    ['core_history', 'core_history_origin', 'core_history_origin_message', 'core_history_span', 'core_origin', 'sqlite_autoindex_core_history_span_1'],
     'history gains its origin columns and indexes, the old message index goes, and the span table (#1772) comes');
   assert.equal(database.isTransaction, false, 'the migration committed');
 
@@ -138,6 +139,7 @@ void it('an ignored origin backfill rolls back without adding history metadata',
   const database = new DatabaseSync(':memory:');
   context.after(() => database.close());
   database.exec(RELEASED_SCHEMA);
+  initializeHistoryIndexes(database); // The separate stopped preparation precedes fact-log compatibility.
   database.prepare(`INSERT INTO core_history (at_ms, revision, kind, source, type, subject, record)
     VALUES (1, 1, 'operation', 'bunny/core', 'power-set', 'lamp', ?)`).run(JSON.stringify(step(1)));
   database.exec("CREATE TRIGGER ignore_origin BEFORE UPDATE ON core_history BEGIN SELECT RAISE(IGNORE); END");
@@ -151,6 +153,7 @@ void it('a migration that fails at its last step leaves the store exactly as it 
   const database = openModuleDatabaseFile(file);
   context.after(() => { if (database.isOpen) database.close(); });
   database.exec(RELEASED_SCHEMA);
+  initializeHistoryIndexes(database); // The separate stopped preparation precedes fact-log compatibility.
   const insert = database.prepare(`INSERT INTO core_history (at_ms, revision, kind, source, message_id, type, subject, request_id, record)
     VALUES (?, 1, 'operation', 'bunny/parts/dashboard', NULL, 'power-set', 'lamp', ?, ?)`);
   for (let index = 1; index <= 3; index++) insert.run(1000 * index, `request-${index}`, JSON.stringify(step(index)));
@@ -174,6 +177,7 @@ void it('a process killed partway through the backfill leaves the store as the p
   let database = openModuleDatabaseFile(file);
   context.after(() => { if (database.isOpen) database.close(); });
   database.exec(RELEASED_SCHEMA);
+  initializeHistoryIndexes(database); // The separate stopped preparation precedes fact-log compatibility.
   const insert = database.prepare(`INSERT INTO core_history (at_ms, revision, kind, source, message_id, type, subject, request_id, record)
     VALUES (?, 1, 'operation', 'bunny/parts/dashboard', NULL, 'power-set', 'lamp', ?, ?)`);
   database.exec('BEGIN');
@@ -309,7 +313,7 @@ void it('reading the log writes nothing and publishes nothing', async context =>
   assert.equal(world.published.length, published, 'nothing was published');
 });
 
-void it('the admission worker indexes a prior store atomically and preserves the original facts on reopen', async context => {
+void it('stopped maintenance indexes a prior store atomically and preserves the original facts on reopen', async context => {
   const root = await stateDir(context);
   const db = openModuleDatabase(root, 'core');
   const history = new History(db);
@@ -317,10 +321,10 @@ void it('the admission worker indexes a prior store atomically and preserves the
   const before = history.after(history.origin, 0);
   const prior = ['core_history_filter', 'core_history_time', 'core_history_subject', 'core_history_session', 'core_history_data_session'];
   for (const index of prior) db.exec(`DROP INDEX ${index}`);
-  // A conflicting schema object fails the last step, after the first indexes are built.
+  // A conflicting schema object must survive and refuse the whole preparation.
   db.exec('CREATE TABLE core_history_session (x INTEGER)');
   db.close();
-  await assert.rejects(prepareHistoryIndexes(root), /core_history_session/);
+  await assert.rejects(prepareHistoryIndexes(root), HistoryPreparationRequired);
   const records: LogRecord[] = [];
   let failures = 0;
   const runtime = await startRuntime({modules: [createCoreModule()], stateDir: root, port: 0,

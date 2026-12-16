@@ -9,12 +9,13 @@ import {realpathSync} from 'node:fs';
 import {lstat, realpath} from 'node:fs/promises';
 import {containerOptions} from '../deploy/container/entrypoint.mjs';
 import {operatorRefusal,refusalMessage} from './operator-refusal.mjs';
+import {prepareStoppedHistory, runHistoryPreparation} from './deployment/prepare-history.mjs';
 import {maintenanceHelperDetails} from './deployment/maintenance-helper.mjs';
 
 const execute = promisify(execFile);
 const composeDefault = fileURLToPath(new URL('../deploy/container/compose.yaml', import.meta.url));
 const refuse = (stage='selection') => {throw operatorRefusal(stage);};
-export const usage = 'node scripts/bunny.mjs <start|stop|status|backup DESTINATION|restore ARCHIVE> --project NAME [--compose FILE] [--archive-volume NAME] [--qualification-request FILE]';
+export const usage = 'node scripts/bunny.mjs <start|stop|status|backup DESTINATION|restore ARCHIVE|prepare-history ARCHIVE> --project NAME [--compose FILE] [--archive-volume NAME] [--qualification-request FILE]';
 export async function docker(args) {
   const result = await execute('docker', args, {encoding: 'utf8', maxBuffer: 1024 * 1024});
   return result.stdout.trim();
@@ -23,17 +24,18 @@ export function parse(argv) {
   const {values, positionals} = parseArgs({args: argv, strict: true, allowPositionals: true,
     options: {project: {type: 'string'}, compose: {type: 'string'}, revision: {type: 'string'}, destination: {type: 'string'}, archive: {type: 'string'}, 'archive-volume': {type: 'string'},'qualification-request':{type:'string'}}});
   const command = positionals[0];
-  if (['worker-backup', 'worker-restore'].includes(command)) {
+  if (['worker-backup', 'worker-restore', 'worker-prepare-history'].includes(command)) {
     if (positionals.length !== 1 || values['qualification-request']!==undefined || values['archive-volume'] !== undefined || values.project !== undefined || values.compose !== undefined
       || !/^[0-9a-f]{40}$/.test(values.revision ?? '')
       || (command === 'worker-backup' ? values.destination === undefined || values.archive !== undefined : values.archive === undefined || values.destination !== undefined)) refuse();
     return {command, ...values};
   }
-  if (!['start', 'stop', 'status', 'backup', 'restore'].includes(command) || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(values.project ?? '')
+  if (!['start', 'stop', 'status', 'backup', 'restore', 'prepare-history'].includes(command) || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(values.project ?? '')
     || values.revision !== undefined || values.destination !== undefined || values.archive !== undefined
-    || positionals.length !== (['backup', 'restore'].includes(command) ? 2 : 1)) refuse();
-  if(values['qualification-request']!==undefined&&!['backup','restore'].includes(command))refuse('arguments');
-  if (values['archive-volume'] !== undefined && (!['backup', 'restore'].includes(command)
+    || positionals.length !== (['backup', 'restore', 'prepare-history'].includes(command) ? 2 : 1)) refuse();
+  if(values['qualification-request']!==undefined&&!['backup','restore','prepare-history'].includes(command))refuse('arguments');
+  if (command === 'prepare-history' && values['archive-volume'] === undefined) refuse('arguments');
+  if (values['archive-volume'] !== undefined && (!['backup', 'restore', 'prepare-history'].includes(command)
     || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}$/.test(values['archive-volume'])
     || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(positionals[1]))) refuse();
   return {command,qualificationRequest:values['qualification-request'], archiveVolume: values['archive-volume'], project: values.project, compose: resolve(values.compose ?? composeDefault), path: positionals[1]};
@@ -157,6 +159,10 @@ export async function privateHostDirectory(path) {
 export async function operate(plan, run = docker, checkPrivate = privateHostDirectory) {
   if (plan.command.startsWith('worker-')) {
     if (process.platform !== 'linux') refuse();
+    if (plan.command === 'worker-prepare-history') {
+      return prepareStoppedHistory({...plan, state: '/var/lib/bunny', image: process.env.BUNNY_MAINTENANCE_IMAGE,
+        candidate: process.env.BUNNY_MAINTENANCE_REVISION, expectedManifest: process.env.BUNNY_HISTORY_MANIFEST});
+    }
     const {backup, restore} = await import('./bunny-backup.mjs');
     return plan.command === 'worker-backup' ? backup({...plan,helper:{revision:process.env.BUNNY_MAINTENANCE_REVISION,image:process.env.BUNNY_MAINTENANCE_IMAGE}}) : restore(plan);
   }
@@ -223,6 +229,11 @@ export async function operate(plan, run = docker, checkPrivate = privateHostDire
     target = plan.command === 'backup' ? '/backup/' + plan.path.slice(parent.length + 1) : '/backup';
     if (plan.command === 'backup' && target === '/backup/') refuse();
   }
+  if (plan.command === 'prepare-history') {
+    const result = await runHistoryPreparation(run, {image: workerImage, candidate: workerRevision, revision,
+      state: mounts.find(m => m.Destination === '/var/lib/bunny').Name, archiveMount, archive: target});
+    return {operation: plan.command, status: 'complete', ...result};
+  }
   const mountArgs = mounts.flatMap(m => ['--mount', `type=volume,source=${m.Name},target=${m.Destination}${m.RW ? '' : ',readonly'}`]);
   const workerArgs = ['run', '--rm', '--pull', 'never', '--network=none', '--read-only', '--user', '1000:1000',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,nosuid,nodev,mode=700,uid=1000,gid=1000',
@@ -244,7 +255,7 @@ export async function maintain(plan,run=docker,checkPrivate=privateHostDirectory
     const {readRequest}=await import('./deployment/batch.mjs'),{hostedArtifact}=await import('./bunny-deploy.mjs');
     const {maintenanceHelperFor}=await import('./deployment/maintenance-helper.mjs');
     const request=await readRequest(resolve(plan.qualificationRequest));
-    if(request.project!==plan.project)refuse('qualification');
+    if(request.project!==plan.project || plan.command==='prepare-history' && request.operation!=='forward')refuse('qualification');
     let receipt;try{receipt=await hostedArtifact(request,root??operationRoot(),run);}catch{throw operatorRefusal('qualification','unavailable');}
     return operate({...plan,maintenanceHelper:maintenanceHelperFor(receipt)},run,checkPrivate);
   });

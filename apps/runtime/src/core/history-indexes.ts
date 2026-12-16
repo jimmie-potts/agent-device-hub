@@ -12,12 +12,37 @@ export const sessionKeys = [
 // Qualified keys are ASCII. A blob length also counts bytes after an embedded NUL.
 export const sessionPredicate = (key: string): string => `length(CAST((${key}) AS BLOB)) <= 128`;
 
-/** Part of the caller's transaction. The fact log and every existing row stay intact. */
-export function indexHistory(db: DatabaseSync): void {
-  db.exec('CREATE INDEX IF NOT EXISTS core_history_time ON core_history(at_ms)');
-  // Wide ranges in sequence order can reject a candidate without fetching its JSON.
-  db.exec('CREATE INDEX IF NOT EXISTS core_history_filter ON core_history(seq, at_ms, kind, source)');
-  for (const {index, key} of sessionKeys) {
-    db.exec(`CREATE INDEX IF NOT EXISTS ${index} ON core_history(${key}) WHERE ${sessionPredicate(key)}`);
+const definitions = [
+  {index: 'core_history_time', expression: '(at_ms)'},
+  {index: 'core_history_filter', expression: '(seq, at_ms, kind, source)'},
+  ...sessionKeys.map(({index, key}) => ({index, expression: `(${key}) WHERE ${sessionPredicate(key)}`})),
+].map(({index, expression}) => ({index, sql: `CREATE INDEX ${index} ON core_history${expression}`}));
+
+export class HistoryPreparationRequired extends Error {
+  constructor() {super('Stop the runtime, back up the current store and run prepare-history with the selected release.');}
+}
+
+/** SQLite omits IF NOT EXISTS in sqlite_schema. Check the expression and partial
+ * predicate too. A conflicting definition must never be dropped automatically. */
+export function missingHistoryIndexes(db: DatabaseSync): string[] {
+  const lookup = db.prepare('SELECT type, tbl_name, sql FROM sqlite_schema WHERE name = ? COLLATE NOCASE');
+  const missing: string[] = [];
+  for (const {index, sql} of definitions) {
+    const row = lookup.get(index);
+    if (row === undefined) missing.push(sql);
+    else if (row.type !== 'index' || row.tbl_name !== 'core_history' || row.sql !== sql) throw new HistoryPreparationRequired();
   }
+  return missing;
+}
+
+export function hasHistory(db: DatabaseSync): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_history' COLLATE NOCASE").get() !== undefined;
+}
+
+/** Only empty initialization can create indexes inside ordinary startup. */
+export function initializeHistoryIndexes(db: DatabaseSync): void {
+  const missing = missingHistoryIndexes(db);
+  if (missing.length === 0) return;
+  if (db.prepare('SELECT 1 FROM core_history LIMIT 1').get()) throw new HistoryPreparationRequired();
+  for (const sql of missing) db.exec(sql);
 }

@@ -19,7 +19,7 @@ import {
 import {recordLog, Outcome as OutcomeWord, type BunnyModule, type Cancel, type Clock, type Command, type LogFields, type Logger, type ModuleContext, type ModuleScheduler, type ModuleTool,
   type Reply, type Sdk, type Snapshot, type StateDraft, type SyncRequest,
 } from '@jimmie-potts/sdk';
-import {prepareHistoryIndexes, type PendingHistory} from './history-migration.js';
+import {HistoryPreparationRequired} from './history-indexes.js';
 import {DEFAULT_HISTORY_RULES, type HistoryFilter, type HistoryPage, type HistoryRow, type HistoryRules} from './history.js';
 import type {HistoryDevice} from './history-alarm.js';
 import {inboxTool, historyTool, devicePowerHistoryTool} from './read-tools.js';
@@ -217,7 +217,6 @@ export const isCoreModule = (module: BunnyModule): module is CoreModule => modul
 const factoryStarts = new WeakMap<object, CoreModule>();
 const factoryCores = new WeakMap<CoreModule, {
   bind(token: RuntimeOwnership): void; ownership(): CoreOwnership | undefined;
-  prepare(root: string): Promise<void>;
 }>();
 
 /** Internal future entrypoint bridge. The core must be the original, not a structural copy. */
@@ -241,21 +240,11 @@ export async function admitBoundCoreOwnership(modules: readonly BunnyModule[], s
   await Promise.all(admissions);
 }
 
-/** Called only for the admitted core, before any module can open its database. */
-export async function prepareCoreHistory(module: BunnyModule, stateDir: string): Promise<void> {
-  if (!isCoreModule(module)) return;
-  const start: unknown = Reflect.get(module, 'start');
-  const original = typeof start === 'function' ? factoryStarts.get(start) : undefined;
-  const factory = factoryCores.get(original ?? module);
-  await factory?.prepare(stateDir);
-}
-
 /** The core as a module of the runtime's fixed list. Its `create` and `simulate` are the same: it reaches no device. */
 export function createCoreModule(options: CoreOptions = {}): CoreModule {
   let core: Core | undefined;
   let contentContext: ModuleContext | undefined;
   let ownership: CoreOwnership | undefined;
-  let pendingHistory: PendingHistory | undefined;
   let started = false;
   let redactions: Redactions | undefined;
   const containsAutomationSecret: HoldsAutomationSecret = data => redactions !== undefined && holdsAutomationSecret(redactions, data);
@@ -289,7 +278,7 @@ export function createCoreModule(options: CoreOptions = {}): CoreModule {
       }
       started = true;
       contentContext = context;
-      core = new Core(context, options, historyDevices, ownership, containsAutomationSecret, pendingHistory);
+      core = new Core(context, options, historyDevices, ownership, containsAutomationSecret);
       return core.start();
     },
     stop: () => core?.stop(),
@@ -339,7 +328,6 @@ export function createCoreModule(options: CoreOptions = {}): CoreModule {
       ownership = {token, core: module};
     },
     ownership: () => ownership,
-    prepare: async root => { pendingHistory = await prepareHistoryIndexes(root, ownership); },
   });
   return module;
 }
@@ -433,7 +421,7 @@ class Core {
   #starting: Promise<void> | undefined;
 
   constructor(context: ModuleContext, {parts: added = [], consumers = DEFAULT_CONSUMERS, beforePublish, operationLimit, artScheduleChoice, monotonic, history}: CoreOptions, historyDevices: readonly HistoryDevice[], ownership: CoreOwnership | undefined,
-    private readonly holdsAutomationSecret: HoldsAutomationSecret, pendingHistory?: PendingHistory) {
+    private readonly holdsAutomationSecret: HoldsAutomationSecret) {
     this.#sdk = context.sdk;
     this.#log = context.log;
     this.#clock = context.clock;
@@ -502,7 +490,6 @@ class Core {
     this.#initialAttempt.catch(() => {});
     this.#store = new CoreStore({
       get database() { return context.database(); }, clock: context.clock, consumers,
-      ...(pendingHistory === undefined ? {} : {pendingHistory}),
       // Archive admission evidence stays specific to Codex Desktop conversations, and lapses when the module stops confirming it.
       archived: (identity, ancestors) => [identity, ...ancestors].some(item => {
         const key = sessionEntityId(item), evidence = this.#archived.get(key);
@@ -644,6 +631,10 @@ class Core {
       this.#log.debug('operation.failed', {'bunny.operation': 'storage', 'bunny.outcome': 'unavailable', 'bunny.code': code});
       return code;
     });
+    if (this.#storage.state.phase === 'preparation-required') {
+      if (initial) throw new HistoryPreparationRequired();
+      return {code: 'unavailable', detail: 'the core requires offline history preparation'};
+    }
     if (this.#storage.available) {
       this.#recovered();
       this.#automation.resume();

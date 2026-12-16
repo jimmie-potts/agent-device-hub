@@ -1,51 +1,94 @@
-import {lstatSync} from 'node:fs';
+// Only a stopped maintenance process may run the sort. Runtime callers import
+// the schema check in history-indexes, never this module.
+import {lstatSync, statfsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {Worker} from 'node:worker_threads';
-import {fullDisk} from '@jimmie-potts/sdk';
-import {freshModule} from '../state.js';
+import type {DatabaseSync} from 'node:sqlite';
+import {checkStateDirectory, freshModule, openModuleDatabase} from '../state.js';
+import {assertUnboundRuntimeOwnership, type RuntimeOwnership} from '../runtime-ownership.js';
 import {takeLock} from './lock.js';
-import {assertRuntimeOwnership, type CoreOwnership} from '../runtime-ownership.js';
+import {hasHistory, HistoryPreparationRequired, missingHistoryIndexes} from './history-indexes.js';
 
-export type PendingHistory = {file: string; prepare: () => Promise<void>};
+const MiB = 1024 ** 2;
 
-/** Before the module start deadlines, with the runtime's lag check already active.
- * An installed container retains its early owner. Standalone starts acquire the
- * same lease as CoreStore for the duration of this offline operation. */
-export async function prepareHistoryIndexes(root: string, owner?: CoreOwnership): Promise<PendingHistory | undefined> {
-  const file = join(root, 'modules', 'core.sqlite');
-  if (await freshModule(root, 'core') || lstatSync(file, {throwIfNoEntry: false}) === undefined) return;
-  if (owner !== undefined) assertRuntimeOwnership(owner);
+function free(path: string): number {
+  const {bavail, bsize} = statfsSync(path);
+  return bavail * bsize;
+}
+
+// Allow for both index pages and their WAL. Free space is sampled after
+// backup, with the current database, archive and any existing WAL still allocated.
+// See the synthetic upper-width measurements in UPGRADE.md.
+export function historyBudget(rows: number) {
+  return {
+    diskBytes: 16 * MiB + rows * 2048,
+    memoryBytes: 128 * MiB + rows * 384,
+    scratchBytes: 8 * MiB,
+    estimatedSortSeconds: Math.ceil(rows / 150_000),
+  };
+}
+
+export class PreparationCapacity extends Error {
+  constructor() {super('Insufficient disk, temporary space or memory for history preparation.');}
+}
+
+function prepare(db: DatabaseSync, folder: string) {
+  if (!hasHistory(db)) return {built: 0, history: false};
+  const missing = missingHistoryIndexes(db);
+  if (!missing.length) return {built: 0, history: true};
+  const rows = Number(db.prepare('SELECT count(*) AS n FROM core_history').get()?.n);
+  const budget = historyBudget(rows);
+  // With SQLite temp_store=MEMORY, sort pages count against process memory.
+  // Leave a separate reserve for the private temporary directory.
+  if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(budget.diskBytes)
+    || free(folder) < budget.diskBytes || free(tmpdir()) < budget.scratchBytes
+    || process.availableMemory() < budget.memoryBytes) throw new PreparationCapacity();
+  db.exec('PRAGMA temp_store = MEMORY; BEGIN IMMEDIATE');
   try {
-    const lock = owner === undefined ? await takeLock(file, AbortSignal.timeout(3000)) : undefined;
-    try {
-      await migrate(root);
-      return undefined;
-    } finally {
-      lock?.release();
-    }
+    for (const sql of missing) db.exec(sql);
+    if (missingHistoryIndexes(db).length) throw new HistoryPreparationRequired();
+    db.exec('COMMIT');
   } catch (error) {
-    if (!fullDisk(error)) throw error;
-    // Deliver this attempt to CoreStore.open once. Subsequent calls already
-    // hold the store's lease and follow the core's normal capped backoff.
-    let first = true;
-    return {file, prepare: async () => {
-      if (first) { first = false; throw error; }
-      await migrate(root);
-    }};
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+  return {built: missing.length, history: true, rows, budget};
+}
+
+function validFiles(file: string): void {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const info = lstatSync(file + suffix, {throwIfNoEntry: false});
+    if (!info && suffix) continue;
+    if (!info?.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
+      throw new HistoryPreparationRequired();
+    }
   }
 }
 
-async function migrate(root: string): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const worker = new Worker(new URL('./history-migration-worker.js', import.meta.url), {workerData: root});
-    let failure: Error | undefined;
-    worker.once('message', (message: unknown) => {
-      if (message === 'capacity') failure = Object.assign(new Error('history storage full'), {code: 'ENOSPC'});
-    });
-    worker.once('error', (error: Error) => { failure = error; });
-    worker.once('exit', code => {
-      if (failure !== undefined || code !== 0) reject(failure ?? new Error('history migration failed'));
-      else resolve();
-    });
-  });
+/** Container maintenance has already acquired and checked the stopped backup
+ * under its early lease. Standalone callers acquire the same lock directly. */
+export async function prepareHistoryIndexes(root: string, owner?: RuntimeOwnership) {
+  const folder = join(root, 'modules'), file = join(folder, 'core.sqlite');
+  if (await checkStateDirectory(root) !== root || await freshModule(root, 'core')) throw new HistoryPreparationRequired();
+  const lock = owner === undefined ? await takeLock(file, AbortSignal.abort()) : undefined;
+  try {
+    if (owner !== undefined) await assertUnboundRuntimeOwnership(owner, root);
+    if (lstatSync(join(root, '.restore-pending'), {throwIfNoEntry: false})) throw new HistoryPreparationRequired();
+    validFiles(file);
+    const identity = lstatSync(file);
+    const db = openModuleDatabase(root, 'core');
+    let result;
+    try {result = prepare(db, folder);} finally {db.close();}
+    validFiles(file);
+    const current = lstatSync(file);
+    if (identity.dev !== current.dev || identity.ino !== current.ino) throw new HistoryPreparationRequired();
+    const check = openModuleDatabase(root, 'core');
+    try {
+      if (hasHistory(check) !== result.history || result.history && missingHistoryIndexes(check).length !== 0) {
+        throw new HistoryPreparationRequired();
+      }
+    } finally {check.close();}
+    if (owner !== undefined) await assertUnboundRuntimeOwnership(owner, root);
+    return result;
+  } finally {lock?.release();}
 }

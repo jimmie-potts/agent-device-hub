@@ -175,3 +175,23 @@ test('declared dependency tampering or unsupported absolute fields never verify 
   await writeFile(f.config,JSON.stringify({schema:'runtime-config/1.0',modules:{other:{adbSocket:'/not-configured/socket'}}}));
   await assert.rejects(backup({...f,destination:join(f.root,'output','unknown')}));
 });
+
+test('stopped preparation binds the backup, releases the real lease and refuses changed state', linux, async t => {
+  const f = await fixture(t);
+  const {prepareStoppedHistory} = await import('../deployment/prepare-history.mjs');
+  const {acquireRuntimeOwnership} = await import('../../apps/runtime/dist/src/runtime-ownership.js');
+  const db = new DatabaseSync(join(f.state, 'modules/core.sqlite'));
+  db.exec("CREATE TABLE core_history(seq INTEGER PRIMARY KEY, at_ms INTEGER, kind TEXT, source TEXT, subject TEXT, record TEXT); INSERT INTO core_history VALUES (1,2,'change','a','b','{}')");
+  db.close();
+  await backup(f);
+  const plan = {state: f.state, archive: f.destination, revision, image: f.helper.image, candidate: f.helper.revision};
+  const owner = await acquireRuntimeOwnership(f.state);
+  try {await assert.rejects(prepareStoppedHistory(plan));} finally {owner.releaseBeforeStartup();}
+  await assert.rejects(prepareStoppedHistory({...plan, expectedManifest: '0'.repeat(64)}));
+  assert.equal((await prepareStoppedHistory(plan)).built, 5);
+  await assert.rejects(prepareStoppedHistory(plan));
+  (await acquireRuntimeOwnership(f.state)).releaseBeforeStartup();
+  const second = {...f, destination: join(f.root, 'output', 'second')};
+  await backup(second);
+  assert.equal((await prepareStoppedHistory({...plan, archive: second.destination})).built, 0);
+});
