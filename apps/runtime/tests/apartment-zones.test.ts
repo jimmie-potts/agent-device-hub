@@ -16,7 +16,7 @@ const originalFloor=await apartmentFloorId(syntheticApartment());
 const action=(requestId:string,expectedRevision:number,items=zones,planId='sample-plan',floorId=originalFloor):Action=>({
   key:'bunny.cmd.apartment-zones-set.apartment',requestedBy:'bunny/parts/operator',requestId,
   draft:{type:'org.bunny.apartment-zones.set.requested',subject:'apartment',
-    dataschema:'https://bunny.invalid/events/apartment-zones-set/2.0',data:{planId,floorId,expectedRevision,zones:items}},
+    dataschema:'https://bunny.invalid/events/apartment-zones-set/'+(items.some(item=>item.preferredSensorId!==undefined)?'2.1':'2.0'),data:{planId,floorId,expectedRevision,zones:items}},
 });
 
 it('private zones require a current plan, operator and revision across clients and restarts',async context=>{
@@ -86,6 +86,14 @@ it('private zones require a current plan, operator and revision across clients a
   const valid=zones.filter(zone=>zone.roomId==='studio');
   assert.equal('error' in await replace(action('new-floor',0,valid,clean.planId,clean.floorId)),false);
   assert.deepEqual((await changed.read()).zones,valid);
+  const withSource=valid.map(zone=>({...zone,preferredSensorId:'sensor-a'}));
+  const update=async (id:string,items:NamedFloorZone[])=>{
+    assert.equal('error' in await replace(action(id,(await changed.read()).revision,items,clean.planId,clean.floorId)),false);
+    return (await changed.read()).zones;
+  };
+  assert.deepEqual(await update('prefer',withSource),withSource);
+  assert.deepEqual(await update('legacy',valid),withSource);
+  assert.deepEqual(await update('clear',valid.map(zone=>({...zone,preferredSensorId:null}))),valid);
   await changed.runtime.stop();
   reading.footprint=previous;await publish();
   assert.deepEqual(await (await start('zones-resumed')).read(),stored);

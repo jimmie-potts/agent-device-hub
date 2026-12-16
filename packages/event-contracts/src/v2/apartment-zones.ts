@@ -2,6 +2,7 @@ import type {Message} from './index.js';
 import {defineFamily} from './registry.js';
 
 export type NamedFloorZone = {
+  preferredSensorId?: string | null;
   id: string; name: string; roomId: string; start: [number, number]; end: [number, number];
 };
 type ZoneSet = {planId: string; floorId: string; zones: NamedFloorZone[]};
@@ -26,4 +27,6 @@ function checkZones(message: Message): string | undefined {
 export const apartmentZoneFamilies = [
   defineFamily('apartment-zones', 'state', 'org.bunny.apartment-zones.updated', checkZones),
   defineFamily('apartment-zones-set', 'command', 'org.bunny.apartment-zones.set.requested', checkZones),
+  defineFamily('apartment-zones', 'state', 'org.bunny.apartment-zones.updated', checkZones, '2.1'),
+  defineFamily('apartment-zones-set', 'command', 'org.bunny.apartment-zones.set.requested', checkZones, '2.1'),
 ] as const;

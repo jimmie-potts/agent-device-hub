@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import type {NamedFloorZone} from '@jimmie-potts/event-contracts/v2/families';
 import {syntheticApartmentArtwork} from '../../dist/tests/fixtures/apartment.js';
 import {furnishedFixture} from './apartment-fixture.ts';
-import {sharedZones,replaceZone,sameZones,zoneTracking,zoneNameError} from '../src/apartment-zones.ts';
+import {sharedZones,replaceZone,matchesLegacyZone,sameZones,zoneTracking,zoneNameError} from '../src/apartment-zones.ts';
 
 const model=furnishedFixture(syntheticApartmentArtwork().image);
 const zones:NamedFloorZone[]=Array.from({length:5},(_,i)=>({
@@ -38,4 +38,13 @@ void test('one named zone can change while all other IDs and shapes stay intact'
   assert.deepEqual(cleared,zones.slice(1));
   assert.deepEqual(replaceZone(cleared,first.id,first),[...cleared,first]);
   assert.equal(first.name,'Spot 0');
+});
+
+void test('a preferred sensor changes shared confirmation but does not revive a matching browser import',()=>{
+  const saved={...first,name:'Couch',preferredSensorId:'sensor-a'};
+  const local={roomId:first.roomId,start:first.start,end:first.end};
+  assert.equal(sameZones([saved],[{...saved,preferredSensorId:null}]),false);
+  assert.equal(matchesLegacyZone(saved,'Couch',local),true);
+  assert.equal(matchesLegacyZone(saved,'Couch',{...local,end:[1,2]}),false);
+  assert.equal(matchesLegacyZone(saved,'Other',local),false);
 });

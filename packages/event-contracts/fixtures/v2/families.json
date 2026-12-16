@@ -1199,6 +1199,41 @@
     "revision": 1
   }
 },
+ "apartment-zones-preferred": {
+  "specversion": "1.0",
+  "bunnyprofile": "2.0",
+  "id": "msg-apartment-zones-preferred",
+  "source": "bunny/core",
+  "type": "org.bunny.apartment-zones.updated",
+  "subject": "apartment",
+  "time": "2026-10-06T12:00:00.000Z",
+  "kind": "state",
+  "datacontenttype": "application/json",
+  "dataschema": "https://bunny.invalid/events/apartment-zones/2.1",
+  "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "data": {
+   "id": "apartment",
+   "revision": 1,
+   "planId": "sample-plan",
+   "floorId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "zones": [
+    {
+     "id": "window",
+     "name": "Window",
+     "roomId": "studio",
+     "start": [
+      1,
+      1
+     ],
+     "end": [
+      2,
+      2
+     ],
+     "preferredSensorId": "sensor-b"
+    }
+   ]
+  }
+ },
  "apartment-zones": {
   "specversion": "1.0",
   "bunnyprofile": "2.0",
@@ -1218,6 +1253,42 @@
    "floorId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
    "zones": [{"id":"sample","name":"Sample","roomId":"studio","start":[1,1],"end":[2,2]}]
   }
+ },
+ "apartment-zones-set-preferred": {
+  "specversion": "1.0",
+  "bunnyprofile": "2.0",
+  "id": "msg-apartment-zones-set-preferred",
+  "source": "bunny/core",
+  "type": "org.bunny.apartment-zones.set.requested",
+  "subject": "apartment",
+  "time": "2026-10-06T12:00:00.000Z",
+  "kind": "command",
+  "datacontenttype": "application/json",
+  "dataschema": "https://bunny.invalid/events/apartment-zones-set/2.1",
+  "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "data": {
+   "requestId": "zones-request",
+   "expectedRevision": 0,
+   "planId": "sample-plan",
+   "floorId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "zones": [
+    {
+     "id": "window",
+     "name": "Window",
+     "roomId": "studio",
+     "start": [
+      1,
+      1
+     ],
+     "end": [
+      2,
+      2
+     ],
+     "preferredSensorId": "sensor-b"
+    }
+   ]
+  },
+  "expiresat": "2026-10-06T12:00:05.000Z"
  },
  "apartment-zones-set": {
   "specversion": "1.0",

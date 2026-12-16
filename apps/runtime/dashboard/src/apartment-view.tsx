@@ -8,7 +8,7 @@ import type {DashboardConnection} from './connection.ts';
 import type {LightingDevice} from './lighting.ts';
 import {roomBinding,roomObservation} from './room-bindings.ts';
 import type {RuntimeCopy} from './runtime-feeds.ts';
-import {apartmentPresence,combinedApartmentPoint} from './apartment-presence.ts';
+import {apartmentPresence,liveApartmentPresence} from './apartment-presence.ts';
 import {ApartmentPresenceView} from './apartment-presence-view.tsx';
 import {ApartmentSensorTools,ApartmentZoneOverlays,applyZoneProjection,useApartmentSensorLayer} from './apartment-sensor-layer.tsx';
 import './apartment-view.css';
@@ -54,20 +54,19 @@ function ApartmentInspection({connection,connected,model,layout,layoutLive,devic
   const [cutaway,setCutaway]=useState(true),[failed,setFailed]=useState(false),[artStatus,setArtStatus]=useState<ReadonlyMap<string,ArtStatus>>(new Map());
   const canvas=useRef<HTMLCanvasElement>(null),marks=useRef<HTMLDivElement>(null),presenceMarks=useRef<HTMLDivElement>(null),renderer=useRef<ApartmentRenderer|undefined>(undefined);
   const zoneMarks=useRef<HTMLDivElement>(null);
-  const presence=useMemo(()=>apartmentPresence(model,copies,connected),[model,copies,connected]);
-  const [expiredAtMs,expirePresence]=useState(0);
-  const sensorLayer=useApartmentSensorLayer(model,presence,room,id=>{
+  const reported=useMemo(()=>apartmentPresence(model,copies,connected),[model,copies,connected]);
+  const [expiredThrough,expirePresence]=useState(0);
+  const live=useMemo(()=>liveApartmentPresence(model,reported,Date.now(),expiredThrough),[model,reported,expiredThrough]);
+  const {presence,expiresAtMs}=live;
+  useEffect(()=>{
+    if(expiresAtMs===undefined)return;
+    const timer=window.setTimeout(()=>{expirePresence(expiresAtMs);},Math.max(0,expiresAtMs-Math.max(expiredThrough,Date.now())));
+    return ()=>{window.clearTimeout(timer);};
+  },[expiresAtMs,expiredThrough]);
+  const sensorLayer=useApartmentSensorLayer(model,live,room,id=>{
     setRoom(id);setSelected(null);setView('overhead');
   },{connection,connected,copies});
-  const candidate=useMemo(()=>sensorLayer.enabled?undefined:combinedApartmentPoint(model,presence,Date.now()),
-    [model,presence,sensorLayer.enabled]);
-  const combined=candidate?.expiresAtMs===expiredAtMs?undefined:candidate;
-  const combinedExpiry=combined?.expiresAtMs;
-  useEffect(()=>{
-    if(combinedExpiry===undefined)return;
-    const timer=window.setTimeout(()=>{expirePresence(combinedExpiry);},Math.max(0,combinedExpiry-Date.now()));
-    return ()=>{window.clearTimeout(timer);};
-  },[combinedExpiry]);
+  const {combined}=sensorLayer;
   const roomNames=new Map(layout.rooms.map(r=>[r.id,r.name]));
   const roomName=(id:string):string=>roomNames.get(id)??(model.rooms.some(r=>r.id===id)?'Unlisted room '+String(model.rooms.findIndex(r=>r.id===id)+1):'Unlisted room');
   const fixtures:FixtureView[]=model.objects.filter(item=>item.kind==='fixture').map((fixture,i)=>({fixture,number:i+1,roomName:roomName(fixture.roomId),

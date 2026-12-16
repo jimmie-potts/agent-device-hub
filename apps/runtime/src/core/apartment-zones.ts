@@ -15,7 +15,8 @@ type Admission = {
   end(command: Edit): void;
 };
 function draft(data: ApartmentZonesRecord): StateDraft {
-  return {type:'org.bunny.apartment-zones.updated', subject:'apartment', dataschema:'https://bunny.invalid/events/apartment-zones/2.0', data};
+  const version = data.zones.some(zone => zone.preferredSensorId !== undefined) ? '2.1' : '2.0';
+  return {type:'org.bunny.apartment-zones.updated', subject:'apartment', dataschema:'https://bunny.invalid/events/apartment-zones/'+version, data};
 }
 
 function fits(model: ApartmentModel, {zones}: ApartmentZonesSetRequest | ApartmentZonesRecord): boolean {
@@ -86,7 +87,7 @@ export class ApartmentZonesPart implements CorePart {
     command = {...command, data: structuredClone(command.data)};
     try {
       await core.ready;
-      const {planId, floorId, expectedRevision, zones} = command.data;
+      const {planId, floorId, expectedRevision} = command.data;
       let model: ApartmentModel;
       try { model = await this.#plan(); }
       catch (error) { return errorBody(apartmentErrorCode(error)); }
@@ -96,7 +97,14 @@ export class ApartmentZonesPart implements CorePart {
       const result = await core.transaction(tx => {
         if (!this.#write) return errorBody('unavailable');
         if (Date.parse(command.expiresat ?? '') <= tx.atMs) return errorBody('expired');
-        if (this.#current(command.data).revision !== expectedRevision) return errorBody('revision-conflict');
+        const current = this.#current(command.data);
+        if (current.revision !== expectedRevision) return errorBody('revision-conflict');
+        // Older editors omit this field on redraw. Only an explicit null clears a retained preference.
+        const zones = command.data.zones.map(({preferredSensorId, ...zone}) => {
+          const preferred = preferredSensorId === undefined
+            ? current.zones.find(item => item.id === zone.id)?.preferredSensorId : preferredSensorId;
+          return preferred != null ? {...zone, preferredSensorId:preferred} : zone;
+        });
         const record: ApartmentZonesRecord = {id:'apartment', planId, floorId, revision:tx.revision(), zones};
         if (Number(this.#write.run(planId + ':' + floorId, JSON.stringify(record)).changes) !== 1) throw new Error('zone commit refused');
         tx.add('bunny.state.apartment-zones.apartment', {kind:'state', ...draft(record)}, {parent:command});
