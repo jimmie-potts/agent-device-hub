@@ -1,0 +1,63 @@
+import {spawnSync} from 'node:child_process';
+import {join} from 'node:path';
+import {setTimeout as wait} from 'node:timers/promises';
+
+type Coverage = 'observing' | 'published' | 'degraded';
+type Process = {pid: string; parent: string; name: string};
+
+/** Only advisory. The observer owns its title. No title or process identity authorizes a lifecycle event. */
+export function desktopCoverage(table: string, application: string, native: string): Coverage {
+  const rows: Process[] = [];
+  for (const line of table.split('\n')) {
+    const row = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/u.exec(line);
+    if (!row) continue;
+    const [, pid, parent, state, name] = row;
+    if (pid !== undefined && parent !== undefined && state !== undefined && name !== undefined && !state.includes('Z')) rows.push({pid, parent, name});
+  }
+  const apps = rows.filter(row => row.name === application);
+  const [app] = apps;
+  if (!app || apps.length !== 1) return 'degraded';
+  const direct = rows.filter(row => row.parent === app.pid);
+  const observers = direct.filter(row => row.name.startsWith('Bunny'));
+  const [observer] = observers;
+  if (!observer || observers.length !== 1) return 'degraded';
+  // The bundled bin/codex shim execs CodexCLI.app. A direct native server can also indicate a bypass.
+  const binary = join(native, '../../CodexCLI.app/Contents/MacOS/codex');
+  const isNative = (row: Process) => row.name === native || row.name === binary;
+  if (direct.some(isNative) || rows.filter(row => row.parent === observer.pid && isNative(row)).length !== 1) return 'degraded';
+  if (observer.name === 'BunnyObserving') return 'observing';
+  if (observer.name === 'BunnyPublished') return 'published';
+  return 'degraded';
+}
+
+export type DesktopLaunch = {
+  bundle: string; application: string; native: string; selection?: Record<string, string>;
+};
+
+function activate({bundle, selection}: DesktopLaunch): boolean {
+  // LaunchServices arbitrates simultaneous clicks and activates a running singleton. Never use -n or force a quit.
+  const options = Object.entries(selection ?? {}).flatMap(([key, value]) => ['--env', key + '=' + value]);
+  return spawnSync('/usr/bin/open', [...options, '-a', bundle], {stdio: 'ignore', timeout: 5000}).status === 0;
+}
+
+function inspect({application, native}: DesktopLaunch): Coverage {
+  // comm deliberately excludes arguments. Discard the snapshot after this check.
+  const ps = spawnSync('/bin/ps', ['-ww', '-ax', '-o', 'pid=,ppid=,state=,comm='],
+    {encoding: 'utf8', timeout: 1000, maxBuffer: 2 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore']});
+  return ps.status === 0 ? desktopCoverage(ps.stdout, application, native) : 'degraded';
+}
+
+/** A launch request accepted by macOS says nothing about the observer or delivery. */
+export async function checkDesktop(target: DesktopLaunch, open: boolean,
+  host = {activate, inspect, pause: () => wait(250), now: () => performance.now()}):
+  Promise<{launch: 'not-requested' | 'accepted' | 'unavailable'; coverage: Coverage}> {
+  if (open && !host.activate(target)) return {launch: 'unavailable', coverage: 'degraded'};
+  const launch = open ? 'accepted' : 'not-requested';
+  if (target.selection === undefined) return {launch, coverage: 'degraded'};
+  const deadline = host.now() + 6000;
+  for (;;) {
+    const coverage = host.inspect(target);
+    if (!open || coverage !== 'degraded' || host.now() >= deadline) return {launch, coverage};
+    await host.pause();
+  }
+}

@@ -20,6 +20,41 @@ void test('the Mac launcher enrolls updated Codex bundles and preserves normal l
     native: process.env.BUNNY_CODEX_NATIVE, producer: process.env.BUNNY_CODEX_RECEIPT_PRODUCER,
   }));\n`, {mode: 0o700});
   const producer = join(root, 'absent-producer.json');
+  // Never register or open a synthetic duplicate of Codex in LaunchServices.
+  const stub = join(root, 'launch-services.mjs');
+  await writeFile(stub, `import child from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+import {strict as assert} from 'node:assert';
+import {join} from 'node:path';
+const original = child.spawnSync;
+const [, launcher, mode, bundle, producer] = process.argv;
+const selected = process.env.EXPECT_OBSERVER === 'yes';
+const native = join(bundle, 'Contents/Resources/codex-cli/bin/codex');
+let activations = 0;
+child.spawnSync = (file, args, options) => {
+  if (file === '/usr/libexec/PlistBuddy') return original(file, args, options);
+  if (file === '/usr/bin/open') {
+    assert.equal(++activations, 1);
+    assert.deepEqual(args.slice(-2), ['-a', bundle]);
+    if (selected) {
+      const env = args.slice(0, -2).filter((_, index) => index % 2 === 1);
+      assert.equal(env.length, 5);
+      assert.ok(env.includes('CODEX_CLI_PATH=' + join(launcher, '../codex-observer.mjs')));
+      assert.ok(env.includes('CODEX_APP_SERVER_FORCE_CLI=1'));
+      assert.ok(env.includes('BUNNY_CODEX_NATIVE=' + native));
+      assert.ok(env.includes('BUNNY_CODEX_RECEIPT_PRODUCER=' + producer));
+      assert.ok(env.some(value => value.startsWith('PATH=')));
+    } else assert.equal(args.length, 2);
+    return {status: 0};
+  }
+  assert.equal(file, '/bin/ps');
+  assert.equal(args.at(-1), 'pid=,ppid=,state=,comm=');
+  assert.equal(activations, mode === '--dock' ? 1 : 0);
+  return {status: 0, stdout: ['11 1 S ' + join(bundle, 'Contents/MacOS/Synthetic'),
+    '12 11 S BunnyPublished', '13 12 S ' + native].join('\\n')};
+};
+syncBuiltinESMExports();
+`);
   for (const [version, build, cli] of [['26.1027.30824', '22943', '0.166.0-alpha.5.1'],
     ['26.1027.51404', '23880', '0.166.0-alpha.5.1'], ['27.1.0', '30000', '1.0.0']]) {
     await writeFile(join(nativeDir, 'codex'), `#!/bin/sh\nprintf '%s\\n' 'codex-cli ${cli}'\n`, {mode: 0o700});
@@ -34,6 +69,17 @@ void test('the Mac launcher enrolls updated Codex bundles and preserves normal l
       assert.equal(check.status, selected ? 0 : 2);
       assert.deepEqual(JSON.parse(check.stdout), {status: selected ? 'observer-ready' : 'observer-unavailable', bundleId,
         desktop: version, build, native: selected ? `codex-cli ${cli}` : '', compatibility: 'checked-per-action', installedAcceptance: false});
+      const inspected = spawnSync(process.execPath, [LAUNCHER, '--status', bundle, producer], {env, encoding: 'utf8', timeout: 5000});
+      assert.equal(inspected.status, 0);
+      assert.deepEqual(JSON.parse(inspected.stdout), {launch: 'not-requested', coverage: 'degraded'});
+      assert.equal(inspected.stderr, '');
+      if (version === '27.1.0') {
+        const result = spawnSync(process.execPath, ['--import', stub, LAUNCHER, '--dock', bundle, producer], {
+          env: {...env, EXPECT_OBSERVER: selected ? 'yes' : 'no'}, encoding: 'utf8', timeout: 5000,
+        });
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout), {launch: 'accepted', coverage: selected ? 'published' : 'degraded'});
+      }
       const launched = spawnSync(process.execPath, [LAUNCHER, bundle, producer], {env, encoding: 'utf8', timeout: 5000});
       assert.equal(launched.status, 0);
       assert.deepEqual(JSON.parse(launched.stdout), selected
