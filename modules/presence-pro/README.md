@@ -166,7 +166,10 @@ publication in flight. On overflow the oldest pending batch is lost.
 successful publish, including rejected publications. A sequence hole also
 reveals missing intermediate batches downstream. A publish cannot prove a
 core commit. Loss at the end of a stream may remain invisible. Do not fill
-gaps or infer vacancy. There is no replay queue.
+gaps or infer vacancy. There is no replay queue. Each unit logs its first
+lost batch immediately, then summarizes further losses once per minute and
+at shutdown. The summary counts batches and carries the latest registry
+code. The history counter measures individual readings.
 
 History size depends on the unit's reporting rate and how many callbacks
 arrive together. The disposable runtime test measures the serialized bytes

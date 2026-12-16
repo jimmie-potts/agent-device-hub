@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
-import {Outcome, recordLog, type ModuleContext} from '@jimmie-potts/sdk';
+import type {ErrorCode} from '@jimmie-potts/event-contracts/v2';
+import {DiagnosticEpisodes, Outcome, SdkError, fullDisk, recordLog, type ModuleContext} from '@jimmie-potts/sdk';
 import {signalChannels, type PresenceConfig, type SensorConfig, type SignalChannel} from './configuration.js';
 import {known, unknown, SIGNAL_BATCH_SIZE, SIGNAL_SCHEMA, SIGNAL_TYPE, SIGNAL_UNITS,
   type SignalBatch, type SignalReading, type SignalUnit} from './contracts.js';
@@ -25,6 +26,7 @@ export class SignalWriter {
   readonly #config: SensorConfig;
   readonly #runId = randomUUID();
   readonly #channels: Map<number, SignalChannel>;
+  readonly #losses: DiagnosticEpisodes;
   readonly #seen = new Set<number>();
   readonly #pending: SignalBatch[] = [];
   #connection = 0;
@@ -35,7 +37,17 @@ export class SignalWriter {
   constructor(context: ModuleContext<PresenceConfig>, config: SensorConfig) {
     this.#context = context;
     this.#config = config;
+    this.#losses = new DiagnosticEpisodes((delay, action) => context.scheduler.after(delay, action), (kind, fields) => {
+      if (kind === 'loss' || kind === 'summary') recordLog(context.log, 'operation.failed', {
+        'bunny.operation': 'feed', 'bunny.outcome': Outcome.failed, 'bunny.device.id': config.id, ...fields,
+      });
+    });
     this.#channels = new Map(signalChannels(config).map(channel => [channel.binding.key, channel]));
+  }
+
+  #lost(count: number, code: ErrorCode): void {
+    this.#dropped += count;
+    this.#losses.loss({'bunny.code': code});
   }
 
   begin(): void {
@@ -68,7 +80,7 @@ export class SignalWriter {
       sequence: ++this.#sequence, event, receivedAtMs, dropped: 0, readings: [],
     };
     if (this.#pending.length === MAX_PENDING_BATCHES) {
-      this.#dropped += this.#pending.shift()?.readings.length ?? 0;
+      this.#lost(this.#pending.shift()?.readings.length ?? 0, 'capacity');
     }
     this.#pending.push(batch);
     // Group synchronous arrivals, then remove the batch before awaiting publication.
@@ -84,13 +96,15 @@ export class SignalWriter {
         await this.#context.sdk.publish(`bunny.event.presence-signals.${batch.sensorId}`, {
           kind: 'occurrence', type: SIGNAL_TYPE, subject: batch.sensorId, dataschema: SIGNAL_SCHEMA, data: batch,
         });
-      } catch {
-        this.#dropped += batch.dropped + batch.readings.length;
-        recordLog(this.#context.log, 'operation.failed', {'bunny.operation': 'storage', 'bunny.outcome': Outcome.failed, 'bunny.code': 'unavailable'});
+      } catch (error) {
+        this.#lost(batch.dropped + batch.readings.length, error instanceof SdkError ? error.body.error.code : fullDisk(error) ? 'capacity' : 'unavailable');
       }
     }
     this.#writing = undefined;
   }
 
-  async flush(): Promise<void> { await this.#writing; }
+  async stop(): Promise<void> {
+    await this.#writing;
+    this.#losses.close({});
+  }
 }

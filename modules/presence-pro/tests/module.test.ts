@@ -3,8 +3,9 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
-import {InProcessBus, type BunnyModule} from '@jimmie-potts/sdk';
-import {ModuleHarness} from '@jimmie-potts/sdk/testing';
+import {errorBody} from '@jimmie-potts/event-contracts/v2';
+import {InProcessBus, SdkError, type BunnyModule} from '@jimmie-potts/sdk';
+import {checkModuleRecord, ModuleHarness} from '@jimmie-potts/sdk/testing';
 import {FAMILY, type PresenceObservation, type SignalBatch, type SignalReading} from '../src/contracts.js';
 import {CONNECT_LIMIT_MS, createPresenceModule} from '../src/module.js';
 import {NativeFault, type NativeCallbacks, type NativeFactory} from '../src/native.js';
@@ -119,13 +120,25 @@ void test('silent attempts are disposed at 5s, one reconnect timer backs off to 
 });
 void test('restart never restores occupancy or axes, revisions increase, and changed calibration starts unknown', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'presence-restart-')); t.after(() => rm(directory, {recursive: true, force: true}));
-  const firstWorld = new World(); const first = await hosted(t, firstWorld, directory); await firstWorld.advance(0);
+  const firstWorld = new World(); const first = await hosted(t, firstWorld, directory);
+  const signals: SignalBatch[] = [];
+  const watch = (reader: typeof first.reader) => reader.subscribe<SignalBatch>('bunny.event.presence-signals.presence-a', message => {
+    signals.push(message.data);
+  });
+  await watch(first.reader); await firstWorld.advance(0);
+  const initial = signals[0]; assert.ok(initial);
+  signals.length = 0;
   const revision = firstWorld.current().revision; await first.stop();
   const secondWorld = new World(); const section = structuredClone(SYNTHETIC_SECTION);
   const changed = section.sensors[0]?.calibration; assert.ok(changed); changed.revision = 2; changed.tx = 5;
   const second = await hosted(t, secondWorld, directory, section);
+  await watch(second.reader);
   assert.equal(secondWorld.current().occupancy.value, 'unknown'); assert.equal(secondWorld.current().targets[0]?.rawMm.x.status, 'unknown');
   assert.ok(secondWorld.current().revision > revision); await secondWorld.advance(0);
+  const restarted = signals[0]; assert.ok(restarted);
+  assert.notEqual(restarted.runId, initial.runId);
+  assert.deepEqual([restarted.sequence, restarted.connection, restarted.event], [1, 1, 'readings']);
+  assert.ok(restarted.readings.length > 0 && restarted.readings.every(item => item.possiblyCached));
   assert.deepEqual(secondWorld.current().targets[0]?.apartmentMeters, {status: 'known', value: {x: 7, z: 2}});
   assert.deepEqual(secondWorld.current().targets[0]?.calibrationRevision, {status: 'known', value: 2}); await second.stop();
 });
@@ -233,7 +246,7 @@ void test('optional typed reports distinguish missing, invalid and false, with a
 
 void test('a blocked and then rejected publish exposes a gap, bounds backlog and isolates the other Pro', async t => {
   const world = new World();
-  const {reader} = await hosted(t, world);
+  const {reader, host} = await hosted(t, world);
   const batches: SignalBatch[] = [];
   await reader.subscribe<SignalBatch>('bunny.event.presence-signals.*', message => { batches.push(message.data); });
   await world.advance(0);
@@ -254,8 +267,13 @@ void test('a blocked and then rejected publish exposes a gap, bounds backlog and
   b.callback.report({key: 1, value: false});
   await flush();
   const other = batches.at(-1);
+  const failures = () => host.logs.filter(item => item.event === 'operation.failed');
+  const immediate = failures();
   gate.resolve();
   await flush();
+  assert.equal(immediate.length, 1);
+  assert.equal(immediate[0]?.fields['bunny.code'], 'capacity');
+  assert.equal(immediate[0]?.fields['bunny.device.id'], a.id);
   assert.equal(other?.sensorId, b.id);
   assert.equal(other?.dropped, 0);
   const own = batches.filter(item => item.sensorId === a.id);
@@ -265,4 +283,40 @@ void test('a blocked and then rejected publish exposes a gap, bounds backlog and
   assert.equal(recovered[0]?.dropped, 65);
   assert.equal(recovered.flatMap(batch => batch.readings).length, 236);
   assert.equal(world.current().targets[0]?.rawMm.x.status, 'known');
+});
+
+void test('repeated refusal reports the SDK code once, summarizes losses and excludes private details', async t => {
+  const world = new World();
+  const {host, stop} = await hosted(t, world);
+  await world.advance(0);
+  const a = world.sessions[0]; assert.ok(a);
+  world.beforePublish = key => {
+    if (key === 'bunny.event.presence-signals.presence-a') throw new SdkError(errorBody('forbidden', {detail: 'private-fixture'}));
+    return Promise.resolve();
+  };
+  const fail = async () => {
+    a.callback.report({key: 13, value: true});
+    await flush();
+  };
+  const failures = () => host.logs.filter(item => item.event === 'operation.failed');
+  for (let i = 0; i < 10; i++) await fail();
+  assert.equal(failures().length, 1);
+  assert.equal(failures()[0]?.fields['bunny.code'], 'forbidden');
+  await world.advance(59_999);
+  assert.equal(failures().length, 1);
+  await world.advance(1);
+  assert.equal(failures().length, 2);
+  assert.equal(failures()[1]?.fields['bunny.attempt_count'], 9);
+  await fail(); await fail();
+  await stop();
+  assert.equal(failures().length, 4);
+  assert.equal(failures().at(-1)?.fields['bunny.attempt_count'], 1);
+  for (const item of failures()) {
+    assert.equal(checkModuleRecord('presence-pro', item), undefined);
+    assert.equal(item.fields['bunny.code'], 'forbidden');
+    assert.equal(item.fields['bunny.device.id'], a.id);
+    assert.doesNotMatch(JSON.stringify(item), /private-fixture|readings|possiblyCached/);
+  }
+  await world.advance(60_000);
+  assert.equal(failures().length, 4);
 });

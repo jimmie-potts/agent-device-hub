@@ -44,7 +44,7 @@ class Owner {
   async stop(): Promise<void> {
     this.#stopped = true;
     for (const sensor of this.#sensors) this.#retire(sensor);
-    await Promise.all([this.#write, ...this.#sensors.map(sensor => sensor.signals.flush())]);
+    await Promise.all([this.#write, ...this.#sensors.map(sensor => sensor.signals.stop())]);
   }
   #retire(sensor: Sensor): void {
     sensor.generation += 1;
