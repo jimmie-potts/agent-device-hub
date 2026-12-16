@@ -321,7 +321,7 @@ export class ModuleHost {
       const root = this.#options.stateDir;
       const location = join(root, 'modules', 'core.sqlite');
       try {
-        if (!boundCores?.has(core.module)) {
+        if (boundCores?.has(core.module) !== true) {
           await freshModule(root, CORE_MODULE);
           mkdirSync(join(root, 'modules'), {recursive: true, mode: 0o700});
           this.#lease = await takeLock(location, AbortSignal.timeout(LEASE_WAIT_MS));
