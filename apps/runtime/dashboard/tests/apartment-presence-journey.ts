@@ -58,6 +58,11 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
   await writeFile(join(folder,'active.json'),JSON.stringify(model),{mode:0o600});
   await writeFile(join(folder,'assets',image.id+'.png'),bytes,{mode:0o600});
   const report=(id:string,key:number,value:number|string|boolean|null,missing=false):void=>world.presence.act({device:'presence-pro',action:'report',id,key,value,missing});
+  const refreshSeparate=():void=>{
+    for(const id of ['presence-a','presence-b']){
+      report(id,2,1000);report(id,3,2000);
+    }
+  };
   const source=(id:string,action:'offline'|'online'):void=>world.presence.act({device:'presence-pro',action,id});
   const capture=async(page:Page,name:string,section=false):Promise<void>=>{
     if(process.env.DASHBOARD_RECEIPTS===undefined)return;
@@ -81,7 +86,7 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     const layer=apartment.getByRole('button',{name:'Sensors',exact:true});
     await layer.waitFor();
     assert.equal(await layer.getAttribute('aria-pressed'),'true');
-    await apartment.getByRole('button',{name:'Both',exact:true,pressed:true}).waitFor();
+    await apartment.getByRole('button',{name:'Auto',exact:true,pressed:true}).waitFor();
     await layer.click();
     assert.equal(await layer.getAttribute('aria-pressed'),'false');
     assert.equal(await panel(page).count(),0);
@@ -95,7 +100,10 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     await combined.waitFor({state:'visible'});
     assert.equal(await marker(page).count(),1);
     await capture(page,'presence-combined.png');
+    refreshOverlap();
     await layer.click();
+    await combined.waitFor({state:'visible'});
+    await apartment.getByRole('button',{name:'Both',exact:true}).click();
     assert.equal(await combined.count(),0);
     await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]:not([hidden])').length===2);
     await apartment.getByRole('button',{name:'Overhead',exact:true}).click();
@@ -108,7 +116,7 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     refreshOverlap();
     await combined.waitFor({state:'visible'});
     await combined.waitFor({state:'hidden'});
-    report('presence-b',3,2000);
+    refreshSeparate();
     await openSensorLayer(page);
     const view=panel(page),studio=view.locator('[data-presence-room=studio]'),reading=view.locator('[data-presence-room=reading]');
     await studio.locator('strong').getByText('Studio · occupied',{exact:true}).waitFor();
@@ -124,9 +132,13 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     await frame.selectOption({label:'Studio'});
     await apartment.getByRole('button',{name:'Draw Couch',exact:true}).click();
     await apartment.locator('canvas[data-camera=overhead]').waitFor();
+    const preferred=apartment.getByRole('combobox',{name:'Preferred sensor'});
+    await preferred.selectOption({label:'Pro 1'});
+    refreshSeparate();
     const target=page.locator('[data-presence-marker]:visible').filter({hasText:'1·1'});
     const floor=apartment.getByRole('button',{name:'Pick floor corners',exact:true});
     await floor.scrollIntoViewIfNeeded();
+    await target.waitFor();
     const box=await target.boundingBox();assert.ok(box,'the source point is visible in the overhead editor');
     const x=box.x+box.width/2,y=box.y+box.height/2;
     await page.mouse.click(x-8,y-8);await page.mouse.click(x-8,y-8);
@@ -135,16 +147,19 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     const retry=await target.boundingBox();assert.ok(retry);
     await page.mouse.click(retry.x+retry.width/2+8,retry.y+retry.height/2+8);
     await apartment.getByRole('button',{name:'Save zone',exact:true}).click();
+    refreshSeparate();
     const couch=apartment.locator('[data-zone-status=couch]');
     await couch.getByText('Tracked point',{exact:true}).waitFor();
     await apartment.getByRole('button',{name:'Pro 2',exact:true}).click();
     await couch.getByText('No tracked point',{exact:true}).waitFor();
     await apartment.getByRole('button',{name:'Both',exact:true}).click();
     await apartment.getByRole('button',{name:'Edit Couch',exact:true}).click();
+    assert.equal(await preferred.inputValue(),'presence-a');
     await apartment.getByRole('button',{name:'Cancel',exact:true}).click();
     await couch.getByText('Tracked point',{exact:true}).waitFor();
     await apartment.getByRole('button',{name:'Draw Kitchen work area',exact:true}).click();
     await floor.scrollIntoViewIfNeeded();
+    refreshSeparate();await target.waitFor();
     const kitchenBox=await target.boundingBox();assert.ok(kitchenBox);
     const kitchenX=kitchenBox.x+kitchenBox.width/2,kitchenY=kitchenBox.y+kitchenBox.height/2;
     await page.mouse.click(kitchenX-23,kitchenY+12);await page.mouse.click(kitchenX-11,kitchenY+24);
@@ -154,6 +169,7 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
       await apartment.getByRole('button',{name:'Add zone',exact:true}).click();
       await apartment.getByRole('textbox',{name:'Zone name'}).fill(name);
       await floor.scrollIntoViewIfNeeded();
+      refreshSeparate();await target.waitFor();
       const dot=await target.boundingBox();assert.ok(dot);
       const left=dot.x+dot.width/2-20-index*14,top=dot.y+dot.height/2-25;
       await page.mouse.click(left,top);await page.mouse.click(left+10,top+10);
@@ -193,19 +209,32 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     assert.equal(await apartment.getByRole('region',{name:'Sensor layer'}).count(),0);
     assert.equal(await apartment.locator('[data-floor-zone]').count(),0);
     await openSensorLayer(page);
+    refreshSeparate();
+    await apartment.getByRole('button',{name:'Auto',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]').length===1&&
+      document.querySelector('[data-presence-marker]')?.textContent==='1·1');
+    await couch.getByText('Tracked point',{exact:true}).waitFor();
+    await apartment.getByRole('button',{name:'Both',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]').length===2);
     const sensorA=view.locator('[data-presence-sensor=presence-a]');await sensorA.locator('summary').click();
     await sensorA.getByText(/Approximate device-reported position X 4.00 m, Z 2.00 m/).waitFor();
     assert.match(await sensorA.innerText(),/Active last report received .*; X .*; Y /);
     const lastReport=await studio.innerText();
-    await page.clock.install();await page.clock.fastForward(120_000);
+    await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]').length===0);
+    await couch.getByText('Position unavailable',{exact:true}).waitFor();
+    await sensorA.getByText(/Last-known position expired/).waitFor();
     assert.equal(await studio.innerText(),lastReport,'silence does not turn connected reports unknown');
-    assert.equal(await marker(page).count(),2);
+    refreshSeparate();
+    await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]').length===2);
     report('presence-b',1,false);await studio.getByText('Sources disagree',{exact:false}).waitFor();
     assert.equal(await studio.getAttribute('data-occupancy'),'occupied');
     report('presence-a',1,false);await studio.locator('strong').getByText('Studio · vacant',{exact:true}).waitFor();
-    assert.equal(await marker(page).count(),2,'positions never infer room occupancy');
+    assert.equal(await marker(page).count(),0,'a vacant source cannot keep its position');
+    report('presence-a',1,true);report('presence-b',1,true);refreshSeparate();
+    await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]').length===2);
     report('presence-a',5,true);await sensorA.locator('summary').getByText(/held/).waitFor();
-    await page.locator('[data-presence-marker][data-held=true]').waitFor();
+    await sensorA.getByText(/Position held/).waitFor();
+    assert.equal(await marker(page).count(),1);
     report('presence-a',5,null,true);await sensorA.locator('summary').getByText(/hold unknown/).waitFor();
     await page.locator('[data-presence-marker][data-held=unknown]').waitFor();
     report('presence-a',8,15);await sensorA.getByText(/No usable calibrated point reported/).waitFor();
@@ -226,19 +255,25 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     await sensorA.locator('summary').getByText(/Last-known connection: connected.*Last-known hold unknown/).waitFor();
     await sensorA.getByText(/Last-known source status: connected/).waitFor();
     await capture(page,'presence-last-known.png',true);
-    releaseStream();await feed(page,'connected');
+    releaseStream();await feed(page,'connected');refreshSeparate();
     await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]').length===2);
     source('presence-a','offline');await sensorA.locator('summary').getByText(/disconnected/).waitFor();
     await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]').length===1);
+    report('presence-b',1,false);
+    await studio.locator('strong').getByText('Studio · unknown',{exact:true}).waitFor();
     assert.equal(await studio.getAttribute('data-occupancy'),'unknown','one vacant plus one disconnected is unknown');
     source('presence-b','offline');await reading.locator('strong').getByText('Reading room · unknown',{exact:true}).waitFor();
     assert.equal(await page.locator('[data-presence-marker]').count(),0);
     source('presence-a','online');source('presence-b','online');
+    await sensorA.locator('summary').getByText(/· connected/).waitFor();
+    report('presence-b',1,true);refreshSeparate();
     await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]').length===2);
+    refreshSeparate();
     await frame.selectOption({label:'Reading room'});
     await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]:not([hidden])').length===1);
     assert.equal(await view.locator('[data-presence-room=studio]').count(),0);
     run.step('Restore the apartment after restart');
+    report('presence-a',1,false);report('presence-b',1,false);
     await world.restart();
     const reloaded=await reload();
     assert.equal(reloaded?.status(),200,'the restarted runtime serves the dashboard document');
@@ -263,6 +298,10 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
       const desktopButton=(name:string)=>apartment.getByRole('button',{name,exact:true});
       const input=other.getByRole('textbox',{name:'Zone name'});
       await mobileButton('Edit Reading chair').waitFor();
+      await mobileButton('Edit Couch').tap();
+      assert.equal(await other.getByRole('combobox',{name:'Preferred sensor'}).inputValue(),'presence-a');
+      await mobileButton('Cancel').tap();
+      await other.getByRole('combobox',{name:'Frame the apartment or a room'}).selectOption('');
       assert.equal(await other.locator('[data-zone-status]').count(),5);
       await other.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth);
       const mobileFrame=other.getByRole('combobox',{name:'Frame the apartment or a room'});
@@ -323,6 +362,8 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
       assert.deepEqual(sent.slice(baseline),Array(7).fill('/api/v2/commands/apartment-zones-set'));
     }finally{await run.closeContext(mobile);}
 
+    report('presence-a',1,true);report('presence-b',1,true);refreshSeparate();
+    await apartment.getByRole('button',{name:'Both',exact:true}).click();
     await frame.selectOption({label:'Reading room'});
     await page.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]:not([hidden])').length===1);
     assert.equal(await studio.count(),0,'the restored Reading room frame hides the Studio');
@@ -332,7 +373,7 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     const fallbackSent=changes(fallback);await fallback.goto(world.url+'/#/rooms');await feed(fallback,'connected');
     await fallback.getByText('3D rendering is unavailable. The fixture list and lighting controls remain available.',{exact:true}).waitFor();
     await fallback.getByText('Sensor details',{exact:true}).click();
-    await panel(fallback).getByText('Studio · vacant',{exact:true}).waitFor();
+    await panel(fallback).getByText('Studio · occupied',{exact:true}).waitFor();
     assert.equal(fallbackSent.length,0);await fallback.close();assert.deepEqual(errors,[]);
     run.step('Expire an overlap across a wall-clock correction');
     const clockPage=await desktop.newPage();
@@ -365,6 +406,12 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     const toggle=phone.getByRole('button',{name:'Sensors',exact:true});
     await toggle.waitFor();
     assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+    await phone.getByRole('button',{name:'Auto',exact:true,pressed:true}).waitFor();
+    refreshSeparate();
+    await phone.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]').length===1&&
+      document.querySelector('[data-presence-marker]')?.textContent==='1·1');
+    await phone.getByRole('button',{name:'Both',exact:true}).tap();
+    refreshSeparate();
     await phone.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]:not([hidden])').length===2);
     await toggle.tap();
     assert.equal(await toggle.getAttribute('aria-pressed'),'false');
@@ -374,7 +421,8 @@ export async function apartmentPresenceJourney(run: Journey, world: World):Promi
     assert.equal(await toggle.getAttribute('aria-pressed'),'true');
     await phone.getByText('Sensor details',{exact:true}).tap();
     await phone.getByRole('button',{name:'Edit Console',exact:true}).waitFor();
-    await panel(phone).getByText('Studio · vacant',{exact:true}).waitFor();
+    await panel(phone).getByText('Studio · occupied',{exact:true}).waitFor();
+    refreshSeparate();
     await phone.waitForFunction(()=>document.querySelectorAll('[data-presence-marker]:not([hidden])').length===2);
     await panel(phone).locator('[data-presence-sensor=presence-b] summary').tap();
     await panel(phone).getByText(/Approximate device-reported position X 6.00 m, Z 2.00 m/).waitFor();

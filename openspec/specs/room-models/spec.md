@@ -95,13 +95,16 @@ meters and remain approximate anonymous source slots, with held/unknown-hold
 and last scalar receipt evidence.
 Coordinates SHALL NOT establish room occupancy, person identity, measured height,
 source freshness or physical precision. Connected silence SHALL preserve reports
-without a TTL or interpolated motion. The renderer SHALL neither acquire sensor
+without a TTL or interpolated motion. Live markers and tracking SHALL require
+both finite axis receipts no older than five seconds, expiring at five seconds
+from the earlier receipt even during silence. Future, missing, known held and
+vacant positions SHALL be ineligible. Retain last-known evidence. The renderer SHALL neither acquire sensor
 data nor recalibrate, change prepared geometry or send commands.
 
 #### Scenario: Connected reports and overlapping sources
 
 - **WHEN** the layer is visible and mapped sources report occupied, vacant or unknown and optional approximate points
-- **THEN** the apartment shows the combined reported room state and makes each source's receipt and hold limitations available, without fusing slots or summing overlapping counts
+- **THEN** the apartment shows the combined reported room state and makes each source's receipt and hold limitations available, without assigning identities or summing overlapping counts
 
 #### Scenario: Source or SDK loss
 
@@ -120,7 +123,12 @@ data nor recalibrate, change prepared geometry or send commands.
 
 ### Requirement: Optional Rooms sensor zone layer
 
-The apartment SHALL show Sensors with both sources selected on open and reload. It SHALL support operator-named floor rectangles shared by authenticated clients for the active plan. It SHALL distinguish tracked, absent and unavailable positions under the selected sensor filter without changing reported occupancy.
+The apartment SHALL show Sensors in Auto with both sources available on open and reload. It SHALL support operator-named floor rectangles shared by authenticated clients for the active plan. It SHALL distinguish tracked, absent and unavailable positions under the selected sensor filter without changing reported occupancy.
+
+#### Scenario: Set location priority
+
+- **WHEN** an operator selects or clears a preferred source for a zone
+- **THEN** the shared edit follows the same plan, geometry and revision rules as its rectangle
 
 #### Scenario: Default layer on desktop and phone
 
@@ -165,7 +173,7 @@ The apartment SHALL show Sensors with both sources selected on open and reload. 
 
 ### Requirement: Approximate combined presence dot
 
-With the Sensors layer hidden, the apartment SHALL display a single anonymous
+In Auto or with the Sensors layer hidden, the apartment SHALL display a single anonymous
 dot at the midpoint of two compatible source points. Each of the two connected
 Pros SHALL have one usable calibrated point in the same uniquely mapped room.
 The inputs SHALL pass the distance and receipt-time limits for this view.
@@ -187,3 +195,14 @@ limits. It SHALL NOT establish identity, occupancy or measured accuracy.
 
 - **WHEN** the operator opens the Sensors layer during compatible overlap
 - **THEN** the individual source filters replace the combined dot with the selected source points and closing the layer restores any eligible combined dot
+
+#### Scenario: Automatic selection
+
+- **WHEN** Auto has one current position from each source
+- **THEN** it SHALL average a compatible pair first, otherwise use a uniquely preferred source in its matching zone, keeping ambiguous choices separate
+- **AND** it SHALL preserve multiple slots and fall back to a single remaining usable point, using the displayed positions for tracking
+
+#### Scenario: Silent coordinates
+
+- **WHEN** one axis expires without another message or only the other axis refreshes
+- **THEN** its position SHALL leave the map and tracking cues while the reported occupancy and dated details remain available

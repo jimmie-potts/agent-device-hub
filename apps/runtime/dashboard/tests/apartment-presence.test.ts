@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {known, unknown, type PresenceObservation} from '@jimmie-potts/presence-pro/contracts';
-import {apartmentPresence,combinedApartmentPoint} from '../src/apartment-presence.ts';
+import type {NamedFloorZone} from '@jimmie-potts/event-contracts/v2/families';
+import {automaticPoints,zoneTracking} from '../src/apartment-zones.ts';
+import {apartmentPresence,combinedApartmentPoint,liveApartmentPresence} from '../src/apartment-presence.ts';
 import type {RuntimeCopy} from '../src/runtime-feeds.ts';
 import {furnishedFixture} from './apartment-fixture.ts';
 
@@ -117,4 +119,44 @@ void test('the midpoint cannot map through a notch in the same room',()=>{
   const view=apartmentPresence(concave,[copy(points)],true);
   assert.equal(view.points.length,2);
   assert.equal(combinedApartmentPoint(concave,view,1800),undefined);
+});
+
+void test('display expiry follows the oldest axis and preserves last-known reports and occupancy',()=>{
+  const a=presenceRecord(),target=a.targets[0];assert.ok(target);
+  const raw=project([a]);
+  assert.equal(liveApartmentPresence(model,raw,6299).expiresAtMs,6300);
+  assert.equal(liveApartmentPresence(model,raw,4000,6300).presence.points.length,0);
+  const expired=liveApartmentPresence(model,raw,6300);
+  assert.equal(expired.presence.points.length,0);
+  assert.match(expired.presence.sensors[0]?.slots[0]?.reason??'',/last-known/i);
+  assert.equal(expired.presence.rooms.get('studio')?.value,'occupied');
+  assert.equal(raw.points.length,1);
+  for(const xReceivedAtMs of [known(1300),known(6301),unknown(),known(NaN)]){
+    const next=project([{...a,revision:9,targets:[{...target,rawMm:{...target.rawMm,xReceivedAtMs,yReceivedAtMs:known(6200)}}]}]);
+    assert.equal(liveApartmentPresence(model,next,6300).presence.points.length,0);
+  }
+  for(const record of [{...a,held:{...a.held,value:known(true)}},{...a,occupancy:{...a.occupancy,value:'vacant' as const}}]){
+    assert.equal(liveApartmentPresence(model,project([record]),1800).presence.points.length,0);
+  }
+});
+
+void test('Auto averages first and limits preference to an unambiguous disagreement',()=>{
+  const a=positioned(presenceRecord(),3.5), b=presenceRecord('presence-b');
+  const zone={roomId:'studio',name:'North',id:'north',start:[3.9,1],end:[4.2,3],preferredSensorId:b.sensorId} satisfies NamedFloorZone;
+  const live=liveApartmentPresence(model,project([a,b]),1800);
+  assert.equal(live.expiresAtMs,3800);
+  assert.deepEqual(live.combined?.position,[3.75,.04,2]);
+  assert.equal(zoneTracking(zone,[live.combined],live.presence.sensors),'none');
+  const far=positioned(a,2);
+  const view=project([b,far]);
+  assert.deepEqual(automaticPoints(view.points,[zone]).map(p=>p.sensorId),[b.sensorId]);
+  assert.equal(automaticPoints(view.points,[]).length,2);
+  assert.equal(automaticPoints(view.points,[zone,{...zone,preferredSensorId:a.sensorId}]).length,2);
+  assert.equal(automaticPoints(view.points,[zone,{...zone,preferredSensorId:a.sensorId,start:[1,1],end:[3,3]}]).length,2);
+  const target=far.targets[0];assert.ok(target);
+  const multi=project([{...far,targets:[target,{...target,slot:2}]},b]);
+  assert.equal(automaticPoints(multi.points,[zone]).length,3);
+  assert.equal(automaticPoints(multi.points.slice(0,2),[zone]).length,2);
+  const fallback=liveApartmentPresence(model,project([far,{...b,held:{...b.held,value:known(true)}}]),1800);
+  assert.deepEqual(automaticPoints(fallback.presence.points,[zone]).map(p=>p.sensorId),[a.sensorId]);
 });

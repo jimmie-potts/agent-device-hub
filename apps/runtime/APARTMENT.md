@@ -8,7 +8,7 @@ fictional apartment.
 
 ## Shared floor zones
 
-Rooms opens with **Sensors** on and **Both** selected. Choose **Add zone**.
+Rooms opens with **Sensors** on and **Auto** selected. Choose **Add zone**.
 If you hid the sensor layer, turn it back on first. Enter a name and pick
 two opposite corners in the overhead view. In **Whole apartment**, the first
 corner selects the room. If the corner lies on a shared edge, select the room
@@ -136,11 +136,22 @@ The existing room-model/1.0 files continue to work alongside the apartment.
 
 The [Presence Pro pilot definition](../../docs/presence-pro-interface.md) describes
 the saved sensor transform and approximate device-reported positions.
-The map initially shows each Pro’s available points. Select **Pro 1** or **Pro 2**
-to inspect one source, or **Both** to compare them. Expand **Sensor details**
-for the reports. Turn **Sensors** off to see one anonymous midpoint when each
-Pro supplies one compatible point in the same room. The midpoint is a display
-estimate of overlap. It disappears when the reports expire or disagree.
+**Auto** averages one point from each Pro when they are within 65 cm and both
+points and their midpoint fall unambiguously in one room. All four coordinate
+receipts must be less than 2.5 seconds old and within 1.2 seconds of one another.
+
+Choose **Edit** beside a zone, select **Preferred sensor** and save. If two
+single points disagree, Auto uses a Pro whose point falls inside a zone that
+prefers it. A tie, conflicting choices or multiple live slots leave the points
+separate. A lone usable point can still appear. The zone's tracking cue follows
+the displayed point. Select **No preference** to clear a choice.
+
+Use **Pro 1**, **Pro 2** or **Both** to inspect individual points. Live points
+disappear when either coordinate reaches five seconds old or the source
+reports a hold, vacancy or disconnection. **Sensor details** retains the
+available reports and receipt times. Reported occupancy is independent of
+marker expiry. With **Sensors** off, only a compatible midpoint can appear.
+These estimates do not identify anyone.
 
 ## Publish when the runtime is stopped
 
