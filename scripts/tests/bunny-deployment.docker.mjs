@@ -43,6 +43,10 @@ try {
   const result=await deployBatch(request,{root,run:docker,qualification});assert.equal(result.outcome,'succeeded');
   const after=await selected({project},docker);assert.equal(after.Image,targetImage);assert.notEqual(after.Id,before.Id);
   const record=JSON.parse(await readFile(join(root,project+'.records',request.id+'.json'),'utf8'));assert.ok(record.writerReleasedAt);
+  assert.equal(record.historyPreparation.image,targetImage);
+  assert.equal(record.historyPreparation.candidate,candidate);
+  assert.equal(record.historyPreparation.manifestSha256,record.backupIdentity.manifestSha256);
+  assert.equal(record.historyPreparation.history,true);
   assert.equal(record.replacementCompose,join(root,request.id+'.compose.json'));
   assert.deepEqual(after.Mounts.filter(m=>m.Type==='volume').map(m=>m.Name).sort(),volumes.slice().sort());
   await operate({command:'stop',project,compose},docker);
@@ -90,7 +94,7 @@ try {
   assert.equal(returned.Config.Labels['com.docker.compose.project.config_files'],returnRecord.replacementCompose);
   assert.equal(await docker(['exec',returned.Id,'node','-e',"console.log(require('node:fs').readFileSync('/var/lib/bunny/deployment-test.txt','utf8'))"]),'candidate latest data');
   completed=true;process.stdout.write(JSON.stringify({schema:'bunny-batch-disposable/1.0',project,outcome:'passed',previousRevision,candidate,
-    checks:['stopped-backup','exact-image','preserved-volumes','health','trusted-browser-sign-in-check-logout','private-release-record','previous-core-runtime-copy-reopen','failed-client-stops-replacement','latest-data-preserved','real-process-kill-after-create','unfinished-manual-start-refusal','explicit-unfinished-operation-reconciliation','explicit-compatible-image-return-preserves-latest-data','chained-replacement-compose'],
+    checks:['stopped-backup','verified-history','exact-image','preserved-volumes','health','trusted-browser-sign-in-check-logout','private-release-record','previous-core-runtime-copy-reopen','failed-client-stops-replacement','latest-data-preserved','real-process-kill-after-create','unfinished-manual-start-refusal','explicit-unfinished-operation-reconciliation','explicit-compatible-image-return-preserves-latest-data','chained-replacement-compose'],
     recovery:'qualified-disposable-core-only',hostedQualification:'synthetic-injected-only'})+'\n');
 } finally {
   const info=await selected({project},docker);

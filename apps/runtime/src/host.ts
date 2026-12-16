@@ -4,6 +4,7 @@
 // failures: under policy A, a module turns them into outcomes and an `unavailable` device state. Only an error that
 // escapes a module, thrown, rejected or a start that outlasts its deadline, stops that module, through its
 // participant's close, and health shows it unhealthy; the others keep working.
+import {dirname, join} from 'node:path';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {Ajv2020} from 'ajv/dist/2020.js';
 import type {DatabaseSync} from 'node:sqlite';
@@ -244,6 +245,14 @@ const stopped = (): SdkError => new SdkError(errorBody('invalid-state', {detail:
 
 /** The module the runtime hosts as the core (Hub #831), with the source `bunny/core`; every other module is `bunny/modules/<name>`. */
 export const CORE_MODULE = 'core';
+
+// Only the runtime host knows the database location before SQLite opens.
+// Keep it bound to this module start, including through SDK test wrappers.
+// Standalone SDK test kits supply their own databases and paths.
+const coreLocations = new WeakMap<AbortSignal, () => string>();
+export function hostedCoreLocation(signal: AbortSignal): string | undefined {
+  return coreLocations.get(signal)?.();
+}
 /** A module's source on the bus. */
 export const sourceOf = (name: string): string => name === CORE_MODULE ? 'bunny/core' : `bunny/modules/${name}`;
 
@@ -414,6 +423,9 @@ export class ModuleHost {
     slot.participant = participant;
     this.#bySource.set(participant.source, slot);
     const context = this.#context(slot, participant);
+    if (slot.name === CORE_MODULE) {
+      coreLocations.set(context.signal, () => join(dirname(context.files()), 'core.sqlite'));
+    }
     const {startTimeoutMs} = this.#options;
     const outcome = await this.#within(running.run(slot.flow, () => attempt(() => slot.module.start(context))), startTimeoutMs);
     // A handler may have failed the module meanwhile, or the runtime may be stopping.

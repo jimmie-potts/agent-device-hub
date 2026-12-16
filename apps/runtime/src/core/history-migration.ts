@@ -35,7 +35,7 @@ export class PreparationCapacity extends Error {
 function prepare(db: DatabaseSync, folder: string) {
   if (!hasHistory(db)) return {built: 0, history: false};
   const missing = missingHistoryIndexes(db);
-  if (!missing.length) return {built: 0, history: true};
+  if (missing.length === 0) return {built: 0, history: true};
   const rows = Number(db.prepare('SELECT count(*) AS n FROM core_history').get()?.n);
   const budget = historyBudget(rows);
   // With SQLite temp_store=MEMORY, sort pages count against process memory.
@@ -46,7 +46,7 @@ function prepare(db: DatabaseSync, folder: string) {
   db.exec('PRAGMA temp_store = MEMORY; BEGIN IMMEDIATE');
   try {
     for (const sql of missing) db.exec(sql);
-    if (missingHistoryIndexes(db).length) throw new HistoryPreparationRequired();
+    if (missingHistoryIndexes(db).length !== 0) throw new HistoryPreparationRequired();
     db.exec('COMMIT');
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK');
@@ -58,8 +58,8 @@ function prepare(db: DatabaseSync, folder: string) {
 function validFiles(file: string): void {
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const info = lstatSync(file + suffix, {throwIfNoEntry: false});
-    if (!info && suffix) continue;
-    if (!info?.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
+    if (info === undefined && suffix !== '') continue;
+    if (info === undefined || !info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
       throw new HistoryPreparationRequired();
     }
   }

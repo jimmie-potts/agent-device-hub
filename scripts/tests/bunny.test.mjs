@@ -562,3 +562,25 @@ for(const [name,mutate] of [
 test('actual hosted adapter refuses unavailable ancestry comparison despite authentic-looking green jobs',async t=>{
   const f=await hostedAdapterFixture(t);f.failComparison();await assert.rejects(f.invoke());assert.equal(f.calls.download.length,0);assert.equal(f.calls.docker.length,0);
 });
+
+test('explicit preparation uses the selected stopped image, state and a separate read-only archive', async () => {
+  const f = fixture();
+  const args = ['prepare-history', 'snapshot', '--project', 'synthetic', '--archive-volume', 'archive'];
+  assert.throws(() => parse(args.slice(0, 4)));
+  const run = async command => {
+    if (!command.includes('worker-prepare-history')) return f.run(command);
+    f.calls.push(command);
+    return JSON.stringify({operation: 'prepare-history', status: 'complete', history: true, built: 0,
+      manifestSha256: 'a'.repeat(64), image, candidate: revision, durationMs: 1});
+  };
+  const result = await operate(parse(args), run);
+  assert.equal(result.built, 0);
+  const worker = f.calls.find(a => a.includes('worker-prepare-history'));
+  assert.ok(worker.includes('type=volume,source=state,target=/var/lib/bunny'));
+  assert.ok(worker.includes('type=volume,source=archive,target=/backup,readonly'));
+  assert.equal(worker[worker.indexOf('--entrypoint') + 2], image);
+  assert.ok(!f.calls.some(a => ['stop','start','rm'].includes(a[0])));
+  f.info.State = {Running: true, Status: 'running', Pid: 42};
+  await assert.rejects(operate(parse(args), run));
+  assert.equal(f.calls.filter(a => a.includes('worker-prepare-history')).length, 1);
+});

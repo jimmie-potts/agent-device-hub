@@ -46,7 +46,7 @@ import type {ArtCatalogRead} from './art-catalog.js';
 import type {ModeParticipant} from './mode-participants.js';
 import type {Operation} from './operations.js';
 import {Tracker, type Action, type ActionAnswer, type CoreActions, type CoreOperatorActions, type Tracked} from './tracker.js';
-import {CORE_MODULE} from '../host.js';
+import {CORE_MODULE, hostedCoreLocation} from '../host.js';
 import {StorageLifecycle, type StorageAccess} from './storage-lifecycle.js';
 import {Backoff} from './backoff.js';
 import {LIFECYCLE_TYPE} from './schemas.js';
@@ -489,6 +489,7 @@ class Core {
     // A start that fails leaves the handlers waiting on the first attempt to fail with it, not an unhandled rejection.
     this.#initialAttempt.catch(() => {});
     this.#store = new CoreStore({
+      location: () => hostedCoreLocation(context.signal),
       get database() { return context.database(); }, clock: context.clock, consumers,
       // Archive admission evidence stays specific to Codex Desktop conversations, and lapses when the module stops confirming it.
       archived: (identity, ancestors) => [identity, ...ancestors].some(item => {

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {it, type TestContext} from 'node:test';
 import {createCoreModule, startRuntime} from '../src/index.js';
@@ -70,8 +69,8 @@ void it('an index with a matching name and wrong expression is neither trusted n
   try {assert.equal(check.prepare('PRAGMA index_info(core_history_time)').get()?.name, 'subject');} finally {check.close();}
 });
 
-for (const phase of ['during', 'committed']) {
-  void it(`a killed preparation (${phase}) rechecks the WAL and does only missing work`, async context => {
+for (const phase of ['during', 'committed', 'failed verification']) {
+  void it(`an interrupted preparation (${phase}) rechecks the WAL and does only missing work`, async context => {
     const root = await prior(context);
     const db = openModuleDatabase(root, 'core');
     try {db.exec('DROP INDEX core_history_filter');} finally {db.close();}
@@ -79,18 +78,24 @@ for (const phase of ['during', 'committed']) {
       import {DatabaseSync} from 'node:sqlite';
       const [url, root, phase] = process.argv.slice(1);
       const {prepareHistoryIndexes} = await import(url);
+      const {default: assert} = await import('node:assert/strict');
       const exec = DatabaseSync.prototype.exec;
       let indexing = false;
       DatabaseSync.prototype.exec = function(sql) {
         exec.call(this, sql);
         if (sql.startsWith('CREATE INDEX core_history_')) indexing = true;
-        if (indexing && (phase === 'during' || sql === 'COMMIT')) process.kill(process.pid, 'SIGKILL');
+        if (!indexing) return;
+        if (phase === 'failed verification') {
+          if (sql === 'COMMIT') exec.call(this, 'DROP INDEX core_history_time');
+        } else if (phase === 'during' || sql === 'COMMIT') process.kill(process.pid, 'SIGKILL');
       };
-      await prepareHistoryIndexes(root);`;
+      if (phase === 'failed verification') await assert.rejects(prepareHistoryIndexes(root), /prepare-history/);
+      else await prepareHistoryIndexes(root);`;
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', child, '--',
       new URL('../src/core/history-migration.js', import.meta.url).href, root, phase], {encoding: 'utf8'});
-    assert.equal(result.signal, 'SIGKILL', result.stderr);
-    assert.equal((await prepareHistoryIndexes(root)).built, phase === 'during' ? 2 : 0);
+    if (phase === 'failed verification') assert.equal(result.status, 0, result.stderr);
+    else assert.equal(result.signal, 'SIGKILL', result.stderr);
+    assert.equal((await prepareHistoryIndexes(root)).built, phase === 'during' ? 2 : phase === 'committed' ? 0 : 1);
     const checked = openModuleDatabase(root, 'core');
     try {
       assert.equal(checked.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok');
@@ -99,13 +104,20 @@ for (const phase of ['during', 'committed']) {
   });
 }
 
-void it('losing an index after commit fails verification and releases the lease', async context => {
+void it('an unbound runtime never opens SQLite while a stopped owner holds the lease', async context => {
   const root = await prior(context);
-  const exec = DatabaseSync.prototype.exec;
-  const effect = context.mock.method(DatabaseSync.prototype, 'exec', function(this: DatabaseSync, sql: string) {
-    exec.call(this, sql);
-    if (sql === 'COMMIT') exec.call(this, 'DROP INDEX core_history_time');
-  });
-  try {await assert.rejects(prepareHistoryIndexes(root), HistoryPreparationRequired);} finally {effect.mock.restore();}
-  assert.equal((await prepareHistoryIndexes(root)).built, 1);
+  const lock = await takeLock(join(root, 'modules', 'core.sqlite'), AbortSignal.abort());
+  let opened = false;
+  const core = createCoreModule();
+  const module = {...core, start: (ctx: Parameters<typeof core.start>[0]) => core.start({...ctx, database: () => {
+    opened = true;
+    return ctx.database();
+  }})};
+  try {
+    const runtime = await startRuntime({modules: [module], stateDir: root, port: 0, log: () => {}, onCoreFailure: () => {}});
+    try {
+      assert.notEqual(runtime.health().modules[0]?.state, 'running');
+      assert.equal(opened, false);
+    } finally {await runtime.stop();}
+  } finally {lock.release();}
 });

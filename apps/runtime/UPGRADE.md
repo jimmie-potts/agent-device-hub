@@ -109,47 +109,74 @@ uncertain with its reservation kept, and resends nothing.
 
 ## History read indexes
 
-This change also applies to the Mac container. Keep the existing stopped
-backup and single-writer checks. On first start with a prior history table,
-the runtime prepares five indexes under the core lease before the modules
-start. The worker opens the private store exclusively and closes it before
-the core opens its connection. The watchdog remains active. A new store
-creates the same indexes with its empty tables.
+Prepare retained history in the stopped upgrade window. The five indexes cover
+time, sequence with time, kind and source, and three session keys of at most
+128 bytes each. The core checks the actual definitions. A conflicting name
+or expression needs investigation. Never drop an index by hand to clear a
+refusal.
 
-The indexes cover time, sequence with time, kind and source, and each of
-the three session keys. The session indexes omit keys longer than the
-128-byte ASCII identifier limit. No fact, origin, sequence or open span
-is rewritten. SQLite maintains the indexes on subsequent writes.
+The [Mac batch](../../docs/bunny-container.md#prepare-history-before-activation)
+performs this step after backup. For a standalone runtime or a retained WSL
+forward upgrade, stop all writers and restart actors, hold the installation
+lock where applicable and verify the latest backup including any WAL. From
+the selected, built release with its pinned Node 24, run the following
+command with the absolute private state directory from the plan.
 
-Allow space for the indexes and their WAL as well as the stopped backup.
-Use a conservative planning allowance of 2 KiB per existing history row
-in addition to the backup. Use the completed backup or an existing
-assessment to estimate the row count. Check the actual free space and
-container memory before rollout. The worker sorts in memory to keep
-index sorts off the Mac's 256 MiB temporary mount. The allowance is an
-estimate for the measured shapes. On 2.11 million synthetic rows with
-three 128-byte session keys per row, peak extra disk was 2.08 GB including
-the WAL, process RSS reached 660 MB and startup took 11.4 seconds.
-The Mac batch's existing readiness deadline still applies.
+```sh
+node apps/runtime/bin/prepare-history.mjs "$BUNNY_STATE_DIRECTORY"
+```
 
-The worker creates the indexes in one transaction. If the disk fills,
-the transaction rolls back. The core stays running with its lease and
-refuses durable work. Once the backoff expires, a session sync or a
-valid lifecycle observation can retry the migration in the worker.
-While the store is closed, inbox-only syncs, inbox and history tools,
-notice acknowledgments and inbox actions return `unavailable`. They do not
-trigger a retry. A sync that includes other families can still reopen the
-store, even if it also asks for the inbox.
-An open connection alone cannot establish readiness. The core completes
-startup recovery under the lease before admitting ordinary transactions
-and retained reads. A failed recovery step resumes after backoff. The
-sessions tool returns `unavailable` until then. Pending actions resume
-their deadline timers without resending commands. The core restores configured display
-targets and retires stale capture state. Other migration failures refuse startup.
-Preserve the store and any WAL, resolve the storage fault and follow
-the owning operator procedure. SQLite recovers an interrupted commit.
-Existing indexes need no rebuild on restart.
-Keep recovery eligibility separate from this forward assessment.
+Require exit zero and a `prepare-history` result with `status` set to
+`complete`. Keep the result private. The command takes the core lease,
+builds missing indexes in one transaction and reopens the database to
+verify them before releasing the lease. A repeat on prepared history
+reports `built` equal to zero. A fresh installation without a core database
+uses normal empty initialization. Do not point maintenance at an empty
+directory. An existing core database without a history table initializes
+that table on first use.
+
+### Plan space and downtime
+
+Account for the existing store and WAL and a separate verified stopped
+backup, including its own validation scratch. The preparation process
+checks remaining state space after backup. Allow 16 MiB plus 2 KiB per
+history row for new indexes and WAL. Allow 128 MiB plus 384 bytes per row
+of available memory for the process and SQLite's in-memory sort. Leave
+8 MiB free in the worker's temporary directory. The container gives it a
+64 MiB temporary mount. These are planning reserves for measured shapes.
+Use the current row count or an upper estimate in the forward assessment.
+Allow about one second per 150,000 rows for sorting, plus backup,
+verification and normal startup. A slower disk or larger records can
+extend that window. Keep the normal watchdog and startup deadline.
+
+On a disposable Linux ARM64 store with 2,110,001 rows and three 128-byte
+session keys per occurrence, backup took 13.3 seconds and preparation took
+6.9 seconds including the backup comparison. The core file and its backup
+each occupied 1.35 GB before preparation. Sampling every 10 ms showed a
+peak of 4.72 GB including the core backup and WAL, with 2.01 GB extra for
+preparation. Peak resident memory in the worker was 439 MiB. No temporary
+mount use appeared in the samples. The prepared core restarted in 13 ms
+with the 10-second lag check active. These figures exclude unrelated
+module stores and client checks.
+
+### Recover from a refusal
+
+A failure before commit rolls back the transaction. After interruption a
+commit can be present even if the operator lacks a receipt. Keep the
+latest database and all sidecars together. Verify the actual release,
+writer state and backup, resolve the capacity or ownership problem, then
+make an explicit new attempt under the same procedure. SQLite recovers
+the WAL and the core checks what remains. Never infer success from a
+missing reply. A failure after activation needs the owning operator's
+identity check and reconciliation first.
+
+The previous admission worker and request-triggered index retry are gone.
+A normal restart checks the schema. Populated, unprepared history refuses
+core startup with `unavailable`. A sync, read or command cannot run the
+sort. Ordinary capacity failures on an initialized or fresh store still
+use the core's backoff and serialized recovery. Pending deadlines resume
+without resending commands. The earlier origin backfill below still applies
+to stores that predate the fact log.
 
 ## Core history fact log
 
@@ -1358,6 +1385,11 @@ backup before stopping. These commands refuse links rather than follow an
 unqualified external store. An unknown layout needs qualification, not an
 exclusion. Credential and read-token files remain at their pinned external
 paths; recovery does not replace them with archived values.
+
+For forward selection with a retained core database, run
+[History read indexes](#history-read-indexes) from the verified target
+after the backup, while still holding the operation lock. Stop here on a
+refusal or missing result. Keep the previous selection and latest state.
 
 Publish the verified target through an atomic replacement of the owned `current`
 link. Verify the exact previous and target releases again. Verify a recovery

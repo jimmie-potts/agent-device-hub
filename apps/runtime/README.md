@@ -2706,6 +2706,12 @@ has sequence 4001, request `GET /api/v2/history?kind=outcome&beforeSeq=4001`
 or call `core_history` with `{"kind":"outcome","beforeSeq":4001}`.
 Clients that used to omit the limit for a complete result must now page.
 
+Prepare retained history [while the writer is stopped](UPGRADE.md#history-read-indexes)
+before upgrading. This applies to the CLI, embedded runtime and simulation
+when they reuse an existing state directory. The Mac operator prepares
+the stopped store during a forward batch. A new store initializes its
+own empty indexes. A reader cannot prepare an old store.
+
 The core uses [history indexes](UPGRADE.md#history-read-indexes) and
 yields between batches of up to 1,024 candidate keys. An interrupted
 search or one still scanning after its four-second budget returns
