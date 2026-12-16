@@ -37,21 +37,36 @@ function contains(zone: NamedFloorZone, x: number, z: number): boolean {
   return x > zone.start[0] && x < zone.end[0] && z > zone.start[1] && z < zone.end[1];
 }
 
-/** A fresh receipt bounds a location only. Even a single active slot is not evidence of a single human. */
-export function supported(config: ActivityConfig, map: ApartmentZonesRecord, sensors: readonly PresenceObservation[], now: number,
-  since: number): Support[] {
+/** Only the current contributions and their finite expiry boundaries. No coordinate history. */
+export type ObservationWindow = {deadlines: number[]; at: (time: number) => Support[]};
+
+/** A fresh receipt bounds location only. A single active slot does not establish a single human. */
+export function observations(config: ActivityConfig, map: ApartmentZonesRecord, sensors: readonly PresenceObservation[], now: number,
+  since: number, editedAt: ReadonlyMap<string, number>): ObservationWindow {
   const zones = map.zones.filter(zone => config.areas.some(selection => selection.zoneId === zone.id));
-  const observations = new Map<string, Contribution[]>(), ambiguous = new Set<string>();
+  const contributions = new Map<string, Contribution[]>(), blockedUntil = new Map<string, number>();
+  const deadlines = new Set<number>();
+  const usable = (zone: NamedFloorZone, at: number, latest: number): boolean => {
+    if (!Number.isSafeInteger(at) || !Number.isSafeInteger(latest) || at < since || latest > now ||
+      at <= (editedAt.get(zone.id) ?? -1) || at + POSITION_LIFETIME_MS <= now) return false;
+    deadlines.add(at + POSITION_LIFETIME_MS);
+    return true;
+  };
+  const block = (zone: NamedFloorZone, at: number) => {
+    blockedUntil.set(zone.id, Math.max(blockedUntil.get(zone.id) ?? 0, at + POSITION_LIFETIME_MS));
+  };
+  const targets = sensors.map(sensor => ({sensorId: sensor.sensorId, channels: sensor.targets
+    .filter(target => target.active.value.status === 'known' && target.active.value.value)
+    .map(target => 'target-' + String(target.slot))}));
   for (const sensor of sensors) {
     if (sensor.connection !== 'connected' || sensor.held.value.status !== 'known' || sensor.held.value.value) continue;
-    const add = (zone: NamedFloorZone, channel: string, at: number, latest: number, occupied: boolean, calibrationRevision: number | null) => {
-      if (at < since || latest > now || !Number.isSafeInteger(at) || !Number.isSafeInteger(latest) || at + POSITION_LIFETIME_MS <= now) return;
-      const items = observations.get(zone.id) ?? [];
+    const add = (zone: NamedFloorZone, channel: string, at: number, occupied: boolean, calibrationRevision: number | null) => {
+      const items = contributions.get(zone.id) ?? [];
       items.push({until: at + POSITION_LIFETIME_MS, occupied, point: calibrationRevision !== null, source: {
         channel, sensorId: sensor.sensorId, revision: sensor.revision, mappingRevision: sensor.mappingRevision,
         calibrationRevision, receivedAtMs: at, firstReceivedAtMs: at, firstRevision: sensor.revision,
       }});
-      observations.set(zone.id, items);
+      contributions.set(zone.id, items);
     };
     for (const selection of config.areas) {
       const zone = zones.find(item => item.id === selection.zoneId);
@@ -60,9 +75,10 @@ export function supported(config: ActivityConfig, map: ApartmentZonesRecord, sen
         if (report.sensorId !== sensor.sensorId) continue;
         const stock = sensor.zones.find(item => item.id === report.zoneId && item.roomId === zone.roomId);
         if (!stock || stock.value === 'unknown' || stock.receivedAtMs.status !== 'known') continue;
-        if (stock.receivedAtMs.value < since || stock.receivedAtMs.value > now || stock.receivedAtMs.value + POSITION_LIFETIME_MS <= now) continue;
-        if (sensor.occupancy.value === 'vacant' && stock.value === 'occupied') { ambiguous.add(zone.id); continue; }
-        add(zone, 'zone-' + stock.id, stock.receivedAtMs.value, stock.receivedAtMs.value, stock.value === 'occupied', null);
+        const at = stock.receivedAtMs.value;
+        if (!usable(zone, at, at)) continue;
+        if (sensor.occupancy.value === 'vacant' && stock.value === 'occupied') block(zone, at);
+        else add(zone, 'zone-' + stock.id, at, stock.value === 'occupied', null);
       }
     }
     if (sensor.occupancy.value !== 'occupied') continue;
@@ -74,27 +90,32 @@ export function supported(config: ActivityConfig, map: ApartmentZonesRecord, sen
       const {x: right, z: forward} = target.apartmentMeters.value;
       const hits = zones.filter(zone => contains(zone, right, forward));
       const at = Math.min(x.value, y.value), latest = Math.max(x.value, y.value);
-      if (at < since || latest > now || at + POSITION_LIFETIME_MS <= now) continue;
-      if (hits.length > 1) for (const zone of hits) ambiguous.add(zone.id);
-      else if (hits[0]) add(hits[0], 'target-' + String(target.slot), at, latest, true, target.calibrationRevision.value);
+      for (const zone of hits) {
+        if (!usable(zone, at, latest)) continue;
+        if (hits.length > 1) block(zone, at);
+        else add(zone, 'target-' + String(target.slot), at, true, target.calibrationRevision.value);
+      }
     }
   }
-  const results: Support[] = [];
-  for (const {zoneId, area} of config.areas) {
-    const values = observations.get(zoneId), initial = values?.[0];
-    if (!values || values.length > 16 || !initial || ambiguous.has(zoneId) || values.some(item => item.occupied !== initial.occupied)) continue;
-    const sources = values.map(item => item.source).sort((a, b) => a.sensorId === b.sensorId ? a.channel.localeCompare(b.channel) : a.sensorId.localeCompare(b.sensorId));
-    // Keep the ambiguity bit, never the position of an unselected target.
-    const ambiguousTargets = sensors.some(sensor => {
-      const active = sensor.targets.filter(target => target.active.value.status === 'known' && target.active.value.value);
-      return active.length > 1 || active.some(target => !sources.some(source => source.sensorId === sensor.sensorId &&
-        source.channel === 'target-' + String(target.slot)));
-    });
-    const areaZones = config.areas.filter(selection => selection.area === area).map(selection => selection.zoneId);
-    results.push({location: {area, zoneId}, occupancy: initial.occupied ? 'occupied' : 'vacant', posture: 'unknown', association: 'anonymous',
-      basis: sources.length > 1 ? 'combined' : initial.point ? 'point' : 'stock-zone',
-      until: Math.min(...values.map(item => item.until)),
-      evidence: {sources, areaZones, ambiguousTargets, zoneRevision: map.revision, planId: map.planId, floorId: map.floorId, algorithm: 'zone-v1'}});
+  const {revision: zoneRevision, planId, floorId} = map;
+  function at(time: number): Support[] {
+    const results: Support[] = [];
+    for (const {zoneId, area} of config.areas) {
+      if ((blockedUntil.get(zoneId) ?? 0) > time) continue;
+      const values = contributions.get(zoneId)?.filter(value => value.until > time), initial = values?.[0];
+      if (!values || values.length > 16 || !initial || values.some(item => item.occupied !== initial.occupied)) continue;
+      const sources = values.map(item => ({...item.source})).sort((a, b) => a.sensorId === b.sensorId
+        ? a.channel.localeCompare(b.channel) : a.sensorId.localeCompare(b.sensorId));
+      // Keep the ambiguity bit, never the position of an unselected target.
+      const ambiguousTargets = targets.some(({sensorId, channels}) => channels.length > 1 ||
+        channels.some(channel => !sources.some(source => source.sensorId === sensorId && source.channel === channel)));
+      const areaZones = config.areas.filter(selection => selection.area === area).map(selection => selection.zoneId);
+      results.push({location: {area, zoneId}, occupancy: initial.occupied ? 'occupied' : 'vacant', posture: 'unknown', association: 'anonymous',
+        basis: sources.length > 1 ? 'combined' : initial.point ? 'point' : 'stock-zone',
+        until: Math.min(...values.map(item => item.until)),
+        evidence: {sources, areaZones, ambiguousTargets, zoneRevision, planId, floorId, algorithm: 'zone-v1'}});
+    }
+    return results;
   }
-  return results;
+  return {at, deadlines: [...deadlines].sort((a, b) => a - b)};
 }

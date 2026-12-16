@@ -5,7 +5,7 @@ import {DiagnosticEpisodes, fullDisk, recordLog, Outcome, type Cancel, type Modu
 import {OwnerCopy} from '../owner-copy.js';
 import type {ActivityConfig, Interval} from './contract.js';
 import {compatible} from './query.js';
-import {supported, type Support} from './observations.js';
+import {observations, type ObservationWindow, type Support} from './observations.js';
 import type {ActivityStore} from './store.js';
 
 type Open = {id: string; continuityId: string; from: number; checkpoint: number; support: Support};
@@ -24,6 +24,7 @@ export class ActivityRecorder {
   readonly #presence: OwnerCopy<PresenceObservation>;
   readonly #loss: DiagnosticEpisodes;
   readonly #open = new Map<string, Open>();
+  #window: ObservationWindow | undefined;
   #timer: Cancel | undefined;
   #floor: string | undefined;
   #since: number;
@@ -49,6 +50,7 @@ export class ActivityRecorder {
     this.#closed = true;
     this.#timer?.();
     const now = this.context.clock.now();
+    this.#expireBefore(now);
     for (const entry of this.#open.values()) this.#save(entry, now);
     this.#open.clear();
     await Promise.all([this.#zones.close(), this.#presence.close()]);
@@ -63,10 +65,23 @@ export class ActivityRecorder {
       if (entry.id !== id) continue;
       this.#open.delete(zone);
       this.#editedAt.set(zone, at);
+      this.#update(zone);
+      return;
     }
   }
 
-  #update(): void {
+  /** A timer may wake late. Settle only the evidence already known at each crossed boundary. */
+  #expireBefore(now: number, retiredZone?: string): void {
+    const prior = this.#window;
+    this.#window = undefined;
+    if (!prior) return;
+    for (const at of prior.deadlines) {
+      if (at >= now || at < this.#since) break;
+      this.#apply(prior.at(at).filter(item => item.location.zoneId !== retiredZone), at);
+    }
+  }
+
+  #update(retiredZone?: string): void {
     if (this.#closed) return;
     this.#timer?.();
     const now = this.context.clock.now(), map = this.#zones.records()?.[0], sensors = this.#presence.records();
@@ -75,15 +90,20 @@ export class ActivityRecorder {
       this.#open.clear();
       this.#since = this.#last + 1;
     }
+    this.#expireBefore(now, retiredZone);
     this.#last = now;
     if (floor !== this.#floor) {
       if (this.#floor !== undefined) this.#since = Math.max(this.#since, now + 1);
       this.#floor = floor;
     }
-    const available = map && sensors ? supported(this.config, map, sensors, now, this.#since).filter(item => {
-      const barrier = this.#editedAt.get(item.location.zoneId);
-      return barrier === undefined || item.evidence.sources.every(source => source.receivedAtMs > barrier);
-    }) : [];
+    this.#window = map && sensors ? observations(this.config, map, sensors, now, this.#since, this.#editedAt) : undefined;
+    this.#apply(this.#window?.at(now) ?? [], now);
+    // A contradiction can expire even while the zone has no open interval.
+    const deadline = Math.min(this.#window?.deadlines[0] ?? Infinity, ...Array.from(this.#open.values(), item => item.checkpoint));
+    if (Number.isFinite(deadline)) this.#timer = this.context.scheduler.after(Math.max(0, deadline - now), () => this.#update());
+  }
+
+  #apply(available: Support[], now: number): void {
     const byZone = new Map(available.map(item => [item.location.zoneId, item]));
     const continuing = new Map<string, string>();
     for (const [key, entry] of this.#open) {
@@ -116,17 +136,13 @@ export class ActivityRecorder {
       const key = support.location.zoneId;
       if (!this.#open.has(key)) this.#open.set(key, {id: randomUUID(), continuityId: continuing.get(key) ?? randomUUID(), from: now, support, checkpoint: now + POSITION_LIFETIME_MS});
     }
-    if (this.#open.size > 0) {
-      const deadline = Math.min(...Array.from(this.#open.values(), item => Math.min(item.checkpoint, item.support.until)));
-      this.#timer = this.context.scheduler.after(Math.max(0, deadline - now), () => this.#update());
-    }
   }
 
   #save(entry: Open, now: number): void {
     const {until, ...evidence} = entry.support;
     const end = Math.min(until, now);
     if (entry.from >= end) return;
-    const item: Interval = {schema: 'activity-interval/1.0', ...evidence, id: entry.id, continuityId: entry.continuityId, fromAtMs: entry.from, toAtMs: end, revision: 0, recordedAtMs: now};
+    const item: Interval = {schema: 'activity-interval/1.0', ...evidence, id: entry.id, continuityId: entry.continuityId, fromAtMs: entry.from, toAtMs: end, revision: 0, recordedAtMs: this.context.clock.now()};
     if (this.#pending.size >= 32) {this.#lost('capacity'); return;}
     // A commit can finish publishing after a later transaction has already failed.
     const generation = this.#lossGeneration;
@@ -140,6 +156,7 @@ export class ActivityRecorder {
   #lost(code: 'capacity' | 'unavailable'): void {
     this.#lossGeneration++;
     this.#failed = true;
+    this.#window = undefined;
     this.#open.clear();
     this.#since = this.context.clock.now() + 1;
     this.#loss.loss({'bunny.code': code});

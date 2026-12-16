@@ -35,18 +35,20 @@ it('a local day without observations has full unknown coverage and requires read
   assert.equal((await fetch(day, {headers})).status, 403);
 });
 
-async function apartment(context: Parameters<Parameters<typeof it>[1]>[0]) {
+async function apartment(context: Parameters<Parameters<typeof it>[1]>[0], stock = false) {
   const dir = await stateDir(context), model = syntheticApartment(), folder = join(dir, 'modules/core/apartment');
   await mkdir(folder, {recursive: true, mode: 0o700});
   await writeFile(join(folder, 'active.json'), JSON.stringify(model), {mode: 0o600});
   const section = structuredClone(SYNTHETIC_SECTION);
   for (const sensor of section.sensors) {
     sensor.roomId = 'studio';
+    if (stock) for (const zone of sensor.zones) zone.roomId = 'studio';
     assert.ok(sensor.calibration);
     sensor.calibration.tx = 1;
   }
+  const reports = stock ? [{sensorId: 'presence-b', zoneId: 'zone-one'}] : [];
   const files = await edgeConfig(context, [reader, operator], {launcher: false, modules: {
-    'presence-pro': section, companions: {activity: {areas: [{area: 'couch', zoneId: 'sofa'}, {area: 'desk', zoneId: 'work'}], singleOccupant: true}},
+    'presence-pro': section, companions: {activity: {areas: [{area: 'couch', zoneId: 'sofa', reports}, {area: 'desk', zoneId: 'work'}], singleOccupant: true}},
   }});
   const device = new SimulatedPresence(), core = createCoreModule(), watcher = fixture('zone-viewer');
   const start = Date.now(), clock = manualClock(start);
@@ -223,45 +225,83 @@ it('an older couch commit cannot clear failure of the desk write in the same upd
   assert.doesNotMatch(await response.text(), /synthetic-desk-failure/);
 });
 
-it('the second Pro expiring cannot split time continuously supported by the first', async context => {
+for (const delay of [0, 1, 750]) it(`a Pro expiring keeps one continuous visit when its timer runs ${String(delay)} ms late`, async context => {
   const {advance, report, query, syncGap} = await apartment(context);
   await report();
   await report('presence-b');
   await advance(3000);
   await report();
-  await advance(2000);
+  await advance(2000 + delay);
   await report();
-  await advance(1000);
+  await advance(1000 - delay);
   syncGap();
   await advance(0);
   const result = await query();
   assert.equal(result.totals.presenceMs, 6000);
   assert.deepEqual(result.sessions.map(row => row.totals.presenceMs), [6000]);
   assert.equal(result.sessions[0]?.ids.length, 2);
+  assert.deepEqual(result.intervals.map(row => [row.toAtMs - row.fromAtMs, row.evidence.sources.length]), [[5000, 2], [1000, 1]]);
 });
 
-for (const action of ['correct', 'delete'] as const) it(`a live ${action} preserves only fresh evidence under a new interval ID`, async context => {
-  const {advance, report, query, change, syncGap} = await apartment(context);
+it('a delayed timer accounts for both expiries without counting silence or joining a later visit', async context => {
+  const {advance, report, query, syncGap} = await apartment(context);
+  await report();
+  await report('presence-b');
+  await advance(2000);
+  await report();
+  await advance(5500);
+  await report('presence-b');
+  await advance(500);
+  syncGap();
+  await advance(0);
+  const result = await query();
+  assert.deepEqual(result.sessions.map(row => row.totals.presenceMs), [7000, 500]);
+  assert.equal(result.totals.unknownMs, 2500);
+});
+
+it('an expired stock disagreement releases the fresh point even without another report', async context => {
+  const {advance, report, query, device, syncGap, start} = await apartment(context, true);
+  device.act({device: 'presence-pro', action: 'report', id: 'presence-b', key: 6, value: false});
+  await advance(0);
   await report();
   await advance(3000);
   await report();
   await advance(2000);
-  const first = (await query()).intervals[0]; assert.ok(first);
-  assert.equal(first.toAtMs - first.fromAtMs, 5000);
-  const edit = {action, id: first.id, expectedRevision: first.revision, ...(action === 'correct' ? {replacement: {
-    fromAtMs: first.fromAtMs, toAtMs: first.toAtMs, occupancy: 'occupied', posture: 'standing', association: 'anonymous'}} : {})};
-  const response = await change(operator.token, 'live-' + action, edit);
-  assert.equal(response.status, 200, await response.text());
-  await advance(200);
-  await report();
-  await advance(850);
+  await advance(2000);
   syncGap();
   await advance(0);
   const result = await query();
-  const followup = result.intervals.filter(row => row.id !== first.id);
-  assert.equal(followup.length, 1);
-  assert.equal(followup[0]?.fromAtMs, first.toAtMs + 200);
-  assert.equal(followup[0]?.toAtMs, first.toAtMs + 1050);
-  assert.equal(result.totals.presenceMs, action === 'delete' ? 850 : 5850);
-  assert.equal(result.intervals.find(row => row.id === first.id)?.posture, action === 'delete' ? undefined : 'standing');
+  assert.equal(result.totals.presenceMs, 2000);
+  assert.equal(result.sessions[0]?.fromAtMs, start + 5050);
+  assert.equal(result.totals.unknownMs, 8000);
 });
+
+for (const both of [false, true]) for (const action of ['correct', 'delete'] as const)
+  it(`a live ${action} with ${both ? 'two Pros' : 'one Pro'} preserves only fresh evidence under a new interval ID`, async context => {
+    const {advance, report, query, change, syncGap} = await apartment(context);
+    await report();
+    if (both) await report('presence-b');
+    await advance(3000);
+    await report();
+    if (both) await report('presence-b');
+    await advance(2000);
+    const first = (await query()).intervals[0]; assert.ok(first);
+    assert.equal(first.toAtMs - first.fromAtMs, 5000);
+    const edit = {action, id: first.id, expectedRevision: first.revision, ...(action === 'correct' ? {replacement: {
+      fromAtMs: first.fromAtMs, toAtMs: first.toAtMs, occupancy: 'occupied', posture: 'standing', association: 'anonymous'}} : {})};
+    const response = await change(operator.token, 'live-' + action, edit);
+    assert.equal(response.status, 200, await response.text());
+    await advance(200);
+    await report();
+    await advance(850);
+    syncGap();
+    await advance(0);
+    const result = await query();
+    const followup = result.intervals.filter(row => row.id !== first.id);
+    assert.equal(followup.length, 1);
+    assert.deepEqual(followup[0]?.evidence.sources.map(source => source.sensorId), ['presence-a']);
+    assert.equal(followup[0]?.fromAtMs, first.toAtMs + 200);
+    assert.equal(followup[0]?.toAtMs, first.toAtMs + 1050);
+    assert.equal(result.totals.presenceMs, action === 'delete' ? 850 : 5850);
+    assert.equal(result.intervals.find(row => row.id === first.id)?.posture, action === 'delete' ? undefined : 'standing');
+  });
