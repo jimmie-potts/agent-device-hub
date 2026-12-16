@@ -1,7 +1,8 @@
+import {effectLimit, nameLimit} from './effects.js';
 import {MessageValidator, RETRYABLE} from '@jimmie-potts/event-contracts/v2';
 import {registerCoreFamilies} from '@jimmie-potts/event-contracts/v2/families';
 import {registerDeviceFamilies} from '@jimmie-potts/event-contracts/v2/devices';
-import {actions, effectControl, effectWork, failures, layerState, levelControl, levelWork, lightingControl, lightingWork, schema, settingsResult, settingsState, simulatedResult, simulatedState, target} from './contract.js';
+import {actions, effectControl, effectWork, failures, layerState, libraryControl, libraryState, levelControl, levelWork, lightingControl, lightingWork, schema, settingsResult, settingsState, simulatedResult, simulatedState, target} from './contract.js';
 
 const integer = {type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER};
 const id = {type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$'};
@@ -27,7 +28,22 @@ const error = closed({error: {oneOf: failures.map(code => closed({code: {const: 
 const resultBody = (reading: object) => closed({requestId: id, result: {oneOf: [reading, error]}});
 const stateBody = (reading: object, extra = {}) => closed({id: {const: target}, revision: integer, configurationRevision: integer, generation: ticket,
   observationRevision: integer, reading: {oneOf: [reading, {type: 'null'}]}, available: flag, pending: flag, uncertain: flag, simulated: flag, ...extra});
+const name = {type: 'string', minLength: 1, maxLength: nameLimit};
+const library = {effects: {type: 'array', maxItems: effectLimit, items: closed({name, lighting: edit.lighting})}};
+const libraryCommand = {requestId: id, name, expectedConfigurationRevision: integer, expectedGeneration: ticket};
 const families = [
+  [libraryControl, 'command', 'org.bunny.blisslights.control.requested', {oneOf: [
+    closed({...libraryCommand, action: {enum: ['save-effect', 'replace-effect']}, lighting: edit.lighting}),
+    closed({...libraryCommand, action: {const: 'delete-effect'}}),
+  ]}],
+  [libraryState, 'state', 'org.bunny.blisslights-state.updated', {oneOf: [
+    ...[false, true].flatMap(sim => {
+      const fields = {...library, simulated: {const: sim}};
+      const readings = sim ? [current, simulated] : [current];
+      return [stateBody({oneOf: [legacy, ...readings]}, fields),
+        stateBody({oneOf: readings}, {...fields, previous: closed(layers)})];
+    }),
+  ]}],
   [schema('blisslights-control'), 'command', 'org.bunny.blisslights.control.requested',
     closed({...work, expectedConfigurationRevision: integer, expectedGeneration: ticket})],
   [levelControl, 'command', 'org.bunny.blisslights.control.requested',

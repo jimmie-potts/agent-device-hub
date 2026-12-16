@@ -1,6 +1,8 @@
 import React, {useEffect, useState} from 'react';
 import type {FrontendCommand, FrontendContext, FrontendContribution} from '@jimmie-potts/sdk/frontend';
 import {followCopy} from '@jimmie-potts/sdk/remote';
+import type {LibraryEdit} from '../effects.js';
+import {LookChoices} from './looks.js';
 import {LightingEditor} from './lighting.js';
 import {editable, freshMs, supportsBreathing, target, type Action, type Edit, type Settings, type State} from '../contract.js';
 import './rotation.css';
@@ -84,7 +86,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
   const canBreathe = current && !standby && settings !== undefined && supportsBreathing(settings);
   const fresh = ready && current && !standby && reading?.rotation !== 'unknown';
   const label = standby ? 'Standby' : reading?.rotation === 'rotating' ? 'Rotating' : reading?.rotation === 'paused' ? 'Paused' : 'Rotation unknown';
-  function send(command: FrontendCommand, request: Action | Edit) {
+  function send(command: FrontendCommand, request: Action | Edit | LibraryEdit) {
     const action = typeof request === 'string' ? request : request.action;
     if (!ready || !state || command.locked) return;
     if (action === 'set-power' ? !canPower : action === 'set-breathing' ? !canBreathe : action !== 'refresh' && !fresh) return;
@@ -149,11 +151,12 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
         }</Command>
       </div>
     </div>}
-    {state && settings && !standby && editable(settings) && current &&
+    {state && settings && !standby && editable(settings) && current ?
       <Command context={context} target={target} attemptKey={changeKey}>{command =>
         <LightingEditor key={changeKey} settings={settings} previous={state.previous} disabled={!fresh || command.locked}
+          effects={state.effects ?? []} sequence={state.generation.sequence} change={edit => send(command, edit)}
           apply={lighting => send(command, {action: 'apply', lighting})}/>
-      }</Command>}
+      }</Command> : state && <LookChoices effects={state.effects ?? []}/>}
     {lastChange !== undefined && lastChange !== changeKey && <Command context={context} target={target} attemptKey={lastChange}>{command =>
       command.requestId !== undefined && <p role="status">Last change · {command.text}</p>
     }</Command>}

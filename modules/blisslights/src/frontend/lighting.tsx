@@ -1,14 +1,17 @@
 import React, {useState} from 'react';
+import {Effects, colorOf} from './looks.js';
+import type {LibraryEdit, Look} from '../effects.js';
 import {edited, hasColor, lightingOf, remember, type Lighting, type Layers, type Settings} from '../contract.js';
 
 type Props = {
+  effects: Look[]; sequence: number; change: (edit: LibraryEdit) => void;
   settings: Settings; previous: Layers | undefined; disabled: boolean; apply: (lighting: Lighting) => void;
 };
 
-export function LightingEditor({settings, previous, disabled, apply}: Props): React.JSX.Element {
+export function LightingEditor({settings, previous, disabled, apply, effects, sequence, change}: Props): React.JSX.Element {
   const [draft, setDraft] = useState(() => lightingOf(settings));
   const [known, setKnown] = useState(() => remember(settings, previous));
-  const color = '#' + [draft.red, draft.green, draft.blue].map(n => n.toString(16).padStart(2, '0')).join('');
+  const color = colorOf(draft);
   const cloud = hasColor(draft), stars = draft.stars > 0;
   function edit(fields: Partial<Lighting>) {
     const next = {...draft, ...fields};
@@ -21,6 +24,7 @@ export function LightingEditor({settings, previous, disabled, apply}: Props): Re
   }
   return <fieldset className="sky-lite-editor" disabled={disabled}>
     <legend>Lighting</legend>
+    <Effects key={sequence} effects={effects} draft={draft} load={edit} change={change}/>
     <div className="sky-lite-fields">
       <label>Nebula color<input type="color" value={color} onChange={e => {
         const rgb = parseInt(e.currentTarget.value.slice(1), 16);

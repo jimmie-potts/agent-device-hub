@@ -1019,7 +1019,8 @@ export class Gateway {
     if (family === 'art-show' && target !== 'hub') return errorBody('not-found', {detail: 'art shows belong to the Hub'});
     if (DIRECT_COMMANDS.includes(family) && family !== 'inbox-handle') return errorBody('invalid-request', {detail: 'this command is the core\'s own and has its own route; it is not a tracked action'});
     const type = `org.bunny.${family.slice(0, verb)}.${family.slice(verb + 1)}.requested`;
-    const version = family === 'blisslights-control' && (data.action === 'set-motor' || data.action === 'set-power') ? '2.3' :
+    const version = family === 'blisslights-control' && (data.action === 'save-effect' || data.action === 'replace-effect' || data.action === 'delete-effect') ? '2.4' :
+      family === 'blisslights-control' && (data.action === 'set-motor' || data.action === 'set-power') ? '2.3' :
       family === 'blisslights-control' && data.action === 'set-breathing' ? '2.2' :
       family === 'blisslights-control' && data.action === 'apply' ? '2.1' :
       family === 'apartment-zones-set' && Array.isArray(data.zones) &&

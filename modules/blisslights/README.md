@@ -29,6 +29,28 @@ Refresh discards unsent edits. A changed reading, missed verification or
 runtime restart can discard earlier layer values. Check the projector and
 refresh before deciding what to do next.
 
+## Presets and custom effects
+
+Choose a B.U.N.N.Y. preset or one of **My effects** to preview its nebula
+color, star intensity and brightness in the lighting draft. The swatch and
+values describe the draft. The projector readings above it stay unchanged.
+Choose **Apply** to send the draft. Motion stays the same. Return to steady
+before editing a breathing effect.
+
+To keep a draft, enter an **Effect name** and choose **Save effect**.
+B.U.N.N.Y. stores up to 24 private effects across restarts. Names allow up
+to 40 characters after trimming and Unicode normalization. Capitalization
+alone does not distinguish names. Preset names are reserved. To update an
+existing name, choose **Replace effect**, compare both sets of values and
+confirm. **Delete** also asks for confirmation. These library actions leave
+the projector unchanged. After an interrupted save, check **My effects**
+before deciding whether to save again.
+
+The module uses version 2.4 control and state messages for the library.
+The module database keeps simulated and real libraries separate. The Mac
+helper receives only the existing lighting request when you choose Apply.
+B.U.N.N.Y. does not read or overwrite factory presets or projector DIY slots.
+
 ## Breathing
 
 Choose **Start breathing** to fade the clouds and stars together. They can
