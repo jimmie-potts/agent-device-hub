@@ -119,7 +119,7 @@ export type GatewayOptions = {
   /** The core's dispatcher, which the action routes call (#782); without it, every action is `unavailable`. */
   actions?: CoreActions;
   /** The core's history page: rows and the open spans of the entities in them (#1773). */
-  history?: {page: (filter: HistoryFilter) => HistoryPage | ErrorBody};
+  history?: {page: (filter: HistoryFilter) => HistoryPage | ErrorBody | Promise<HistoryPage | ErrorBody>};
   /** Fresh rules/settings owned by the runtime core; no legacy store is opened. */
   automation?: AutomationControls;
   /** Closed file-reader exception: analytics never become SDK families or MCP tools. */
@@ -435,9 +435,9 @@ export class Gateway {
     if (path === '/api/v2/history') {
       if (query.some(key => url.searchParams.getAll(key).length !== 1)) throw refuse('invalid-request', 'history filters appear once');
       const values = Object.fromEntries(url.searchParams);
-      const filter = historyFilter(Object.fromEntries(Object.entries(values).map(([key, value]) => [key, key === 'fromAtMs' || key === 'toAtMs' || key === 'limit' ? (/^[0-9]+$/.test(value) ? Number(value) : NaN) : value])));
+      const filter = historyFilter(Object.fromEntries(Object.entries(values).map(([key, value]) => [key, key === 'fromAtMs' || key === 'toAtMs' || key === 'limit' || key === 'beforeSeq' ? (/^[0-9]+$/.test(value) ? Number(value) : NaN) : value])));
       if (filter === undefined) throw refuse('invalid-request', 'invalid history filters');
-      const page = this.#options.history?.page(filter) ?? errorBody('unavailable', {detail: 'no core history is available'});
+      const page = await this.#options.history?.page(filter) ?? errorBody('unavailable', {detail: 'no core history is available'});
       const rowsOrError = 'rows' in page ? page.rows : page;
       const open = 'rows' in page ? page.open : undefined;
       if (this.#options.redactions.holds(JSON.stringify(rowsOrError)) ||

@@ -12,7 +12,11 @@ const ingest = {source: 'bunny/parts/ingest', token: 'synthetic-inbox-ingest', s
 
 it('gateway and MCP readers see the whole inbox/history; handling needs control and records its actor', async context => {
   let handle: CoreHandle | undefined;
-  const core = createCoreModule({parts: [{start: given => { handle = given; return Promise.resolve(); }}]});
+  const core = createCoreModule({parts: [{open: database => {
+    database.exec(`WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i<205)
+      INSERT INTO core_history (at_ms, revision, kind, source, type, subject, record)
+      SELECT 1000-i, 1, 'occurrence', 'bunny/parts/paging', 'synthetic.event', 'demo', '{}' FROM n`);
+  }, start: given => { handle = given; return Promise.resolve(); }}]});
   const gadget = new Gadget(), files = await edgeConfig(context, [operator, reader, ingest], {mcp: true});
   const publisher = fixture('synthetic-history-device');
   const clock = manualClock(1_800_000_000_000), redactions = new Redactions();
@@ -64,6 +68,22 @@ it('gateway and MCP readers see the whole inbox/history; handling needs control 
   const operationPage = (await tool('core_history', {kind: 'operation'})).structuredContent.data.result;
   assert.deepEqual(operationPage, {rows: history});
 
+  const source = 'bunny/parts/paging';
+  const page = async (suffix = '') => (await call('/api/v2/history?source=' + source + suffix, reader.token)).body.rows as {seq: number}[];
+  const latest = await page();
+  assert.equal(latest.length, 200);
+  assert.deepEqual((await tool('core_history', {source})).structuredContent.data.result.rows, latest);
+  const beforeSeq = latest[0]?.seq;
+  assert.ok(beforeSeq !== undefined);
+  const older = await page('&beforeSeq=' + String(beforeSeq));
+  assert.equal(older.length, 5);
+  assert.deepEqual((await tool('core_history', {source, beforeSeq})).structuredContent.data.result.rows, older);
+  assert.deepEqual([...older, ...latest], await page('&limit=500'));
+  for (const value of [0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, 'bad']) {
+    assert.equal((await call('/api/v2/history?beforeSeq=' + String(value), reader.token)).status, 400);
+    assert.match(JSON.stringify(await tool('core_history', {beforeSeq: value})), /invalid-request/);
+  }
+  assert.equal((await call('/api/v2/history?beforeSeq=1&beforeSeq=2', reader.token)).status, 400);
   const {sdk} = contextOf(publisher);
   const device = deviceRecord('synthetic-lamp', 1, 'wemo', 'available');
   const filter = {kind: 'change', source: sdk.source, limit: 1};

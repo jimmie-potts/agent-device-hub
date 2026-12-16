@@ -19,6 +19,7 @@ import {
 import {recordLog, Outcome as OutcomeWord, type BunnyModule, type Cancel, type Clock, type Command, type LogFields, type Logger, type ModuleContext, type ModuleScheduler, type ModuleTool,
   type Reply, type Sdk, type Snapshot, type StateDraft, type SyncRequest,
 } from '@jimmie-potts/sdk';
+import {prepareHistoryIndexes} from './history-migration.js';
 import {DEFAULT_HISTORY_RULES, type HistoryFilter, type HistoryPage, type HistoryRow, type HistoryRules} from './history.js';
 import type {HistoryDevice} from './history-alarm.js';
 import {inboxTool, historyTool, devicePowerHistoryTool} from './read-tools.js';
@@ -207,7 +208,7 @@ export interface CoreModule extends BunnyModule {
    * members and the polled families, as the core was built with them, so an entry point's tests can show which (#1795).
    * `page` is the gateway's read: the rows with the open spans of the entities that have a change row among them (#1773).
    */
-  readonly history: {read: (filter: HistoryFilter) => HistoryRow[] | ErrorBody; page: (filter: HistoryFilter) => HistoryPage | ErrorBody; devicePower: (query: DeviceHistoryQuery) => DeviceHistorySnapshot | ErrorBody; readonly rules: HistoryRules};
+  readonly history: {read: (filter: HistoryFilter) => HistoryRow[] | ErrorBody; page: (filter: HistoryFilter) => Promise<HistoryPage | ErrorBody> | ErrorBody; devicePower: (query: DeviceHistoryQuery) => DeviceHistorySnapshot | ErrorBody; readonly rules: HistoryRules};
 }
 
 /** Whether a hosted module is the core, whose dispatcher the gateway's action routes call. */
@@ -238,6 +239,15 @@ export async function admitBoundCoreOwnership(modules: readonly BunnyModule[], s
     return binding === undefined ? [] : [admitRuntimeOwnership(binding, stateDir)];
   });
   await Promise.all(admissions);
+}
+
+/** Called only for the admitted core, before any module can open its database. */
+export async function prepareCoreHistory(module: BunnyModule, stateDir: string): Promise<void> {
+  if (!isCoreModule(module)) return;
+  const start: unknown = Reflect.get(module, 'start');
+  const original = typeof start === 'function' ? factoryStarts.get(start) : undefined;
+  const factory = factoryCores.get(original ?? module);
+  if (factory !== undefined) await prepareHistoryIndexes(stateDir, factory.ownership());
 }
 
 /** The core as a module of the runtime's fixed list. Its `create` and `simulate` are the same: it reaches no device. */
@@ -857,9 +867,19 @@ class Core {
     return this.#store.isOpen ? this.#store.history.devicePower(query) : errorBody('unavailable');
   }
   /** History's rows with the open spans of the entities that have a change row among them (#1773): the gateway's read. */
-  historyPage(filter: HistoryFilter): HistoryPage | ErrorBody {
+  async historyPage(filter: HistoryFilter): Promise<HistoryPage | ErrorBody> {
     if (!this.#store.isOpen) return errorBody('unavailable', {detail: 'the core history is unavailable'});
-    const page = this.#store.history.page(filter);
+    const window = this.#store.history.pages(filter);
+    const start = performance.now();
+    let result = window.next();
+    while (result.done !== true) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (this.#stopped || !this.#store.isOpen || performance.now() - start > 4000) {
+        return errorBody('unavailable', {detail: 'history read interrupted'});
+      }
+      result = window.next();
+    }
+    const page = result.value;
     if (page.rows.some(row => row.source === this.#sdk.source &&
       isAutomationDefinitionType(row.type) && this.holdsAutomationSecret(row.record))) {
       return errorBody('internal', {detail: 'history holds a secret, which the gateway never serves'});

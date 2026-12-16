@@ -15,9 +15,9 @@ export function inboxTool(read: () => InboxItem[] | undefined): ModuleTool {
     },
   };
 }
-export function historyTool(read: (filter: HistoryFilter) => HistoryPage | ErrorBody | undefined): ModuleTool {
+export function historyTool(read: (filter: HistoryFilter) => Promise<HistoryPage | ErrorBody> | HistoryPage | ErrorBody | undefined): ModuleTool {
   return {
-    name: 'history', description: 'Read retained history with inclusive time, kind, source and session filters and an optional latest-row limit (1..500). Reading sends nothing.',
+    name: 'history', description: 'Read retained history with inclusive time, kind, source and session filters and a limit of 1 to 500 (default 200). Results are oldest first. For older rows, repeat the filters with beforeSeq set to the first returned seq. Reading sends nothing.',
     input: HISTORY_FILTER_SCHEMA,
     output: {type: 'object', additionalProperties: false, required: ['rows'], properties: {rows: {type: 'array'}, open: {type: 'array'}}},
     read: input => {

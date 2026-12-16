@@ -10,7 +10,7 @@ import {MUSIC_PRODUCER_SOURCE} from '@jimmie-potts/event-contracts/v2/music-capt
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import {recordLog, MODULE_API_VERSION, edgeValidator, type BunnyModule, type Clock, type RemoteEdge, type Scheduler, Outcome} from '@jimmie-potts/sdk';
 import {isWisprModule} from '@jimmie-potts/wispr';
-import {admitBoundCoreOwnership, isCoreModule} from './core/core.js';
+import {admitBoundCoreOwnership, isCoreModule, prepareCoreHistory} from './core/core.js';
 import {modeParticipants} from './core/mode-participants.js';
 import {historyDevices} from './core/history-alarm.js';
 import {automationDevices} from './core/automation-devices.js';
@@ -352,7 +352,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<Runtime> {
   recordLog(log, 'runtime.started', {'server.port': bound, 'bunny.module_count': modules.length, 'bunny.simulate': options.simulate === true, 'bunny.edge': credentials !== undefined});
   const core = modules.find(isCoreModule);
   core?.setAutomationRedactions(logs.redactions);
-  await host.start(admitted => core?.setHistoryDevices?.(historyDevices(admitted)));
+  await host.start(admitted => core?.setHistoryDevices?.(historyDevices(admitted)), module => prepareCoreHistory(module, stateDir));
   const wispr = modules.find(isWisprModule);
   const hosted = host.modules();
   if (hosted.some(module => module.name === 'core' && module.admitted && module.state === 'running')) {

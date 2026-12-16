@@ -3,6 +3,9 @@
 // a temporary directory or in memory; the clock is the store's manual clock and nothing waits on real time.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {symlink, readdir} from 'node:fs/promises';
+import {prepareHistoryIndexes} from '../src/core/history-migration.js';
+import {openModuleDatabase} from '../src/state.js';
 import {hostname, userInfo} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -89,7 +92,8 @@ void it('a store written by the release before #1740 migrates every row to this 
   const newSchema = (after.schema as {name: string}[]);
   for (const entry of oldSchema) assert.ok(newSchema.some(item => JSON.stringify(item) === JSON.stringify(entry)), `${entry.name} is unchanged`);
   assert.deepEqual(newSchema.map(entry => entry.name).filter(name => !oldSchema.some(item => item.name === name)).sort(),
-    ['core_history', 'core_history_origin', 'core_history_origin_message', 'core_history_span', 'core_origin', 'sqlite_autoindex_core_history_span_1'],
+    ['core_history', 'core_history_data_session', 'core_history_filter', 'core_history_origin', 'core_history_origin_message', 'core_history_session',
+      'core_history_span', 'core_history_subject', 'core_history_time', 'core_origin', 'sqlite_autoindex_core_history_span_1'],
     'history gains its origin columns and indexes, the old message index goes, and the span table (#1772) comes');
   assert.equal(database.isTransaction, false, 'the migration committed');
 
@@ -302,4 +306,39 @@ void it('reading the log writes nothing and publishes nothing', async context =>
   assert.deepEqual(world.store.history.after(origin, 3), []);
   assert.deepEqual(dump(world.db), before, 'no table changed');
   assert.equal(world.published.length, published, 'nothing was published');
+});
+
+void it('the admission worker indexes a prior store atomically and preserves the original facts on reopen', async context => {
+  const root = await stateDir(context);
+  const db = openModuleDatabase(root, 'core');
+  const history = new History(db);
+  history.write([{kind: 'operation', step: step(1)}], 1234, 1);
+  const before = history.after(history.origin, 0);
+  const prior = ['core_history_filter', 'core_history_time', 'core_history_subject', 'core_history_session', 'core_history_data_session'];
+  for (const index of prior) db.exec(`DROP INDEX ${index}`);
+  // A conflicting schema object fails the last step, after the first indexes are built.
+  db.exec('CREATE TABLE core_history_session (x INTEGER)');
+  db.close();
+  await assert.rejects(prepareHistoryIndexes(root), /core_history_session/);
+  const failed = openModuleDatabase(root, 'core');
+  const names = (store: DatabaseSync) => store.prepare('PRAGMA index_list(core_history)').all().map(row => row.name);
+  assert.deepEqual(names(failed).filter(name => prior.includes(String(name))), []);
+  assert.equal(failed.prepare('SELECT COUNT(*) AS n FROM core_history').get()?.n, 1);
+  failed.exec('DROP TABLE core_history_session');
+  failed.close();
+  await prepareHistoryIndexes(root);
+  await prepareHistoryIndexes(root);
+  const reopened = openModuleDatabase(root, 'core');
+  context.after(() => reopened.close());
+  for (const index of prior) assert.ok(names(reopened).includes(index));
+  const current = new History(reopened);
+  assert.deepEqual(current.after(history.origin, 0), before);
+  assert.equal(current.page({fromAtMs: 1234, toAtMs: 1234}).rows.length, 1);
+});
+
+void it('a linked modules directory never receives the migration lease or schema changes', async context => {
+  const root = await stateDir(context), other = await stateDir(context);
+  await symlink(other, join(root, 'modules'), 'dir');
+  await assert.rejects(prepareHistoryIndexes(root));
+  assert.deepEqual(await readdir(other), []);
 });

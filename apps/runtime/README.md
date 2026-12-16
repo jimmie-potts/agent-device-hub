@@ -2668,15 +2668,30 @@ approved neutral machine ID. Records without an approved ID remain in history.
 See the [private Grafana query](../../docs/bunny-container.md#hourly-history-warnings)
 for received warnings.
 
-`GET /api/v2/history` reads committed `core_history`, oldest first, with optional
-inclusive `fromAtMs`, `toAtMs`, `kind`, `source` and qualified `session` filters.
-Optional `limit` is an integer from 1 to 500: filters combine first, then the
-latest matching rows by committed sequence are selected in SQLite before result
-materialization/decoding and returned oldest first. Omitting it preserves the
-complete matching result and existing order. It bounds row count, not bytes or
-filtered scan time. Unknown, repeated or invalid fields are refused. Every caller
-with read scope sees the whole history and inbox. The MCP tools `core_inbox`
-and `core_history` read the same owner without triggering actions.
+Both `GET /api/v2/history` and the MCP tool `core_history` return the latest
+**200 matching rows** by default. Set `limit` to an integer from 1 to 500
+to change the page size. Readers with read scope can retrieve the whole
+history. Reads send no commands and leave the inbox unchanged.
+
+The optional `fromAtMs` and `toAtMs` bounds are inclusive. They combine
+with `kind`, `source`, qualified `session` and `beforeSeq`. The server picks
+the latest matches by commit sequence and returns them oldest first.
+To read older rows, keep the filters and set `beforeSeq` to the **first**
+row's `seq`. That positive safe integer is exclusive. Stop on a short or
+empty page. Later commits cannot enter an older page. A timestamp alone
+cannot identify a page because several records can share a time and the
+clock can move backward. Unknown, repeated or invalid fields are refused.
+
+For example, if the oldest result of `GET /api/v2/history?kind=outcome`
+has sequence 4001, request `GET /api/v2/history?kind=outcome&beforeSeq=4001`
+or call `core_history` with `{"kind":"outcome","beforeSeq":4001}`.
+Clients that used to omit the limit for a complete result must now page.
+
+The core uses [history indexes](UPGRADE.md#history-read-indexes) and
+yields between batches of up to 1,024 candidate keys. An interrupted
+search or one still scanning after its four-second budget returns
+`unavailable` without a partial result. The row limit does not bound
+the size in bytes. `core_inbox` still returns the whole inbox.
 
 The answer is `{schema: 'history/2.0', rows}` and, since #1773, the optional
 `open`: for each entity with a change row in `rows`, the span its next row
@@ -2685,7 +2700,7 @@ than its row's reading. Each entry gives `source`, `family`, `id`, the
 `revision` of the entity's last row, `sinceAtMs` (null when the start is
 unknown), `lastConfirmedAtMs` and `confirmations`, as history holds them. The
 core reads them with one keyed lookup per distinct entity with a change row in
-the page (`History.page`, `History.open`); other rows add none. A span the
+the page (`History.pages`, `History.open`); other rows add none. A span the
 intake would reset, or of an entity whose last row is a removal, is left out.
 `open` is present only when it has an entry, so any other answer is exactly the
 answer before #1773, and a reader that reads only `rows` is unaffected. Open

@@ -1,5 +1,14 @@
 # Development setup
 
+## Runtime history reads
+
+After the root build, run
+`node --test --test-concurrency=2 apps/runtime/dist/tests/{history-window,history-open,history-fact-log,inbox-gateway}.test.js`
+for paging, indexed migration, span compatibility and authenticated HTTP/MCP.
+The existing `test:runtime:built` CI suite discovers these tests. Run the root
+type, lint and workflow checks as well. Use only synthetic stores for timing and
+space measurements.
+
 ## Presence Pro source checks
 
 The stock Native API module uses the existing build/type checks and

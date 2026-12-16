@@ -44,3 +44,29 @@ void test('shared history limit schema and validation reject invalid inputs with
   for (const limit of [1, 200, 500]) assert.deepEqual(historyFilter({limit}), {limit});
   assert.deepEqual(historyFilter({}), {});
 });
+
+void test('pages skip newer commits, deduplicate session hits and advance across empty batches', context => {
+  const db = new DatabaseSync(':memory:');
+  context.after(() => db.close());
+  const h = new History(db);
+  const add = db.prepare(`INSERT INTO core_history (at_ms, revision, kind, source, type, subject, record)
+    VALUES (?, 1, 'occurrence', ?, 'synthetic', 'shared', '{"session":"shared","data":{"session":"shared"}}')`);
+  db.exec('BEGIN');
+  for (let i = 1; i <= 2500; i++) add.run(3000 - i, i <= 205 ? 'bunny/core' : 'bunny/other');
+  db.exec('COMMIT');
+  const filter = {session: 'shared', source: 'bunny/core'};
+  const query = h.pages(filter);
+  assert.equal(query.next().done, false, 'a sparse scan gives the runtime a turn');
+  assert.equal(db.isTransaction, false);
+  add.run(1, 'bunny/core');
+  let result = query.next();
+  while (result.done !== true) result = query.next();
+  assert.deepEqual(result.value.rows.map(row => row.seq), Array.from({length: 200}, (_, i) => i + 6));
+  add.run(2, 'bunny/core');
+  assert.deepEqual(h.page({...filter, beforeSeq: 6}).rows.map(row => row.seq), [1, 2, 3, 4, 5]);
+  assert.deepEqual(h.page({beforeSeq: 1}).rows, []);
+  assert.deepEqual(h.page({fromAtMs: 501, toAtMs: 2800, limit: 2}).rows.map(row => row.seq), [2498, 2499]);
+  assert.deepEqual(h.page({fromAtMs: 2795, toAtMs: 2796, beforeSeq: 205}).rows.map(row => row.seq), [204]);
+  assert.deepEqual(h.page({session: 'absent'}).rows, []);
+  assert.deepEqual(h.page({fromAtMs: 9000}).rows, []);
+});

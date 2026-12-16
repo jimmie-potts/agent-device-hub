@@ -107,6 +107,38 @@ configured Art requires its primary store and ordinary healthy running state, an
 retained store stays when its section is gone. A restart leaves every in-flight call
 uncertain with its reservation kept, and resends nothing.
 
+## History read indexes
+
+This change also applies to the Mac container. Keep the existing stopped
+backup and single-writer checks. On first start with a prior history table,
+the runtime prepares five indexes under the core lease before the modules
+start. The worker opens the private store exclusively and closes it before
+the core opens its connection. The watchdog remains active. A new store
+creates the same indexes with its empty tables.
+
+The indexes cover time, sequence with time, kind and source, and each of
+the three session keys. The session indexes omit keys longer than the
+128-byte ASCII identifier limit. No fact, origin, sequence or open span
+is rewritten. SQLite maintains the indexes on subsequent writes.
+
+Allow space for the indexes and their WAL as well as the stopped backup.
+Use a conservative planning allowance of 2 KiB per existing history row
+in addition to the backup. Use the completed backup or an existing
+assessment to estimate the row count. Check the actual free space and
+container memory before rollout. The worker sorts in memory to keep
+index sorts off the Mac's 256 MiB temporary mount. The allowance is an
+estimate for the measured shapes. On 2.11 million synthetic rows with
+three 128-byte session keys per row, peak extra disk was 2.08 GB including
+the WAL, process RSS reached 660 MB and startup took 11.4 seconds.
+The Mac batch's existing readiness deadline still applies.
+
+The worker creates the indexes in one transaction. Failure rolls back
+that transaction and refuses core startup. Preserve the store and any
+WAL, resolve the capacity or storage fault and follow the owning operator
+procedure. A later start can repeat the migration. An interrupted commit
+uses ordinary SQLite recovery. Existing indexes need no rebuild on restart.
+Keep recovery eligibility separate from this forward assessment.
+
 ## Core history fact log
 
 The #1740 release changes the core store's `core_history` (`modules/core.sqlite`).
