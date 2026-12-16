@@ -9,6 +9,16 @@ The Mac observer SHALL support explicit enrollment with the local Codex lifecycl
 - **WHEN** a command approval and a file approval overlap a blocking question, and the file approval resolves first
 - **THEN** the core retains the other approval, the question and any unidentified wait, including after duplicate resolutions and long silence
 
+#### Scenario: Nonblocking questions and MCP tools
+
+- **WHEN** an observed connection receives an explicitly nonblocking question, a blocking question and a form marked as an MCP tool approval
+- **THEN** work can continue during the first question, the second requires input and the approval stays separate from both
+
+#### Scenario: Incomplete initialization
+
+- **WHEN** the client excludes resolution notifications or enrollment finishes after the handshake
+- **THEN** the connection retains hook coverage and never takes ownership of later requests
+
 #### Scenario: Review and escalation
 
 - **WHEN** an automatic review completes and later escalates to a human request on an observed launch
@@ -27,7 +37,7 @@ The Mac observer SHALL support explicit enrollment with the local Codex lifecycl
 #### Scenario: Publication failure
 
 - **WHEN** a publication cannot be confirmed
-- **THEN** coverage reports a failure, native traffic proceeds unchanged and any retry preserves the original event identity
+- **THEN** native traffic proceeds unchanged and bounded retries preserve the original event identity and sole producer. A permanent, uncertain or exhausted delivery degrades coverage and returns future requests to hooks until relaunch
 
 ## MODIFIED Requirements
 
@@ -39,7 +49,7 @@ Except for PermissionRequest on an explicitly enrolled server with active routed
 - **THEN** private fields are discarded without path reads, and a child input other than SubagentStart or SubagentStop produces no observation, never one attributed to the parent
 
 #### Scenario: A Codex approval
-- **WHEN** an unobserved launch sends a root PermissionRequest with a valid turn_id is followed by that turn's Stop or Interrupt, a newer turn's prompt or a SessionEnd
+- **WHEN** a root PermissionRequest with a valid turn_id on an unobserved launch is followed by that turn's Stop or Interrupt, a newer turn's prompt or a SessionEnd
 - **THEN** the core removes the approval without a request ID on that turn. A PermissionRequest without a valid turn_id sends nothing
 
 #### Scenario: Interrupt clears only the matching approval
