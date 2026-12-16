@@ -30,6 +30,7 @@ import {
 } from '@jimmie-potts/sdk';
 import {errorFields} from '../log.js';
 import {takeLock, type Lock} from './lock.js';
+import type {PendingHistory} from './history-migration.js';
 import {borrowRuntimeOwnership, type CoreOwnership} from '../runtime-ownership.js';
 import {History, type HistoryEntry, type HistoryRules, type WrittenChange, type OperationStep} from './history.js';
 import {HistoryAlarm, type HistoryDevice} from './history-alarm.js';
@@ -87,6 +88,7 @@ export type Completion = (change: CoreChange, tx: CoreTransaction) => void;
 export type StoreOptions = {
   /** Internal early-runtime ownership; only the bound core can consume it, once. */
   ownership?: CoreOwnership;
+  pendingHistory?: PendingHistory;
   /** The core module's own database. */
   database: DatabaseSync;
   /** The core's participant: the outbox publishes with `publishMessage`, so a message keeps its stored `id` and `time`. */
@@ -171,7 +173,11 @@ const sessionKey = (entity: string): string => `bunny.state.session.${entity}`;
 const SESSION_ROUTING = ['bunny.state.session.', 'bunny.event.attention-raised.', 'bunny.event.attention-cleared.', 'bunny.event.turn-ended.', 'bunny.event.session-ended.'];
 
 export class CoreStore {
-  readonly #db: DatabaseSync;
+  #pendingHistory: PendingHistory | undefined;
+  #connection: DatabaseSync | undefined;
+  get #db(): DatabaseSync {
+    return this.#connection ??= this.#options.database;
+  }
   readonly #options: StoreOptions;
   readonly #validator = coreValidator();
   readonly #consumers: readonly Consumer[];
@@ -214,7 +220,8 @@ export class CoreStore {
   #slow = false;
 
   constructor(options: StoreOptions) {
-    this.#db = options.database;
+    this.#pendingHistory = options.pendingHistory;
+    if (this.#pendingHistory === undefined) this.#connection = options.database;
     this.#options = options;
     this.#consumers = options.consumers ?? DEFAULT_CONSUMERS;
     this.#timer = options.timer ?? (() => performance.now());
@@ -275,8 +282,15 @@ export class CoreStore {
     if (this.#opened !== undefined) return;
     this.#failure = undefined;
     try {
+      // Following a full disk during upgrade, keep the lease across attempts.
+      // Only open the host's exclusive connection after the worker has exited.
+      const location = this.#pendingHistory?.file ?? this.#db.location();
       this.#lock ??= this.#options.ownership === undefined
-        ? await takeLock(this.#db.location(), signal) : borrowRuntimeOwnership(this.#options.ownership, this.#db.location());
+        ? await takeLock(location, signal) : borrowRuntimeOwnership(this.#options.ownership, location);
+      if (this.#pendingHistory !== undefined) {
+        await this.#pendingHistory.prepare();
+        this.#pendingHistory = undefined;
+      }
       const tables = this.#tables ??= this.#openTables();
       this.#reset();
       this.#loadCaches(tables.statements);

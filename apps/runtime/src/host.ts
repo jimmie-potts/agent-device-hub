@@ -306,7 +306,7 @@ export class ModuleHost {
       try {
         await prepareCore(core.module);
       } catch (error) {
-        this.#refuse(core, {code: 'unavailable', detail: 'core history migration failed'}, error);
+        this.#refuse(core, {code: 'unavailable', detail: 'core history migration failed'}, error, 'start');
       }
     }
     admitted?.(this.modules());
@@ -386,10 +386,10 @@ export class ModuleHost {
   }
 
   /** Refuses the module: it never starts, and health and its record name the reason. */
-  #refuse(slot: Slot, reason: Reason, error?: unknown): void {
+  #refuse(slot: Slot, reason: Reason, error?: unknown, phase: 'manifest' | 'start' = 'manifest'): void {
     slot.state = 'refused';
     slot.reason = reason;
-    recordLog(this.#log, 'runtime.module.refused', {...named(slot.name), ...reasonFields({...reason, phase: 'manifest'}), ...(error === undefined ? {} : this.#errorFields(error))});
+    recordLog(this.#log, 'runtime.module.refused', {...named(slot.name), ...reasonFields({...reason, phase}), ...(error === undefined ? {} : this.#errorFields(error))});
     // The runtime cannot continue without the one owner of agent sessions (Hub #831), whether it failed or was refused,
     // as by a malformed `core` section of the configuration file.
     if (slot.name === CORE_MODULE) this.#options.onCoreFailure?.(error);

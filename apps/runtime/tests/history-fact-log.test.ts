@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {symlink, readdir} from 'node:fs/promises';
+import {createCoreModule, startRuntime, type LogRecord} from '../src/index.js';
 import {prepareHistoryIndexes} from '../src/core/history-migration.js';
 import {openModuleDatabase} from '../src/state.js';
 import {hostname, userInfo} from 'node:os';
@@ -320,6 +321,18 @@ void it('the admission worker indexes a prior store atomically and preserves the
   db.exec('CREATE TABLE core_history_session (x INTEGER)');
   db.close();
   await assert.rejects(prepareHistoryIndexes(root), /core_history_session/);
+  const records: LogRecord[] = [];
+  let failures = 0;
+  const runtime = await startRuntime({modules: [createCoreModule()], stateDir: root, port: 0,
+    log: record => { records.push(record); }, onCoreFailure: () => { failures++; }});
+  try {
+    assert.equal(failures, 1);
+    assert.equal(runtime.health().modules[0]?.state, 'refused');
+    const refusal = records.find(record => record.event_name === 'runtime.module.refused');
+    assert.equal(refusal?.attributes['bunny.phase'], 'start');
+  } finally {
+    await runtime.stop();
+  }
   const failed = openModuleDatabase(root, 'core');
   const names = (store: DatabaseSync) => store.prepare('PRAGMA index_list(core_history)').all().map(row => row.name);
   assert.deepEqual(names(failed).filter(name => prior.includes(String(name))), []);

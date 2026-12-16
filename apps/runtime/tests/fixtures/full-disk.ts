@@ -4,8 +4,11 @@
 // time on another, sends each an observation, frees the disk and sends each another. It prints one JSON line per step:
 // the core's state in health, how the core took each observation, and how it answered a sync.
 //   node full-disk.js <tmpfs mount>
+import assert from 'node:assert/strict';
+import {takeExistingLock} from '../../src/core/lock.js';
 import {closeSync, mkdirSync, openSync, rmSync, writeSync} from 'node:fs';
 import {join} from 'node:path';
+import {openModuleDatabase} from '../../src/state.js';
 import type {Sdk} from '@jimmie-potts/sdk';
 import {createCoreModule, startRuntime, type LogRecord, type Runtime} from '../../src/index.js';
 import {IDENTITY, observation, turnStarted} from './agents.js';
@@ -66,9 +69,17 @@ const first = await host(kept);
 await observe(first);
 print({step: 'empty-disk', core: coreState(first), taken: taken(first), sync: await synced(first)});
 await first.runtime.stop();
+const prior = process.argv[3] === 'prior';
+const addedIndexes = ['filter', 'time', 'subject', 'session', 'data_session'].map(suffix => 'core_history_' + suffix);
+if (prior) {
+  const db = openModuleDatabase(kept, 'core');
+  for (const name of addedIndexes) db.exec(`DROP INDEX ${name}`);
+  db.close();
+}
 mkdirSync(fresh, {mode: 0o700});
 fill();
 const restarted = await host(kept);
+if (prior) await assert.rejects(takeExistingLock(join(kept, 'modules', 'core.sqlite')), {name: 'AbortError'});
 await observe(restarted);
 print({step: 'restart-full-disk', core: coreState(restarted), taken: taken(restarted), sync: await synced(restarted)});
 const started = await host(fresh);
@@ -82,3 +93,9 @@ const after = async (hosted: Hosted): Promise<object> => ({core: coreState(hoste
 print({step: 'room-again', restarted: await after(restarted), started: await after(started)});
 await restarted.runtime.stop();
 await started.runtime.stop();
+if (prior) {
+  const db = openModuleDatabase(kept, 'core');
+  const indexes = db.prepare('PRAGMA index_list(core_history)').all().map(row => row.name);
+  db.close();
+  for (const name of addedIndexes) assert.ok(indexes.includes(name), name);
+}

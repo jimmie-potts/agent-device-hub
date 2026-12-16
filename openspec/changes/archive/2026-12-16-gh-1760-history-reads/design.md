@@ -14,4 +14,4 @@ Keep the main loop responsive, retain all facts and preserve the existing sequen
 
 ## Risks / Trade-offs
 
-A failed migration rolls back and refuses startup. Preserve the stopped backup and fix forward. Private synthetic measurements must cover WAL, temporary space, peak growth and first-open time before rollout. Installing this change is separate. Page rows are ordered by commit while the open spans reflect the current read. Readers keep the same filters between pages. A read timeout must never produce a partial page or an action.
+A failed migration rolls back. On a full disk the core keeps its lease and retries the worker on demand after backoff. Other migration errors refuse startup. Preserve the stopped backup and fix forward. Private synthetic measurements must cover WAL, temporary space, peak growth and first-open time before rollout. Installing this change is separate. Page rows are ordered by commit while the open spans reflect the current read. Readers keep the same filters between pages. A read timeout must never produce a partial page or an action.

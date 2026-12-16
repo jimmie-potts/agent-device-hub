@@ -132,11 +132,14 @@ three 128-byte session keys per row, peak extra disk was 2.08 GB including
 the WAL, process RSS reached 660 MB and startup took 11.4 seconds.
 The Mac batch's existing readiness deadline still applies.
 
-The worker creates the indexes in one transaction. Failure rolls back
-that transaction and refuses core startup. Preserve the store and any
-WAL, resolve the capacity or storage fault and follow the owning operator
-procedure. A later start can repeat the migration. An interrupted commit
-uses ordinary SQLite recovery. Existing indexes need no rebuild on restart.
+The worker creates the indexes in one transaction. If the disk fills,
+the transaction rolls back. The core stays running with its lease and
+refuses durable work. Once the backoff expires, the next request for
+durable work retries the migration in the worker. The store opens
+when the migration succeeds. Other migration failures refuse startup.
+Preserve the store and any WAL, resolve the storage fault and follow
+the owning operator procedure. SQLite recovers an interrupted commit.
+Existing indexes need no rebuild on restart.
 Keep recovery eligibility separate from this forward assessment.
 
 ## Core history fact log
