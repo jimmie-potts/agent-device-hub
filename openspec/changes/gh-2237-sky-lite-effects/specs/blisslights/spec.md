@@ -15,3 +15,8 @@ The operator SHALL be able to choose breathing or steady light for a fresh, supp
 #### Scenario: Inconsistent verification
 - **WHEN** either verification is lost, late or disagrees with the requested effect
 - **THEN** the operator sees an uncertain result and the system requires an explicit refresh without replaying the change
+
+#### Scenario: Unconfirmed browser request
+- **WHEN** the browser loses a change request without a definitive operation record
+- **THEN** a visible warning and a shared lock on lighting, rotation and breathing survive reload
+- **AND** the operator can request a new reading without replaying the change

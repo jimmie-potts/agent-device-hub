@@ -34,8 +34,7 @@ function restriction(settings: Settings): string {
 function Page({context}: {context: FrontendContext}): React.JSX.Element {
   const {api, connected, ui: {Command}} = context;
   const [view, setView] = useState<{api: FrontendContext['api']; state: State}>();
-  const [lastEffect, setLastEffect] = useState<string>();
-  const [lastEdit, setLastEdit] = useState<string>();
+  const [lastChange, setLastChange] = useState<string>();
   const [reads, setReads] = useState(() => [crypto.randomUUID()]);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -58,8 +57,8 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
   const state = connected && view?.api === api ? view.state : undefined;
   const reading = state?.reading;
   const settings = reading?.settings;
-  const editKey = 'module:blisslights:lighting:' + state?.generation.epoch + ':' + state?.observationRevision;
-  const effectKey = 'module:blisslights:breathing:' + state?.generation.epoch + ':' + state?.observationRevision;
+  // One unresolved change fences every write based on this observation, including after reload.
+  const changeKey = 'module:blisslights:rotation:' + state?.generation.epoch + ':' + state?.observationRevision;
   const age = reading ? now - reading.observedAtMs : 0;
   const stale = age >= freshMs || age < 0;
   const ready = Boolean(state && context.control && context.operationsLive && !state.pending);
@@ -70,11 +69,8 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
   function send(command: FrontendCommand, request: Action | Edit) {
     const action = typeof request === 'string' ? request : request.action;
     if (!ready || !state || command.locked) return;
-    if (action === 'set-breathing') {
-      if (!canBreathe) return;
-      setLastEffect(effectKey);
-    } else if (action !== 'refresh' && !fresh) return;
-    if (action === 'apply') setLastEdit(editKey);
+    if (action === 'set-breathing' ? !canBreathe : action !== 'refresh' && !fresh) return;
+    setLastChange(action === 'refresh' ? undefined : changeKey);
     const attempt = command.run({family: 'blisslights-control', target, requestId: crypto.randomUUID(),
       data: {...(typeof request === 'string' ? {action} : request), expectedConfigurationRevision: state.configurationRevision, expectedGeneration: state.generation}});
     // A refresh has no effect. Keep its receipt while allowing a new explicit read even if HTTP lost the first one.
@@ -105,8 +101,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
           {command.requestId !== undefined && (command.phase?.kind !== 'completed' || command.phase.code !== undefined) && <span role="status">{command.text}</span>}
         </>}
       </Command>)}
-      <Command context={context} target={target}
-        attemptKey={'module:blisslights:rotation:' + state?.generation.epoch + ':' + state?.observationRevision}>{command => <>
+      <Command context={context} target={target} attemptKey={changeKey}>{command => <>
         <button disabled={!fresh || command.locked || reading?.rotation !== 'rotating'} onClick={() => send(command, 'pause')}>Pause rotation</button>
         <button disabled={!fresh || command.locked || reading?.rotation !== 'paused' || !reading.resumable} onClick={() => send(command, 'resume')}>Resume rotation</button>
         {command.requestId !== undefined && <span role="status">{command.text}</span>}
@@ -117,23 +112,20 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
       <p>{settings.breathing === 1 ? 'Clouds and stars fade together. Return to steady to edit lighting or rotation.' :
         'Clouds and stars will fade together. Starting the effect discards unsent edits.'}</p>
       <div className="sky-lite-actions">
-        <Command context={context} target={target} attemptKey={effectKey}>{command =>
+        <Command context={context} target={target} attemptKey={changeKey}>{command =>
           <button disabled={!ready || command.locked} onClick={() => send(command, {action: 'set-breathing', enabled: settings.breathing === 0})}>
             {settings.breathing === 1 ? 'Return to steady' : 'Start breathing'}
           </button>
         }</Command>
       </div>
     </div>}
-    {lastEffect !== undefined && <Command context={context} target={target} attemptKey={lastEffect}>{command =>
-      command.requestId !== undefined && <p role="status">Breathing · {command.text}</p>
-    }</Command>}
     {state && settings && editable(settings) && current &&
-      <Command context={context} target={target} attemptKey={editKey}>{command =>
-        <LightingEditor key={editKey} settings={settings} previous={state.previous} disabled={!fresh || command.locked}
+      <Command context={context} target={target} attemptKey={changeKey}>{command =>
+        <LightingEditor key={changeKey} settings={settings} previous={state.previous} disabled={!fresh || command.locked}
           apply={lighting => send(command, {action: 'apply', lighting})}/>
       }</Command>}
-    {lastEdit !== undefined && <Command context={context} target={target} attemptKey={lastEdit}>{command =>
-      command.requestId !== undefined && <p role="status">Last Apply · {command.text}</p>
+    {lastChange !== undefined && lastChange !== changeKey && <Command context={context} target={target} attemptKey={lastChange}>{command =>
+      command.requestId !== undefined && <p role="status">Last change · {command.text}</p>
     }</Command>}
     {current && reading?.settings && reading.rotation !== 'unknown' && !editable(reading.settings) &&
       <p>Lighting changes require a verified brightness level from 1 to 3.</p>}
