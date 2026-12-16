@@ -17,7 +17,7 @@ import type {CoreChange} from './store.js';
 import type {Operation} from './operations.js';
 import {createRoutines, routineCommand, type Routines, type Routine, type PowerDispatchOptions} from './power-schedules.js';
 import {createPowerLimits,PowerLimitStore,type PowerLimits} from './power-limits.js';
-import {checkAutomationDevices, type AutomationDevice} from './automation-devices.js';
+import type {AutomationDevice} from './automation-devices.js';
 import {createArtSchedule,type ArtSchedule} from './art-schedule.js';
 import {ArtScheduleStore} from './art-schedule-store.js';
 import {ArtScheduleInputs} from './art-schedule-inputs.js';
@@ -151,8 +151,7 @@ export class AutomationPart implements CorePart {
   #targetDraft(data: ArtTargets): StateDraft<ArtTargets> {
     return {subject: 'art', type: 'org.bunny.art-targets.updated', dataschema: 'https://bunny.invalid/events/art-targets/2.0', data};
   }
-  async setDevices(devices: readonly AutomationDevice[], transaction: CoreHandle['transaction']): Promise<void> {
-    const configured = checkAutomationDevices(devices);
+  async setDevices(configured: readonly AutomationDevice[], transaction: CoreHandle['transaction']): Promise<void> {
     const targets = configured.flatMap((item): ArtPlanTarget[] => item.owner === 'bunny/modules/pixoo' ? [{target: item.id, kind: 'pixoo'}]
       : item.owner === 'bunny/modules/tidbyt' ? [{target: item.id, kind: 'tidbyt'}] : []);
     if (JSON.stringify(targets) !== JSON.stringify(this.#artTargets.targets)) {

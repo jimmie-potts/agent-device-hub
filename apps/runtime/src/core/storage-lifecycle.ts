@@ -63,8 +63,8 @@ export class StorageLifecycle {
   }
 
   // The runtime supplies the initial display list after module admission.
-  targetsFull(): void {
-    if (this.available) this.#refused('targets', 'capacity');
+  targetsRefused(reason: Reason): void {
+    if (this.#state.phase === 'ready') this.#refused('targets', reason);
   }
 
   #refused(step: Step, reason: Reason): void {

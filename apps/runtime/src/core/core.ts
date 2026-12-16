@@ -41,7 +41,7 @@ import {CompanionPart} from './companion-part.js';
 import {AutomationPart, type AutomationControls} from './automation-part.js';
 import {definitionFactFields, holdsAutomationSecret, isAutomationDefinitionFact, isAutomationDefinitionSchema, isAutomationDefinitionType, type HoldsAutomationSecret} from './automation-definitions.js';
 import type {Redactions} from '../log.js';
-import type {AutomationDevice} from './automation-devices.js';
+import {checkAutomationDevices, type AutomationDevice} from './automation-devices.js';
 import type {ArtCatalogRead} from './art-catalog.js';
 import type {ModeParticipant} from './mode-participants.js';
 import type {Operation} from './operations.js';
@@ -375,14 +375,17 @@ class Core {
   setAutomationDevices(devices: readonly AutomationDevice[]): Promise<void> {
     return this.#run(async () => {
       if (this.#storage.stopping) return;
-      this.#pendingDevices = devices;
+      // Validate before replacing a list still awaiting a successful commit.
+      this.#pendingDevices = checkAutomationDevices(devices);
       if (!this.#storage.available) return;
       try {
         await this.#publishDevices();
       } catch (error) {
-        if (this.#store.takeFailure() !== 'full') throw error;
-        this.#degraded('capacity');
-        this.#storage.targetsFull();
+        const failure = this.#store.takeFailure();
+        if (failure === undefined) throw error;
+        const reason = failure === 'full' ? 'capacity' : 'unavailable';
+        this.#storage.targetsRefused(reason);
+        this.#degraded(reason);
         this.#schedule();
       }
     });

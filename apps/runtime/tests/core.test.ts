@@ -670,7 +670,7 @@ it('a stop during open wins over its completion and any later recovery request',
   assert.deepEqual(steps, ['open']);
 });
 
-it('late failure restoring display targets keeps all clients out and never repeats stale capture cleanup', async context => {
+for (const start of ['clean', 'deferred'] as const) it(`a display write failure after a ${start} open pauses access and retries only that write`, async context => {
   const clock = manualClock(), reader = fixture('reader');
   let openings = 0, db: DatabaseSync | undefined;
   let handle: CoreHandle | undefined;
@@ -678,7 +678,7 @@ it('late failure restoring display targets keeps all clients out and never repea
   const module = createCoreModule({parts: [{
     start: core => {handle = core;return Promise.resolve();},
     open: database => {
-      if (++openings === 1) throw full();
+      if (++openings === 1 && start === 'deferred') throw full();
       db = database;
       database.exec(`
         UPDATE music_capture SET record = json_set(record, '$.endpointId', 'synthetic-input', '$.availability', 'available');
@@ -688,9 +688,11 @@ it('late failure restoring display targets keeps all clients out and never repea
   }]});
   await run(context, {modules: [module, reader], clock, scheduler: clock.scheduler});
   assert.ok(handle);
+  assert.equal(handle.available, start === 'clean');
   await module.setAutomationDevices([{id: 'desk-display', owner: 'bunny/modules/pixoo'}]);
+  assert.equal(handle.available, false);
   const sync = () => contextOf(reader).sdk.sync(['session', 'art-targets', 'music-capture-state'], () => {}, {timeoutMs: 2000});
-  clock.advance(1000);
+  if (start === 'deferred') clock.advance(1000);
   const failed = await sync();
   assert.equal(failed.status === 'rejected' && failed.error.error.code, 'unavailable');
   assert.equal(handle.available, false);
@@ -699,8 +701,14 @@ it('late failure restoring display targets keeps all clients out and never repea
   assert.equal(count('org.bunny.music-capture.updated'), 1);
   assert.equal(count('org.bunny.art-targets.updated'), 0);
   assert.throws(() => module.automation.rules(), /unavailable/);
+  // An invalid assignment must not replace the valid targets awaiting retry.
+  await assert.rejects(module.setAutomationDevices([{id: 'bad id', owner: 'bunny/modules/pixoo'}]), /invalid-automation-devices/);
   db.exec('DROP TRIGGER refuse_targets');
-  clock.advance(2000);
+  clock.advance(start === 'clean' ? 999 : 1999);
+  await flush();
+  assert.equal(handle.available, false);
+  clock.advance(1);
+  await waitFor(() => handle?.available === true, 2000, 'the scheduled target retry without a sync');
   const result = await sync();
   assert.equal(result.status, 'synced');
   try {
@@ -709,7 +717,7 @@ it('late failure restoring display targets keeps all clients out and never repea
     const capture = result.copy.get({family: 'music-capture-state', id: 'music'})?.data as {endpointId: string | null};
     assert.equal(capture.endpointId, null);
   } finally {await result.copy.close();}
-  assert.equal(openings, 2);
+  assert.equal(openings, start === 'clean' ? 1 : 2);
   assert.equal(count('org.bunny.music-capture.updated'), 1, 'cleanup committed only once');
   assert.equal(count('org.bunny.art-targets.updated'), 1, 'target publication committed only once');
 });
