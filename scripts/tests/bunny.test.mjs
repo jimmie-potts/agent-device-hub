@@ -597,6 +597,7 @@ test('explicit preparation uses the selected stopped image, state and a separate
 
 test('manual history preparation keeps a durable hold after losing a reply or the stopped identity', async t => {
   const {readPending} = await import('../bunny-operations.mjs');
+  const {startGate} = await import('../mac-signin.mjs');
   const root = await historyRoot(t);
   const f = fixture();
   const project = 'synthetic';
@@ -628,8 +629,10 @@ test('manual history preparation keeps a durable hold after losing a reply or th
     await assert.rejects(invoke(reconcile, f.run), 'still running worker');
     assert.equal((await invoke(reconcile, run)).outcome, 'reconciled');
     assert.equal(await readPending({project, root}), undefined);
+    await startGate({operations: root, project}, f.info);
   }
   const result = await invoke(attempt, args => args.includes('worker-prepare-history') ? complete : f.run(args));
   assert.equal(result.built, 0);
   assert.equal(await readPending({project, root}), undefined);
+  await startGate({operations: root, project}, f.info);
 });

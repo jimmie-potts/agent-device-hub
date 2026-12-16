@@ -248,8 +248,9 @@ export async function operate(plan, run = docker, checkPrivate = privateHostDire
   if (plan.command === 'prepare-history') {
     const {Outcome} = await import('../packages/sdk/dist/src/evidence.js');
     const id = 'history-' + randomUUID();
+    // Sign-in reserves targetImage for deployment records that replace a container.
     const record = {id, project: plan.project, operation: plan.command, phase: 'preparing-history',
-      outcome: Outcome.uncertain, previous: historyTarget(info, plan.project), targetImage: workerImage,
+      outcome: Outcome.uncertain, previous: historyTarget(info, plan.project), workerImage,
       candidate: workerRevision, archiveVolume: plan.archiveVolume, archive: plan.path, startedAt: new Date().toISOString()};
     await lease.record(record);
     const result = await runHistoryPreparation(run, {image: workerImage, candidate: workerRevision, revision,
