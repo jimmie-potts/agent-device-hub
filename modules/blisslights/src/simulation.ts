@@ -9,10 +9,11 @@ class SimulatedProjector implements Projector {
   #power: Power;
   readonly simulatedPower = {
     read: () => Promise.resolve(structuredClone(this.#current())),
-    change: (before: Power, edit: PowerEdit, at: number) => Promise.resolve().then(() => {
+    change: (before: Power, edit: PowerEdit, at: number, expected: readonly number[]) => Promise.resolve().then(() => {
       const now = this.now();
       const next = changedPower(before, edit, at);
-      if (!next || !samePower(this.#current(), before) || elapsed(next, now) !== next)
+      if (!next || !samePower(this.#current(), before) || elapsed(next, now) !== next ||
+          expected.length !== this.#effect.length || !this.#effect.every((value, i) => value === expected[i]))
         throw new Error('Simulated power changed');
       this.#commit(this.#effect, next);
     }),
@@ -25,6 +26,8 @@ class SimulatedProjector implements Projector {
     // The shipped simulator restarts with the runtime. Keep its device state independent
     // of the owner's last observation, which can predate a lost reply.
     if (!db) return;
+    // The previous version created the table at startup but saved its first row only on a write.
+    const existed = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='simulated_projector'").get();
     db.exec(`CREATE TABLE IF NOT EXISTS simulated_projector(slot INTEGER PRIMARY KEY CHECK(slot=1),
       effect BLOB NOT NULL CHECK(length(effect)=7), powered INTEGER NOT NULL CHECK(powered IN (0,1))) STRICT`);
     if (!db.prepare("SELECT 1 FROM pragma_table_info('simulated_projector') WHERE name='timers'").get())
@@ -39,6 +42,7 @@ class SimulatedProjector implements Projector {
       if (!validPower(power)) throw new Error('Invalid simulated timer state');
       this.#power = power;
     } else {
+      if (existed) this.#power.timers.startedAtMs = null;
       this.#persist(this.#effect, this.#power);
     }
   }
@@ -108,7 +112,7 @@ function remote(link: DeviceLink): Projector {
       if (!validPower(power)) throw new Error('Invalid simulated power');
       return power;
     },
-    async change(before, edit, at) {await call('change-power', {before, edit, at});},
+    async change(before, edit, at, expected) {await call('change-power', {before, edit, at, expected});},
   }, connect: () => Promise.resolve({...session,
     async read() {
       const fields = await call('read');
@@ -133,9 +137,9 @@ export function simulation(build: (device: Projector) => BunnyModule): DeviceSim
       serve(light, {method, args}) {
         if (method === 'power') return light.simulatedPower.read();
         if (method === 'change-power') {
-          const request = args as {before: Power; edit: PowerEdit; at: number};
-          if (!validPower(request?.before)) throw new Error('Invalid simulated power');
-          return light.simulatedPower.change(request.before, request.edit, request.at).then(() => true);
+          const request = args as {before: Power; edit: PowerEdit; at: number; expected: number[]};
+          if (!validPower(request?.before) || !Array.isArray(request.expected)) throw new Error('Invalid simulated power');
+          return light.simulatedPower.change(request.before, request.edit, request.at, request.expected).then(() => true);
         }
         if (method === 'read') return light.read();
         if (method !== 'write' || !Array.isArray(args) || args.length !== 7 || !args.every(Number.isInteger))

@@ -12,7 +12,7 @@ export interface Session {
 export interface Projector {
   connect(deadline: number): Promise<Session>;
   // Only disposable devices implement this independent observation and actuator.
-  simulatedPower?: {read(): Promise<Power>; change(before: Power, edit: PowerEdit, at: number): Promise<void>};
+  simulatedPower?: {read(): Promise<Power>; change(before: Power, edit: PowerEdit, at: number, expected: readonly number[]): Promise<void>};
 }
 
 function complete(fields: number[]): fields is [number, number, number, number, number, number, number] {
@@ -116,7 +116,7 @@ export class Rotation {
         const powerChange = timerEdit ?? powerEdit;
         if (powerChange && power && observed) {
           const at = timerEdit?.effectiveAtMs ?? this.now();
-          await power.change(observed, powerChange, at);
+          await power.change(observed, powerChange, at, fresh);
           observed = changedPower(observed, powerChange, at);
           if (!observed) return {code: 'uncertain-result'};
         } else await session.write([...desired]);
