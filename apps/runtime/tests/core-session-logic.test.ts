@@ -196,6 +196,49 @@ it('Stop on the approval turn clears the marker; Stop on an earlier or unknown t
   assert.deepEqual(approvals(s.record('session')), []);
 });
 
+it('Codex resolves only the identified request and preserves concurrent waits', async context => {
+  const s = await Sessions.open(context, id => ({...desktop(id), client: 'local'}));
+  await s.observe('session', started);
+  await s.observe('session', unknownApproval);
+  await s.observe('session', known('attention-approval', 'a'));
+  await s.observe('session', known('attention-approval', 'b'));
+  await s.observe('session', known('attention-input', 'input'));
+  await s.observe('session', known('question-continuing', 'question'));
+  const before = s.record('session');
+  const decision = s.observation('session', known('attention-resolved', 'a'));
+  assert.equal(await s.take(decision), 'applied');
+  const after = s.record('session');
+  assert.deepEqual(after.attention.items, before.attention.items.filter(item => item.id.status !== 'known' || item.id.id !== 'a'));
+  assert.equal(after.work.state, 'active');
+  assert.deepEqual(after.outcome.notices, before.outcome.notices);
+  assert.equal(await s.take(structuredClone(decision)), 'duplicate');
+  await s.observe('session', known('attention-resolved', 'unrelated'));
+  assert.deepEqual(s.record('session').attention.items, after.attention.items);
+  const cleared = s.world.published.filter(item => item.message.type === 'org.bunny.attention.cleared');
+  assert.equal(cleared.length, 1);
+  await s.observe('session', ended);
+  assert.deepEqual(approvals(s.record('session')), [['turn-1', 'b']]);
+});
+
+it('a Codex resolution cannot disambiguate a reused ID across kinds', async context => {
+  const s = await Sessions.open(context, desktop);
+  await s.observe('session', started);
+  await s.observe('session', known('attention-approval', 'shared'));
+  await s.observe('session', known('attention-input', 'shared'));
+  const before = s.record('session').attention.items;
+  assert.equal(await s.observe('session', known('attention-resolved', 'shared')), 'ambiguous');
+  assert.deepEqual(s.record('session').attention.items, before);
+});
+
+it('an ordered Codex resolution for another turn cannot retire a pending approval', async context => {
+  const s = await Sessions.open(context, desktop);
+  await s.observe('session', started, {sequence: 1});
+  await s.observe('session', unknownApproval, {sequence: 2});
+  await s.observe('session', known('attention-resolved', 'other'), {turn: 'different', sequence: 3});
+  assert.deepEqual(approvals(s.record('session')), [['turn-1', 'no-id']]);
+  assert.deepEqual(s.record('session').turn, {status: 'known', id: 'turn-1'});
+});
+
 it('Codex turn end clears its own turn no-ID approval', async context => {
   const s = await Sessions.open(context, desktop);
   await s.observe('session', started);

@@ -556,6 +556,10 @@ The core SHALL keep each root session's latest host session ID with its record, 
 - **WHEN** a hook observes a turn start, an approval prompt, its resolution and the turn's end
 - **THEN** the core publishes `attention.raised`, `attention.cleared` with cause `resolved` and `turn.ended`; the record ends `finished` with no attention and one unread notice; and nothing in the inbox family is published
 
+#### Scenario: A Codex decision while other requests are pending
+- **WHEN** the core receives a Codex `attention-resolved` observation with a known turn and request ID
+- **THEN** it clears only the unique matching item on that turn, keeps unidentified approvals and other requests, and leaves the selected turn alone. If multiple kinds match, it marks attention ambiguous and clears nothing.
+
 #### Scenario: Occurrences as MAPPING.md names them
 - **WHEN** an approval without a request ID is forgotten at its turn's end, a newer turn retires one raised on an earlier turn, and a runtime end retires a session and its subagent
 - **THEN** `attention.cleared` names cause `turn-ended`, then cause `turn-retired` with the observation's turn and the item's own turn, and `session.ended` precedes one `retired` removal per record at one revision, which history keeps

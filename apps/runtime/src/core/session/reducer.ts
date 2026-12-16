@@ -71,7 +71,7 @@ export function forgetRetiredApprovals(session: StoredSession): void {
   session.attention = session.attention.filter(item => !retiredApproval(session, item));
 }
 
-/** A completed tool, Stop or Interrupt ends the wait for approvals without a request ID on that known turn. */
+/** Stop, Interrupt or a provider with synchronous dialog completion can retire an unidentified approval. */
 function forgetTurnApprovals(session: StoredSession, turn: KnownId): void {
   if (turn.status === 'known') {
     session.attention = session.attention.filter(item => !(item.kind === 'approval' && item.id.status === 'unknown' && sameTurn(item.turn, turn)));
@@ -261,7 +261,9 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   const selectedStart = bestEffort && event.kind === 'turn-started' && turn.status === 'known';
   const matchingStop = bestEffort && event.kind === 'turn-ended' && sameTurn(session.turn, turn) &&
     !session.unavailable.some(item => item.dimension === 'activity' && item.reason === 'ambiguous');
-  const canSelect = lifecycle && !retired && !rootStart && (eventDimension === 'activity' || order.status === 'known');
+  // A Codex decision can arrive for an older turn. It cannot prove that the selected turn ended.
+  const codexResolution = event.kind === 'attention-resolved' && session.identity.provider === 'codex';
+  const canSelect = lifecycle && !retired && !rootStart && !codexResolution && (eventDimension === 'activity' || order.status === 'known');
   let ambiguous = false;
   if (selectedStart) selectTurn(session, turn, consumers, true);
   else if (canSelect && previous !== undefined && turn.status === 'known' && session.turn.status === 'known' && !sameTurn(turn, session.turn)) {
@@ -373,8 +375,16 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     case 'attention-resolved': {
       const attention = event.attention;
       if (attention.status === 'known' && turn.status === 'known') {
-        session.attention = session.attention.filter(item => !(item.id.status === 'known' && item.id.id === attention.id && sameTurn(item.turn, turn)));
-        forgetTurnApprovals(session, turn);
+        const matches = (item: Attention): boolean => sameId(item.id, attention) && sameTurn(item.turn, turn);
+        // The resolution carries no kind. A reused ID cannot tell us which request was answered.
+        const remaining = session.attention.filter(item => !matches(item));
+        if (codexResolution && session.attention.length - remaining.length > 1) {
+          unavailable(session, 'attention', 'ambiguous');
+          ambiguous = true;
+          break;
+        }
+        session.attention = remaining;
+        if (!codexResolution) forgetTurnApprovals(session, turn);
       } else {
         unavailable(session, 'attention', 'ambiguous');
         ambiguous = true;
