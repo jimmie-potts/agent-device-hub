@@ -297,7 +297,7 @@ it('retained inbox and notice stay unavailable until the whole store opens, then
   }}]});
   const pixoo = fixture('pixoo'), other = fixture('other');
   const second = await run(context, {...options, modules: [core, gadget.module(), pixoo, other]});
-  const {tool} = await gatewayReader(second.runtime);
+  const {call, tool} = await gatewayReader(second.runtime);
   const consumer = contextOf(pixoo).sdk;
   const ack = async (sdk: Sdk) => {
     const reply = await sdk.request(`bunny.cmd.notice-acknowledge.${SESSION_ID}`, {
@@ -323,12 +323,29 @@ it('retained inbox and notice stay unavailable until the whole store opens, then
   const history = await tool('core_history', {});
   assert.equal(history.isError, true);
   assert.match(JSON.stringify(history.structuredContent), /"code":"unavailable"/);
-  assert.equal(attempts, 1, 'reads and handling do not initiate or queue behind migration');
-  assert.equal(gadget.commands.length, 1);
+  // Send again checks the saved device command via an inbox sync on a fresh gateway.
+  const data = {expectedRevision: item.revision, action: 'send-again'};
+  const resend = await tool('core_handle_inbox', {id: item.id, ...data});
+  const generic = await tool('core_send_command', {family: 'inbox-handle', target: item.id, data});
+  const family = await call('/api/v2/families/inbox-item', reader.token);
+  assert.deepEqual({refused: resend.isError, status: family.status, attempts, commands: gadget.commands.length},
+    {refused: true, status: 503, attempts: 1, commands: 1}, 'inbox sync and handling do not reopen storage or send');
+  for (const answer of [resend, generic]) {
+    assert.equal(answer.isError, true);
+    assert.match(JSON.stringify(answer.structuredContent), /"code":"unavailable"/);
+  }
+  assert.equal((family.body.error as {code: string}).code, 'unavailable');
 
-  const restored = (await notices(consumer))?.[0];
-  assert.equal(attempts, 2, 'sync retries after backoff');
-  assert.deepEqual(restored, notice);
+  const combined = await consumer.sync(['session', 'inbox-item'], () => {}, {timeoutMs: 2000});
+  assert.equal(combined.status, 'synced', 'a session sync can still recover storage with the inbox included');
+  try {
+    assert.equal(attempts, 2, 'sync retries after backoff');
+    assert.deepEqual(combined.copy.get({family: 'inbox-item', id: item.id})?.data, item);
+  } finally {await combined.copy.close();}
+  assert.deepEqual((await notices(consumer))?.[0], notice);
+  const recovered = await call('/api/v2/families/inbox-item', reader.token);
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(recovered.body.records, items);
   assert.deepEqual((await tool('core_inbox', {})).structuredContent.data.result.items, items);
   assert.equal(await ack(consumer), 'accepted');
   assert.deepEqual((await notices(consumer))?.[0]?.acknowledgedBy, ['pixoo']);

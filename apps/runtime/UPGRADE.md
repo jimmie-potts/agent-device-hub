@@ -136,8 +136,10 @@ The worker creates the indexes in one transaction. If the disk fills,
 the transaction rolls back. The core stays running with its lease and
 refuses durable work. Once the backoff expires, a session sync or a
 valid lifecycle observation can retry the migration in the worker.
-While the store is closed, inbox and history reads, notice acknowledgments
-and inbox actions return `unavailable`. They do not trigger a retry.
+While the store is closed, inbox-only syncs, inbox and history tools,
+notice acknowledgments and inbox actions return `unavailable`. They do not
+trigger a retry. A sync that includes other families can still reopen the
+store, even if it also asks for the inbox.
 The store opens when the migration succeeds. Pending actions resume
 their deadline timers without resending commands. The core restores configured display
 targets and retires stale capture state. Other migration failures refuse startup.

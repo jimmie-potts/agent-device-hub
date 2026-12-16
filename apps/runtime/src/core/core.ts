@@ -1094,6 +1094,11 @@ class Core {
       return errorBody('unavailable', {detail: 'the core could not open its store'});
     }
     if (this.#stopped) return errorBody('unavailable', {detail: 'the core is stopping'});
+    // The gateway also syncs the inbox to check a saved command before Send again.
+    // An inbox lookup must refuse before queueing, even after the reopen backoff.
+    if (!this.#storeAvailable && request.data.families.every(family => family === 'inbox-item')) {
+      return errorBody('unavailable', {detail: 'the core inbox is unavailable'});
+    }
     // Resolve optional content outside the transaction queue. A later sync can recover a failed read.
     if (request.data.families.includes('apartment-zones')) await this.#apartmentZones.prepare();
     return this.#run(async () => {
