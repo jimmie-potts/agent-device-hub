@@ -84,6 +84,10 @@
       "types": "./dist/v2/art.d.ts",
       "import": "./dist/v2/art.js"
     },
+    "./v2/presence-data": {
+      "types": "./dist/v2/presence-data.d.ts",
+      "import": "./dist/v2/presence-data.js"
+    },
     "./v2/music-playback-data": {
       "types": "./dist/v2/music-playback-data.d.ts",
       "import": "./dist/v2/music-playback-data.js"

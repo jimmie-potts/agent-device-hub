@@ -4,18 +4,15 @@ import {advanceRevision, initializeRevision} from '../revision.js';
 import {LIBRARY_BYTES, type ActivePreferences, type Preference, type PreferenceHistory, type PreferenceLibrary, type PreferenceView} from './model.js';
 import {fail, type PreferenceInput} from './validation.js';
 
-export type Stage<T = PreferenceInput> = {ref: string; requestId: string; input: T; expires: number};
-const parsed = <T>(row: {record: string} | undefined): T | undefined => row === undefined ? undefined : JSON.parse(row.record) as T;
-export class PreferenceStore<T = PreferenceInput> {
+import {parsed, StagedInputs, type Stage as InputStage} from '../staged-inputs.js';
+export type Stage<T = PreferenceInput> = InputStage<T>;
+export class PreferenceStore<T = PreferenceInput> extends StagedInputs<T> {
   get table(): string {return this.namespace === 'knowledge' ? 'knowledge' : 'preferences';}
-  get prefix(): string {return this.namespace === 'knowledge' ? 'knowledge' : 'preference';}
-  constructor(readonly database: DatabaseSync, readonly namespace: 'preferences' | 'knowledge' = 'preferences') {
+  constructor(database: DatabaseSync, readonly namespace: 'preferences' | 'knowledge' = 'preferences') {
+    super(database, namespace === 'knowledge' ? 'knowledge' : 'preference');
     database.exec(`CREATE TABLE IF NOT EXISTS ${this.table} (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS ${this.prefix}_meta (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL) STRICT;
-      INSERT INTO ${this.prefix}_meta VALUES(1,0) ON CONFLICT(id) DO NOTHING;
-      CREATE TABLE IF NOT EXISTS ${this.prefix}_inputs (ref TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, record TEXT NOT NULL) STRICT;
-      CREATE TABLE IF NOT EXISTS ${this.prefix}_receipts (request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL) STRICT;
-      DELETE FROM ${this.prefix}_inputs;`);
+      INSERT INTO ${this.prefix}_meta VALUES(1,0) ON CONFLICT(id) DO NOTHING;`);
     initializeRevision(database, this.revision());
   }
   revision(): number {return (this.database.prepare(`SELECT revision FROM ${this.prefix}_meta WHERE id=1`).get() as {revision: number}).revision;}
@@ -54,12 +51,4 @@ export class PreferenceStore<T = PreferenceInput> {
     this.#capacity();
   }
   #capacity(): void {if (Buffer.byteLength(JSON.stringify(this.library())) > LIBRARY_BYTES) fail('capacity');}
-  stage(stage: Stage<T>): void {this.database.prepare(`INSERT INTO ${this.prefix}_inputs VALUES(?,?,?)`).run(stage.ref, stage.requestId, JSON.stringify(stage));}
-  input(ref: string): Stage<T> | undefined {return parsed<Stage<T>>(this.database.prepare(`SELECT record FROM ${this.prefix}_inputs WHERE ref=?`).get(ref) as {record: string} | undefined);}
-  inputFor(requestId: string): Stage<T> | undefined {return parsed<Stage<T>>(this.database.prepare(`SELECT record FROM ${this.prefix}_inputs WHERE request_id=?`).get(requestId) as {record: string} | undefined);}
-  discard(ref: string): void {this.database.prepare(`DELETE FROM ${this.prefix}_inputs WHERE ref=?`).run(ref);}
-  expireStages(now: number): void {this.database.prepare(`DELETE FROM ${this.prefix}_inputs WHERE json_extract(record,'$.expires')<=?`).run(now);}
-  stagedCount(): number {return (this.database.prepare(`SELECT COUNT(*) AS count FROM ${this.prefix}_inputs`).get() as {count: number}).count;}
-  receipt(requestId: string): string | undefined {return (this.database.prepare(`SELECT fingerprint FROM ${this.prefix}_receipts WHERE request_id=?`).get(requestId) as {fingerprint: string} | undefined)?.fingerprint;}
-  remember(requestId: string, fingerprint: string): void {this.database.prepare(`INSERT INTO ${this.prefix}_receipts VALUES(?,?)`).run(requestId, fingerprint);}
 }

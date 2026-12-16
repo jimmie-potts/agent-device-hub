@@ -1,3 +1,4 @@
+import type {ActivityDocument} from '@jimmie-potts/companions';
 import {chmod, mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {SIMULATED_SECTION as NANOLEAF_SECTION} from '@jimmie-potts/nanoleaf';
@@ -22,6 +23,30 @@ const command = (family: string, data: object) => ({key: `bunny.cmd.${family}.re
   type: `org.bunny.${family.slice(0, family.lastIndexOf('-'))}.${family.slice(family.lastIndexOf('-') + 1)}.requested`, subject: 'reachy',
   dataschema: `https://bunny.invalid/events/${family}/2.0`, data}});
 export const scenarios: readonly Scenario[] = [...preferenceScenarios, ...knowledgeScenarios, {
+  id: 'activity-history', title: 'private area duration uses civil days and leaves missing evidence unknown after restart',
+  seed: {modules: ['core', 'companions'], sections: {companions: {assistant: {historyTimeZone: 'America/New_York'},
+    activity: {areas: [{area: 'floor', zoneId: 'mat'}]}}}, follows: [{owner: 'bunny/modules/companions', families: ['companion-state', 'assistant-state']}]},
+  steps: [
+    expect('the private history owner is running', h => running(h, ['core', 'companions'])),
+    expect('an anonymous request is denied', answers({as: 'anonymous', method: 'GET', path: '/modules/companions/content/activity-history?day=2026-03-08'},
+      response => refusedWith(response, 401, 'unauthenticated'))),
+    expect('a reader sees a 23 hour day without posture evidence', answers({as: 'reader', method: 'GET', path: '/modules/companions/content/activity-history?day=2026-03-08'},
+      response => {
+        const doc = bodyOf<ActivityDocument>(response);
+        return response.status === 200 && doc?.schema === 'activity-history/1.0' && doc.totals.unknownMs === 23 * 3_600_000 &&
+          doc.totals.sittingMs === 0 && doc.sessions.length === 0 || 'duration answer differs';
+      })),
+    expect('a model destination cannot receive a copy', answers({as: 'reader', method: 'GET', path: '/modules/companions/content/activity-history?day=2026-03-08&destination=model'},
+      response => refusedWith(response, 403, 'forbidden'))),
+    expect('a reader cannot stage a correction', answers({as: 'reader', method: 'POST',
+      path: '/api/v2/modules/companions/upload?family=assistant-input&target=activity&requestId=denied-edit&name=activity.json',
+      headers: {'content-type': 'application/octet-stream'}, body: {}}, response => refusedWith(response, 403, 'forbidden'))),
+    act('restart with the same selected area and no producer', h => h.restart()),
+    expect('an unobserved 25 hour day is still unknown', answers({as: 'reader', method: 'GET', path: '/modules/companions/content/activity-history?day=2026-11-01&view=export'},
+      response => bodyOf<ActivityDocument>(response)?.byArea.floor.unknownMs === 25 * 3_600_000 || 'coverage differs')),
+    expect('no cue or assistant task was created', h => state(h)?.presentation === null && assistant(h)?.tasks.length === 0 || 'unrequested action'),
+  ],
+}, {
   id: 'reachy-text', title: 'optional fixed-text Reachy preserves core attention, scenario attribution and restart without replay',
   seed: {modules: ['core', 'companions'], sections: {companions: {}}, follows: [{owner: 'bunny/core', families: ['session', 'mode', 'operation']},
     {owner: 'bunny/modules/companions', families: ['companion-state']}]},

@@ -52,6 +52,95 @@ checks, `reachy-text` catalog and the runtime dashboard browser journey.
 These checks use synthetic inputs and private disposable stores. Installed
 client smoke and desk installation are separate evidence in the owning issues.
 
+## Private activity history
+
+Choose existing apartment zone IDs in the private `companions` section.
+This synthetic example maps a calibrated point to any of three areas.
+The couch also accepts one stock zone from a selected sensor. Omitting
+`activity` stops collection and leaves committed visits readable.
+
+```json
+{
+  "assistant": {"historyTimeZone": "America/New_York"},
+  "activity": {
+    "singleOccupant": false,
+    "areas": [
+      {"area": "couch", "zoneId": "sofa", "reports": [{"sensorId": "west", "zoneId": "zone-one"}]},
+      {"area": "desk", "zoneId": "work"},
+      {"area": "floor", "zoneId": "mat"}
+    ]
+  }
+}
+```
+
+A stock zone must match the selected sensor, zone and room. A projected
+point needs connected, occupied, unheld evidence, a live target, calibration
+and both coordinates strictly inside one selected rectangle. Only an
+explicit floor rectangle counts. Overlaps between rectangles, conflicting
+reports in a zone and holds supply no duration there. The earlier coordinate
+receipt or the stock zone receipt limits support to five seconds. Device
+delay and a possibly cached initial report limit accuracy. A receipt only
+dates arrival at the runtime. Losing sync or changing the map requires
+fresh reports. Checkpoints run at most five seconds apart while support
+continues. A restart leaves any unsaved gap unknown.
+
+Use the existing read grant for
+`GET /modules/companions/content/activity-history`. Choose one query form
+and optionally set `view=inspect` or `view=export` for correction history.
+Only the local destination is supported.
+
+| Query | Result |
+| --- | --- |
+| `?day=2026-03-08` | One local day in the configured history time zone |
+| `?fromDay=2026-03-01&untilDay=2026-04-01` | Days up to the start of April |
+| `?fromAtMs=1000&toAtMs=5000` | UTC milliseconds, including the start and excluding the end |
+| `?session=visit-id` | The continuous visit containing that interval ID |
+
+The `activity-history/1.0` document groups intervals by visit and area.
+Overlapping evidence counts once. `presenceMs` includes supported location,
+including explicit labels. `reportedPresenceMs` counts the part supported
+by current sensor records. `estimatedPresenceMs` counts estimates outside
+supported time. `unknownMs` includes time without confirmed coverage, even
+when there is an estimate. A vacant couch cannot account for an unobserved
+desk or floor. `sittingMs` and `estimatedSittingMs` distinguish explicit
+sitting evidence and estimates. `ownerSittingMs` needs affirmative owner
+attribution. `assumedOwnerSittingMs` requires the option above, explicit
+one-human evidence and no conflicting occupant. The option defaults off.
+An anonymous target alone never qualifies. These answers cannot trigger
+a greeting, reminder or model call.
+
+The owner accepts internally versioned `activity-interval/1.0` records.
+Each carries a unique ID, continuity ID, UTC bounds, revision, source
+basis, algorithm, plan, floor and zone revisions, and the first and last
+sensor receipts and revisions when available. Reference labels, estimates
+and deliberate conversation labels remain distinct from sensor records.
+An authenticated operator can correct or remove a record through
+`POST /api/v2/modules/companions/upload?family=assistant-input&target=activity&requestId=unique-id&name=activity.json`.
+Send UTF-8 JSON as `application/octet-stream`. Use the interval's returned
+`id` and `revision`, and a fresh request ID for each edit.
+
+```json
+{
+  "action": "correct", "id": "visit-id", "expectedRevision": 1,
+  "replacement": {
+    "fromAtMs": 1200, "toAtMs": 4500, "occupancy": "occupied",
+    "posture": "sitting", "association": "one-human"
+  }
+}
+```
+
+For removal, use `{"action":"delete","id":"visit-id","expectedRevision":2}`.
+A stale revision or duplicate upload fails. After an uncertain reply, read
+the current revision before sending another change. Removing a record also
+removes its correction history and prevents a late checkpoint from restoring
+it. The core retains its original observations separately. No history enters
+the companion knowledge library, conversation context or model tools.
+
+Queries exceeding 4,096 intervals or prior revisions, or a 4 MiB document,
+return `capacity`. Request a smaller period. A storage error returns
+`unavailable` until evidence can be committed again. No retry reconstructs
+lost time. Keep exports and evidence private.
+
 ## Reusable companion cards
 
 Home and the Reachy/MicroDuck pages use the same quiet glass cards. Add either

@@ -1,0 +1,128 @@
+import {randomUUID} from 'node:crypto';
+import type {ApartmentZonesRecord} from '@jimmie-potts/event-contracts/v2/families';
+import {POSITION_LIFETIME_MS, type PresenceObservation} from '@jimmie-potts/event-contracts/v2/presence-data';
+import {DiagnosticEpisodes, fullDisk, recordLog, Outcome, type Cancel, type ModuleContext, type Outbox} from '@jimmie-potts/sdk';
+import {OwnerCopy} from '../owner-copy.js';
+import type {ActivityConfig, Interval} from './contract.js';
+import {compatible} from './query.js';
+import {supported, type Support} from './observations.js';
+import type {ActivityStore} from './store.js';
+
+type Open = {id: string; continuityId: string; from: number; checkpoint: number; support: Support};
+function continuous(a: Support, b: Support): boolean {
+  return a.occupancy === b.occupancy && a.evidence.zoneRevision === b.evidence.zoneRevision &&
+    a.evidence.sources.length === b.evidence.sources.length && a.evidence.sources.every((source, index) => {
+      const next = b.evidence.sources[index];
+      return source.sensorId === next?.sensorId && source.mappingRevision === next.mappingRevision &&
+        source.calibrationRevision === next.calibrationRevision && source.channel === next.channel;
+    });
+}
+
+/** Advance only while both owner copies are current. No query or startup replay writes a visit. */
+export class ActivityRecorder {
+  readonly #zones: OwnerCopy<ApartmentZonesRecord>;
+  readonly #presence: OwnerCopy<PresenceObservation>;
+  readonly #loss: DiagnosticEpisodes;
+  readonly #open = new Map<string, Open>();
+  #timer: Cancel | undefined;
+  #floor: string | undefined;
+  #since: number;
+  #last: number;
+  #closed = false;
+  readonly #pending = new Set<Promise<void>>();
+  #failed = false;
+  constructor(private readonly context: ModuleContext, private readonly outbox: Outbox,
+    private readonly store: ActivityStore, private readonly config: ActivityConfig) {
+    this.#since = this.#last = context.clock.now();
+    this.#zones = new OwnerCopy(context, 'bunny/core', 'apartment-zones', () => this.#update());
+    this.#presence = new OwnerCopy(context, 'bunny/modules/presence-pro', 'presence-observation', () => this.#update());
+    this.#loss = new DiagnosticEpisodes((delay, callback) => context.scheduler.after(delay, callback), (kind, fields) => {
+      if (kind === 'loss' || kind === 'summary') recordLog(context.log, 'operation.failed',
+        {'bunny.operation': 'storage', 'bunny.outcome': Outcome.failed, ...fields});
+      if (kind === 'recovery') recordLog(context.log, 'operation.completed', {'bunny.operation': 'storage', 'bunny.outcome': Outcome.succeeded});
+    });
+  }
+  start(): void {this.#zones.start(); this.#presence.start();}
+  async stop(): Promise<void> {
+    this.#closed = true;
+    this.#timer?.();
+    const now = this.context.clock.now();
+    for (const entry of this.#open.values()) this.#save(entry, now);
+    this.#open.clear();
+    await Promise.all([this.#zones.close(), this.#presence.close()]);
+    await Promise.all(this.#pending);
+    this.#loss.close({});
+  }
+  failed(): boolean {return this.#failed;}
+
+  #update(): void {
+    if (this.#closed) return;
+    this.#timer?.();
+    const now = this.context.clock.now(), map = this.#zones.records()?.[0], sensors = this.#presence.records();
+    const floor = map && sensors ? JSON.stringify([map.planId, map.floorId, map.revision]) : undefined;
+    if (now < this.#last) {
+      this.#open.clear();
+      this.#since = this.#last + 1;
+    }
+    this.#last = now;
+    if (floor !== this.#floor) {
+      if (this.#floor !== undefined) this.#since = Math.max(this.#since, now + 1);
+      this.#floor = floor;
+    }
+    const available = map && sensors ? supported(this.config, map, sensors, now, this.#since) : [];
+    const byZone = new Map(available.map(item => [item.location.zoneId, item]));
+    const continuing = new Map<string, string>();
+    for (const [key, entry] of this.#open) {
+      const next = byZone.get(key);
+      if (!next || now >= entry.support.until || !continuous(entry.support, next)) {
+        if (next && now < entry.support.until && next.occupancy === entry.support.occupancy &&
+          compatible(next.evidence, entry.support.evidence) && next.evidence.sources.some(source =>
+            entry.support.evidence.sources.some(prior => prior.sensorId === source.sensorId && prior.channel === source.channel))) {
+          continuing.set(key, entry.continuityId);
+        }
+        this.#open.delete(key);
+        this.#save(entry, now);
+      } else {
+        if (now >= entry.checkpoint) {
+          this.#save(entry, now);
+          entry.checkpoint = now + POSITION_LIFETIME_MS;
+        }
+        for (const [index, source] of next.evidence.sources.entries()) {
+          const previous = entry.support.evidence.sources[index];
+          if (!previous) continue;
+          source.firstRevision = previous.firstRevision;
+          source.firstReceivedAtMs = previous.firstReceivedAtMs;
+        }
+        entry.support = next;
+      }
+    }
+    if (this.#since > now) return;
+    for (const support of available) {
+      const key = support.location.zoneId;
+      if (!this.#open.has(key)) this.#open.set(key, {id: randomUUID(), continuityId: continuing.get(key) ?? randomUUID(), from: now, support, checkpoint: now + POSITION_LIFETIME_MS});
+    }
+    if (this.#open.size > 0) {
+      const deadline = Math.min(...Array.from(this.#open.values(), item => Math.min(item.checkpoint, item.support.until)));
+      this.#timer = this.context.scheduler.after(Math.max(0, deadline - now), () => this.#update());
+    }
+  }
+
+  #save(entry: Open, now: number): void {
+    const {until, ...evidence} = entry.support;
+    const end = Math.min(until, now);
+    if (entry.from >= end) return;
+    const item: Interval = {schema: 'activity-interval/1.0', ...evidence, id: entry.id, continuityId: entry.continuityId, fromAtMs: entry.from, toAtMs: end, revision: 0, recordedAtMs: now};
+    if (this.#pending.size >= 32) {this.#lost('capacity'); return;}
+    const write = this.outbox.transaction(() => {this.store.save(item);}).then(() => {
+      this.#failed = false;
+      this.#loss.recovery({});
+    }).catch((error: unknown) => {this.#lost(fullDisk(error) ? 'capacity' : 'unavailable');}).finally(() => {this.#pending.delete(write);});
+    this.#pending.add(write);
+  }
+  #lost(code: 'capacity' | 'unavailable'): void {
+    this.#failed = true;
+    this.#open.clear();
+    this.#since = this.context.clock.now() + 1;
+    this.#loss.loss({'bunny.code': code});
+  }
+}
