@@ -180,7 +180,7 @@ is the reference):
 | `session-started` without a known parent (a root start, #397) | a new root is created idle with an unknown turn, whatever turn the start carries; a known root keeps its activity and turn | none |
 | `turn-started` | activity `active`; see turn selection below | none of its own; see turn selection below |
 | `question-continuing`, `attention-input`, `attention-approval` | the attention item added on the observation's turn | `attention-raised`, whose `attention.turn` is the observation's turn |
-| `attention-resolved` | With a known ID on a known turn, the correlated item is removed, and so is every approval without a request ID on that turn. Otherwise attention is marked ambiguous and nothing is removed. | `attention-cleared` with cause `resolved` for each removed item |
+| `attention-resolved` | A known ID on a known turn resolves the matching item. Codex preserves unidentified approvals. If multiple kinds match that Codex ID on the same turn, attention becomes ambiguous and all remain. Other providers also clear that turn's unidentified approvals. A missing ID or turn marks attention ambiguous and clears nothing. | `attention-cleared` with cause `resolved` for each removed item |
 | `turn-ended` | activity `idle`, a notice retained, and the turn's approvals without a request ID removed | `turn-ended`; `attention-cleared` with cause `turn-ended` for each removed approval |
 | `runtime-ended` | the record and its known descendants removed | `session-ended`, then one removal per record, reason `retired` |
 | `read-observed`, `evidence-unavailable` | updated | none |
@@ -191,7 +191,13 @@ publishes `attention-cleared` with cause `turn-retired` for each. In that
 occurrence, `turn` is the observation's turn and `attention.turn` is the retired
 turn the item was raised on. The rules below follow agent-state `reducer.ts`.
 
-Two kinds never select or retire a turn:
+A Codex `attention-resolved` observation never selects or retires a turn, even
+when ordered. A decision outside the selected turn updates only its request's
+watermark and leaves session ordering unchanged so an earlier turn start can
+still arrive. Decisions on the selected turn retain normal ordering.
+If the decision arrives first, the session starts with unknown turn and ordering.
+
+Two other kinds never select or retire a turn:
 - `read-observed` is read evidence, not a lifecycle observation.
 - `runtime-ended` on a known session makes the owner retire the record before the
   reducer runs. On an unknown session it is stale.
@@ -227,7 +233,7 @@ start never selects, adopts or retires a turn (#1865 step 8).
 An observation whose known turn is already retired never selects a turn, and an
 activity observation on a retired turn is stale. An observation whose known
 sequence is at or below the record's watermark for its dimension is stale too.
-Otherwise the observation's known turn becomes current in one of these ways:
+For observations eligible to select a turn, the following rules apply:
 - Ordering is unknown and no qualified activity ordering governs the record: a
   `turn-started` selects its turn by receipt order. This is best effort.
 - The record's turn is unknown: an activity observation, or any observation with
@@ -237,7 +243,7 @@ Otherwise the observation's known turn becomes current in one of these ways:
   comparable with the record's, meaning the same epoch and a higher sequence: it
   selects its turn. Any of these kinds can: the five activity observations,
   `question-continuing`, `attention-input`, `attention-approval`,
-  `attention-resolved` and `evidence-unavailable`.
+  `attention-resolved` outside Codex and `evidence-unavailable`.
 
 An unordered `turn-interrupted` for a different known turn can clear that
 turn's approval without a request ID. It leaves the selected turn and its work
