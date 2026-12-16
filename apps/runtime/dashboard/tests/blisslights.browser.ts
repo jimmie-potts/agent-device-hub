@@ -347,6 +347,19 @@ await runJourney('Sky Lite presets and saved effects', {blisslights: looks}, asy
   await name.fill('  Reading  ');
   await button('Save effect').click();
   await expect(button('Preview Reading')).toBeVisible();
+  run.step('Keep both the name and lighting readable when hovering a preset or saved effect');
+  for (const label of ['Preview Twilight', 'Preview Reading']) {
+    const card = button(label);
+    const palette = () => card.evaluate(element => [
+      getComputedStyle(element).backgroundColor,
+      ...Array.from(element.querySelectorAll('strong, .sky-sample'), node => getComputedStyle(node).color),
+    ]);
+    await name.hover();
+    const resting = await palette();
+    expect(resting).toHaveLength(3);
+    await card.hover();
+    expect(await palette()).toEqual(resting);
+  }
   await page.reload();
   await feed(page, 'connected');
   await button('Preview Reading').click();
