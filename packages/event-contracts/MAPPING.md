@@ -192,7 +192,10 @@ occurrence, `turn` is the observation's turn and `attention.turn` is the retired
 turn the item was raised on. The rules below follow agent-state `reducer.ts`.
 
 A Codex `attention-resolved` observation never selects or retires a turn, even
-when ordered. A decision can arrive after the session has moved on.
+when ordered. A decision outside the selected turn updates only its request's
+watermark and leaves session ordering unchanged so an earlier turn start can
+still arrive. Decisions on the selected turn retain normal ordering.
+If the decision arrives first, the session starts with unknown turn and ordering.
 
 Two other kinds never select or retire a turn:
 - `read-observed` is read evidence, not a lifecycle observation.

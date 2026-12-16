@@ -234,9 +234,26 @@ it('an ordered Codex resolution for another turn cannot retire a pending approva
   const s = await Sessions.open(context, desktop);
   await s.observe('session', started, {sequence: 1});
   await s.observe('session', unknownApproval, {sequence: 2});
-  await s.observe('session', known('attention-resolved', 'other'), {turn: 'different', sequence: 3});
+  const before = s.record('session');
+  await s.observe('session', known('attention-resolved', 'other'), {turn: 'different', sequence: 4});
   assert.deepEqual(approvals(s.record('session')), [['turn-1', 'no-id']]);
-  assert.deepEqual(s.record('session').turn, {status: 'known', id: 'turn-1'});
+  assert.deepEqual(s.record('session').turn, before.turn);
+  assert.deepEqual(s.record('session').ordering, before.ordering);
+  await s.observe('session', known('attention-resolved', 'late'), {turn: 'different'});
+  assert.deepEqual(s.record('session').ordering, before.ordering);
+  assert.equal(await s.observe('session', started, {turn: 'different', sequence: 3}), 'applied');
+  assert.deepEqual(s.record('session').turn, {status: 'known', id: 'different'});
+  assert.deepEqual(approvals(s.record('session')), []);
+});
+
+it('a Codex resolution delivered before the turn start cannot select the turn', async context => {
+  const s = await Sessions.open(context, desktop);
+  await s.observe('session', known('attention-resolved', 'first'), {sequence: 3});
+  assert.deepEqual(s.record('session').turn, {status: 'unknown'});
+  assert.deepEqual(s.record('session').ordering, {status: 'unknown'});
+  assert.equal(await s.observe('session', started, {sequence: 1}), 'applied');
+  assert.equal(await s.observe('session', known('attention-approval', 'first'), {sequence: 2}), 'stale');
+  assert.deepEqual(approvals(s.record('session')), []);
 });
 
 it('Codex turn end clears its own turn no-ID approval', async context => {

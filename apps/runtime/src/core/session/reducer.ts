@@ -222,9 +222,14 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   // A root start (#397): a SessionStart is not work, so it selects no turn and leaves a known root's work as it was.
   // Only a start under a known parent, a child start, keeps the meaning of evidenced child work.
   const rootStart = observation.event.kind === 'session-started' && observation.parent.status !== 'known';
+  // A decision for another turn can arrive before that turn's start.
+  const codexResolution = observation.event.kind === 'attention-resolved' && observation.identity.provider === 'codex';
   const session: StoredSession = previous === undefined ? created(observation, now, generation) : structuredClone(previous);
   // A new root starts with no work turn, whatever turn its start carries, such as a /resume command's prompt ID.
-  if (rootStart && previous === undefined) session.turn = {status: 'unknown'};
+  if (previous === undefined) {
+    if (rootStart || codexResolution) session.turn = {status: 'unknown'};
+    if (codexResolution) session.ordering = {status: 'unknown'};
+  }
   const remember = (): void => {
     session.seen.push({key, content});
     session.seen = session.seen.slice(-SESSION_LIMITS.seen);
@@ -261,8 +266,6 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   const selectedStart = bestEffort && event.kind === 'turn-started' && turn.status === 'known';
   const matchingStop = bestEffort && event.kind === 'turn-ended' && sameTurn(session.turn, turn) &&
     !session.unavailable.some(item => item.dimension === 'activity' && item.reason === 'ambiguous');
-  // A Codex decision can arrive for an older turn. It cannot prove that the selected turn ended.
-  const codexResolution = event.kind === 'attention-resolved' && session.identity.provider === 'codex';
   const canSelect = lifecycle && !retired && !rootStart && !codexResolution && (eventDimension === 'activity' || order.status === 'known');
   let ambiguous = false;
   if (selectedStart) selectTurn(session, turn, consumers, true);
@@ -293,14 +296,15 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     if (session.unavailable.some(item => item.dimension === 'turn' && item.reason === 'ambiguous')) ambiguous = true;
     else session.turn = structuredClone(turn);
   }
-  if (lifecycle && (turn.status === 'unknown' || rootStart && previous === undefined)) unavailable(session, 'turn', 'missing');
+  const ordersSession = lifecycle && (!codexResolution || sameTurn(session.turn, turn));
+  if (ordersSession && (turn.status === 'unknown' || rootStart && previous === undefined)) unavailable(session, 'turn', 'missing');
   if (order.status === 'unknown') {
-    if (lifecycle) {
+    if (ordersSession) {
       if (!retired) session.ordering = {status: 'unknown'};
       unavailable(session, 'ordering', 'missing');
     }
   } else {
-    if (lifecycle && !retired) {
+    if (ordersSession && !retired) {
       if (previous?.ordering.status === 'known' && previous.ordering.epoch !== order.epoch) {
         ambiguous = true;
         unavailable(session, 'ordering', 'ambiguous');
