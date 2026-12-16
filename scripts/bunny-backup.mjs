@@ -250,3 +250,28 @@ export async function restore({state = STATE, config = CONFIG, secrets = SECRETS
     return {operation: 'restore', status: 'complete', files: manifest.files.length, startup: 'stopped'};
   } finally {lease.release();}
 }
+
+// Compare the exact core files before SQLite can recover a WAL. The stopped
+// backup already verified all databases. Recheck only this operation's inputs
+// without copying the whole store into the worker's temporary filesystem.
+export async function checkHistoryBackup(state, archive, revision) {
+  await privatePath(archive, true);
+  const raw = await bytes(join(archive, 'manifest.json'));
+  const manifest = JSON.parse(raw);
+  if (![SCHEMA, LEGACY_SCHEMA].includes(manifest.schema) || manifest.revision !== revision || !validRevision(revision)
+    || !Array.isArray(manifest.files) || !await absent(join(state, PENDING))) fail();
+  const payload = join(archive, 'state');
+  await privatePath(payload, true);
+  await privatePath(join(payload, 'modules'), true);
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const path = 'modules/core.sqlite' + suffix;
+    const entries = manifest.files.filter(row => row.path === path);
+    if (suffix && entries.length === 0 && await absent(join(state, path)) && await absent(join(payload, path))) continue;
+    if (entries.length !== 1) fail();
+    const {bytes: size, sha256} = entries[0];
+    for (const root of [payload, state]) {
+      if (!isDeepStrictEqual({bytes: size, sha256}, await copyOrHash(join(root, path)))) fail();
+    }
+  }
+  return hash(raw);
+}

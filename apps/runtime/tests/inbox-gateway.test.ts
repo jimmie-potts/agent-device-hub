@@ -4,6 +4,7 @@ import type {InboxItem, Session30Record} from '@jimmie-potts/event-contracts/v2/
 import {observation, SESSION_ID, turnEnded, turnStarted} from './fixtures/agents.js';
 import type {BunnyModule, Sdk} from '@jimmie-potts/sdk';
 import {createCoreModule, type CoreHandle, type Runtime} from '../src/index.js';
+import {openModuleDatabase} from '../src/state.js';
 import {Redactions} from '../src/log.js';
 import {deviceRecord, deviceState} from './fixtures/device.js';
 import {Gadget, gadgetSchemas, setGadget} from './fixtures/gadget.js';
@@ -352,4 +353,33 @@ it('retained inbox and notice stay unavailable until the whole store opens, then
   assert.equal(await handle('dismiss'), 'accepted');
   assert.deepEqual((await tool('core_inbox', {})).structuredContent.data.result.items, []);
   assert.equal(gadget.commands.length, 1, 'no command is replayed by recovery');
+});
+
+it('a reader cannot use HTTP or MCP to prepare a stopped prior store', async context => {
+  const dir = await stateDir(context);
+  const files = await edgeConfig(context, [operator, reader], {mcp: true});
+  const seed = await run(context, {modules: [createCoreModule()], stateDir: dir});
+  await seed.runtime.stop();
+  const db = openModuleDatabase(dir, 'core');
+  try {
+    db.exec(`DROP INDEX core_history_subject;
+      INSERT INTO core_history(at_ms, revision, kind, source, type, subject, record)
+      VALUES (1, 1, 'occurrence', 'bunny/test', 'synthetic', 'demo', '{}')`);
+  } finally {db.close();}
+  const {runtime} = await run(context, {stateDir: dir, modules: [createCoreModule()], onCoreFailure: () => {},
+    edge: {schemas: gadgetSchemas}, configFile: files.config, lagCheck: {limitMs: 10_000}});
+  assert.equal(runtime.health().lagCheck.status, 'active');
+  assert.equal(runtime.health().modules[0]?.state, 'refused');
+  const {call, mcpHeaders} = await gatewayReader(runtime);
+  const page = await call('/api/v2/history', reader.token);
+  assert.equal(page.status, 503);
+  const tool = await call('/mcp', operator.token, {jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: {name: 'core_history', arguments: {}}}, mcpHeaders);
+  assert.match(JSON.stringify(tool.body), /unavailable|not-found|Unknown tool/i);
+  await runtime.stop();
+  const check = openModuleDatabase(dir, 'core');
+  try {
+    assert.equal(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='core_history_subject'").get(), undefined);
+    assert.equal(check.prepare('SELECT origin_seq FROM core_history WHERE source=?').get('bunny/test')?.origin_seq, null);
+  } finally {check.close();}
 });

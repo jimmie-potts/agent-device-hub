@@ -2,6 +2,7 @@
 // starts and retries. Ordinary readers can inspect availability without joining it.
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import {SdkError, type Clock} from '@jimmie-potts/sdk';
+import {HistoryPreparationRequired} from './history-indexes.js';
 import type {Backoff} from './backoff.js';
 
 const steps = ['open', 'sessions', 'outbox', 'capture', 'lighting', 'targets'] as const;
@@ -11,6 +12,7 @@ type StorageState =
   | {phase: 'opening'}
   | {phase: 'recovering'; step: Exclude<Step, 'open'>}
   | {phase: 'unavailable'; step: Step; reason: Reason; retryAt: number}
+  | {phase: 'preparation-required'}
   | {phase: 'ready' | 'stopping' | 'stopped'};
 
 export interface StorageAccess {
@@ -53,7 +55,9 @@ export class StorageLifecycle {
       try {
         await work[step]();
       } catch (error) {
-        if (!this.stopping) this.#refused(step, classify(error, step));
+        if (this.stopping) return;
+        if (step === 'open' && error instanceof HistoryPreparationRequired) this.#state = {phase: 'preparation-required'};
+        else this.#refused(step, classify(error, step));
         return;
       }
     }

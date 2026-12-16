@@ -1,4 +1,4 @@
-// A real full disk (Hub #972): the runtime's state directory on a 2 MiB private tmpfs, in a user and mount namespace
+// A real full disk (Hub #972): the runtime's state directory on a private tmpfs, in a user and mount namespace
 // (`unshare -rm`), so SQLite meets ENOSPC as on a full disk rather than a page limit. A full disk at the start never
 // fails the core (bunny-runtime "Core store transactions and failures"): restarted after a clean stop, or started for
 // the first time, it runs and refuses intake with `capacity`, and takes it once there is room. Module databases use
@@ -14,7 +14,7 @@ import {fileURLToPath} from 'node:url';
 import {it} from './support.js';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/full-disk.js', import.meta.url));
-const MOUNT = 'mount -t tmpfs -o size=2m,mode=700 tmpfs "$1" && exec "$2" "$3" "$1" "$4"';
+const MOUNT = 'mount -t tmpfs -o size=32m,mode=700 tmpfs "$1" && exec "$2" "$3" "$1" "$4"';
 
 /** Why this host cannot run the test, or undefined when it can mount a private tmpfs in a user namespace. */
 function unavailable(): string | undefined {
@@ -53,6 +53,7 @@ for (const version of ['current', 'prior']) it(`a full disk at startup with a ${
   assert.deepEqual(steps.get('first-start-full-disk'), {step: 'first-start-full-disk', core: 'running', taken: ['rejected/capacity'], sync: 'unavailable'},
     'started for the first time on a full disk, the core runs, refuses intake with capacity and syncs with unavailable');
   if (version === 'prior') {
+    assert.deepEqual(steps.get('maintenance'), {step: 'maintenance', built: 5, commands: 1});
     assert.deepEqual(steps.get('recovered'), {step: 'recovered', action: 'uncertain', commands: 1, targets: 1});
   }
   assert.deepEqual(steps.get('room-again'), {

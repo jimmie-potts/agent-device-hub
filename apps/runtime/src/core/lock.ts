@@ -6,6 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 
 const SQLITE_BUSY = 5;
+export const LEASE_WAIT_MS = 3000;
 const LEASE_POLL_MS = 20;
 const errcode = (error: unknown): number | undefined =>
   typeof error === 'object' && error !== null && 'errcode' in error && typeof error.errcode === 'number' ? error.errcode : undefined;
