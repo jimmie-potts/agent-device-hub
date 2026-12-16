@@ -1,9 +1,9 @@
 // The hook adapter (Hub #1865, design decision 1): one hook's JSON and its producer's source configuration become the
-// 2.0 `lifecycle` observation that packages/event-contracts/MAPPING.md ("Lifecycle observation") describes, directly,
+// versioned `lifecycle` observation that packages/event-contracts/MAPPING.md ("Lifecycle observation") describes, directly,
 // with no lifecycle 1.x envelope in between. It is the runtime's copy of agent-state's `normalizeHook` and `enrichHook`
 // (packages/agent-state/src/providers.ts at main 6adad7e7) and of the mapping the hook applied to their envelope, moved
 // with byte-identical output, which tests/hook-golden.test.ts proves against the retained package. The retained package
-// keeps its own copy for apps/hub. The source check comes from the supported-source definition (design decision 2).
+// keeps its own copy for apps/hub. Claude question dialogs extend the current hook only (#823). The source check comes from the supported-source definition (design decision 2).
 // Only allowlisted metadata leaves it: no prompt, response, tool input or transcript content (#425).
 import type {Identity, KnownId, LifecycleEvent, LifecycleObservation, Parent, Title} from '@jimmie-potts/event-contracts/v2/families';
 import {supportedHook, supportedSource, type Client, type Provider} from '@jimmie-potts/event-contracts/v2/sources';
@@ -108,7 +108,10 @@ export function normalizeHook(raw: unknown, configuration: unknown, hook: string
         event = {kind: 'turn-started'};
         break;
       case 'PermissionRequest':
-        event = {kind: 'attention-approval', attention: {status: 'unknown'}};
+        // ExitPlanMode and unrecognized names remain permission decisions.
+        event = source.provider === 'claude' && string(record, 'tool_name') === 'AskUserQuestion'
+          ? {kind: 'question-continuing', dialog: 'question', attention: {status: 'unknown'}}
+          : {kind: 'attention-approval', attention: {status: 'unknown'}};
         break;
       case 'PostToolUse':
       case 'PostToolUseFailure': {
@@ -116,7 +119,9 @@ export function normalizeHook(raw: unknown, configuration: unknown, hook: string
         // Only a root dialog on a known turn resolves: child payloads carry no turn.
         const id = string(record, 'tool_use_id');
         if (turn.status !== 'known' || id === null || !identifier.test(id)) return null;
-        event = {kind: 'attention-resolved', attention: {status: 'known', id}};
+        event = source.provider === 'claude' && string(record, 'tool_name') === 'AskUserQuestion'
+          ? {kind: 'attention-resolved', dialog: 'question', attention: {status: 'known', id}}
+          : {kind: 'attention-resolved', attention: {status: 'known', id}};
         break;
       }
       case 'Stop':

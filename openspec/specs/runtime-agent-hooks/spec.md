@@ -37,6 +37,14 @@ The hook SHALL read the client's existing lifecycle 1.x producer file with the o
 - **WHEN** the source is derived for a producer configuration, and the Hub's credential of that ID is converted with `convertHubEdge`
 - **THEN** the ID equals the Hub's `producerPrincipal` for that configuration whatever its hook name, and the converted credential acts as the derived source with no device widened
 
+### Requirement: Claude question cards
+
+The current hook SHALL report a Claude `PermissionRequest` with the exact own data string `tool_name` of `AskUserQuestion` as a question without a request ID. It SHALL mark only the same tool's valid root `PostToolUse` or `PostToolUseFailure` with a known turn and tool-use ID as completion of a question dialog. The hook SHALL read no question, answer, tool input or tool result, make no decision and retain its silent deadline.
+
+#### Scenario: Question or permission
+- **WHEN** Claude asks a question, requests Bash or ExitPlanMode, or omits or malforms the tool name
+- **THEN** only the exact question maps to a question card. All other requests remain approvals. Codex classification stays unchanged.
+
 ### Requirement: Bounded, quiet and fail-open hooks
 
 Every path of the hook SHALL write nothing to stdout or stderr and exit 0, except unfinished native filesystem or DNS work at the deadline, which `process.exit` would wait for: the hook SHALL then end itself by `SIGKILL`. The hook SHALL make no permission decision, retry, device call or child process. A deadline 2.9 s from the process's start SHALL be armed before anything loads and SHALL end the process, inside the clients' 3 s hook timeout, whatever the runtime does; the publication SHALL get what is left of it. A hook whose work is done SHALL exit once no native filesystem or DNS worker remains. A check that cannot tell whether one remains SHALL count as none, so the hook still exits 0. Input over 8 MiB, input that is not UTF-8 JSON, and a hook the normalizers do not map SHALL end the hook with nothing sent. A refused, revoked or unknown credential, a stopped runtime and a lost answer SHALL end it quietly too: the observation is lost, and nothing sends it again.

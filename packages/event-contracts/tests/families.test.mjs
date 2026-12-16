@@ -13,6 +13,30 @@ const validator = () => {
   return v;
 };
 
+test('Claude question dialogs have a closed version, an anonymous question and an identified root completion', () => {
+  const original = Object.values(fixtures.valid).find(message => message.type === 'org.bunny.lifecycle.observed');
+  const identity = {...original.data.identity, provider: 'claude', client: 'code'};
+  const unknown = {status: 'unknown'}, turn = {status: 'known', id: 'turn'};
+  const asked = {kind: 'question-continuing', dialog: 'question', attention: unknown};
+  const answered = {kind: 'attention-resolved', dialog: 'question', attention: {status: 'known', id: 'tool'}};
+  const v = coreValidator();
+  const valid = (event, changes = {}, version = '2.5') => {
+    const data = {identity, event, turn, ordering: unknown, parent: unknown, observedAtMs: 100, ...changes};
+    return v.validate({...original, dataschema: `https://bunny.invalid/events/lifecycle/${version}`, subject: sessionEntityId(data.identity), data}).ok;
+  };
+  assert.equal(valid(asked), true);
+  assert.equal(valid(answered), true);
+  assert.equal(valid(asked, {turn: unknown}), true);
+  assert.equal(valid(asked, {identity: {...identity, provider: 'codex', client: 'cli'}}), false);
+  assert.equal(valid(asked, {tool_input: 'excluded'}), false);
+  assert.equal(valid({...asked, attention: answered.attention}), false);
+  assert.equal(valid({...answered, attention: unknown}), false);
+  assert.equal(valid(answered, {turn: unknown}), false);
+  assert.equal(valid(answered, {parent: {status: 'known', identity: {...identity, sessionId: 'parent'}}}), false);
+  assert.equal(valid({...answered, dialog: 'permission'}), false);
+  for (const version of ['2.0', '2.2', '2.3', '2.4']) assert.equal(valid(asked, {}, version), false);
+});
+
 test('shared local Codex lifecycle is admitted without Desktop metadata privileges',()=>{
   const message=structuredClone(Object.values(fixtures.valid).find(m=>m.type==='org.bunny.lifecycle.observed'));
   message.data.identity.client='local';message.data.identity.provider='codex';
@@ -109,6 +133,8 @@ test('each family has one kind and one type, and its schema is built from the sh
       // A native session's companions (Hub #2054).
       || (family === 'session' && dataschema === 'https://bunny.invalid/events/session/3.2')
       || (family === 'lifecycle' && dataschema === 'https://bunny.invalid/events/lifecycle/2.4')
+      // Claude Code question dialogs (Hub #823).
+      || (family === 'lifecycle' && dataschema === 'https://bunny.invalid/events/lifecycle/2.5')
       || (['attention-raised', 'attention-cleared', 'turn-ended'].includes(family) && dataschema === `https://bunny.invalid/events/${family}/2.1`));
     assert.ok(usesBlocks(schema), `${family} uses the blocks`);
     for (const uri of refs(schema)) assert.ok(profile(uri) || coreFamilies.some(other => other.dataschema === uri), `${family}: ${uri}`);

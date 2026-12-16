@@ -116,6 +116,18 @@ The source is the lifecycle envelope 1.0 to 1.2. The 2.0 home is `lifecycle/2.0`
 which a hook or the Desktop module publishes as `org.bunny.lifecycle.observed`.
 Its envelope `subject` is `sessionEntityId(identity)`.
 
+The current runtime also accepts `lifecycle/2.5` for a Claude question dialog
+([Hub #823](https://github.com/jimmie-potts/agent-device-hub/issues/823)).
+A `question-continuing` event with `dialog: "question"` raises a question
+without a request ID. The corresponding `attention-resolved` is specific to
+that dialog. Its tool-use ID deduplicates completions on that session and turn.
+It never resolves a permission or generic question. A later completion clears
+one unambiguous card on its known turn with cause `resolved`. Overlapping
+cards remain until Stop, Interrupt or turn retirement. Those terminal events
+clear only this turn's card markers alongside their usual approval handling.
+The core retains card provenance privately across restart and publishes only
+the existing attention fields. The 1.x mappings below remain unchanged.
+
 | 1.x field | 2.0 home | Notes |
 | --- | --- | --- |
 | `apiVersion` | envelope `dataschema` | `https://bunny.invalid/events/lifecycle/2.0`. |

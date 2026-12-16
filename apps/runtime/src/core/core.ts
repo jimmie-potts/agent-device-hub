@@ -50,6 +50,7 @@ import {CORE_MODULE} from '../host.js';
 import {StorageLifecycle, type StorageAccess} from './storage-lifecycle.js';
 import {Backoff} from './backoff.js';
 import {LIFECYCLE_TYPE} from './schemas.js';
+import {ownsQuestionDialog} from '../hook/observation.js';
 import {sessionSchemaOf} from '@jimmie-potts/event-contracts/v2/session';
 import {DEFAULT_CONSUMERS, type Consumer} from './session/model.js';
 import {CoreStore, type CoreTransaction, type Deriver, type SessionOutcome} from './store.js';
@@ -780,7 +781,7 @@ class Core {
         recordLog(this.#log, 'message.received', {...fields, ...refused(checked.ok ? 'invalid-message' : checked.error.code)});
         return;
       }
-      const binding = nativeBinding(message);
+      const binding = ownsQuestionDialog(message) ? nativeBinding(message) : 'forbidden';
       if (binding !== undefined) {
         recordLog(this.#log, 'message.received', {...fields, ...refused(binding)}, message);
         return;

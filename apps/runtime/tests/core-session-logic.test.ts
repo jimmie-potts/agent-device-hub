@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import type {DatabaseSync} from 'node:sqlite';
 import type {TestContext} from 'node:test';
 import type {Identity, Label, LifecycleEvent, LifecycleObservation, Parent, Session30Record, Title} from '@jimmie-potts/event-contracts/v2/families';
+import {lifecycleMessage as hookMessage} from '../src/hook/observation.js';
 import type {Deriver} from '../src/core/store.js';
 import {World, lifecycleMessage} from './fixtures/store-world.js';
 import {it, manualClock} from './support.js';
@@ -61,7 +62,9 @@ class Sessions {
 
   /** Takes one observation and gives its outcome word, or the refusal's code. */
   async take(observation: LifecycleObservation): Promise<string> {
-    const result = await this.world.take(lifecycleMessage(observation, this.now()));
+    const message = lifecycleMessage(observation, this.now());
+    const result = await this.world.take('dialog' in observation.event
+      ? {...message, dataschema: hookMessage(observation).draft.dataschema} : message);
     return result.ok ? result.outcome : result.code;
   }
 
@@ -355,6 +358,54 @@ it('a resolution for another request ID leaves a known-ID approval', async conte
   await s.observe('session', known('attention-resolved', 'tool-y'), {turn: 'p1'});
   await s.observe('session', ended, {turn: 'p1'});
   assert.deepEqual(approvals(s.record('session')), [['p1', 'request']]);
+});
+
+const card: LifecycleEvent = {kind: 'question-continuing', dialog: 'question', attention: {status: 'unknown'}};
+const completeCard = (id: string): LifecycleEvent => ({kind: 'attention-resolved', dialog: 'question', attention: {status: 'known', id}});
+
+it('a Claude card survives restart and only its later completion can remove it', async context => {
+  const s = await Sessions.open(context, claude);
+  for (const id of ['one', 'two']) {
+    await s.observe(id, started);
+    await s.observe(id, card);
+  }
+  await s.observe('one', known('attention-approval', 'tool'));
+  await s.observe('one', unknownApproval);
+  await s.observe('one', {kind: 'attention-input', attention: {status: 'unknown'}});
+  const held = s.record('one').attention.items;
+  await s.world.crashAndRestart();
+  s.advance(1000);
+  await s.observe('one', completeCard('stale'), {atMs: START - 1});
+  await s.observe('one', completeCard('late'), {turn: 'other'});
+  assert.deepEqual(s.record('one').attention.items, held);
+  await s.observe('one', completeCard('tool'));
+  assert.deepEqual(s.record('one').attention.items, held.filter(item => item.kind !== 'question'));
+  assert.deepEqual(s.record('two').attention.items.map(item => item.kind), ['question']);
+  const cleared = s.world.published.filter(item => item.message.type === 'org.bunny.attention.cleared');
+  assert.equal(cleared.length, 1);
+  assert.equal(JSON.stringify(s.world.published).includes('questionDialog'), false);
+  await s.observe('one', card);
+  s.advance(1000);
+  assert.equal(await s.observe('one', completeCard('tool')), 'duplicate');
+  assert.equal(s.record('one').attention.items.length, held.length);
+});
+
+it('Claude card overlap waits for a terminal event, and a generic question always survives', async context => {
+  const s = await Sessions.open(context, claude);
+  const generic: LifecycleEvent = {kind: 'question-continuing', attention: {status: 'unknown'}};
+  for (const id of ['stop', 'interrupt', 'retire', 'generic-first', 'generic-last']) {
+    await s.observe(id, started);
+    await s.observe(id, id === 'generic-first' ? generic : card);
+    s.advance(1);
+    await s.observe(id, id === 'generic-last' ? generic : card);
+    s.advance(1);
+    await s.observe(id, completeCard('tool'));
+    assert.equal(s.record(id).attention.items.length, 1);
+    if (id === 'retire') await s.observe(id, started, {turn: 'next'});
+    else await s.observe(id, id === 'interrupt' ? {kind: 'turn-interrupted'} : ended);
+    assert.equal(s.record(id).attention.items.length, id.startsWith('generic') ? 1 : 0);
+  }
+  for (const id of ['stop', 'retire']) assert.equal(await s.observe(id, card), 'stale');
 });
 
 it('question and input markers survive tool completion and turn end', async context => {

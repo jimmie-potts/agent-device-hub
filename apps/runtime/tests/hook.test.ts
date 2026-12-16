@@ -24,6 +24,7 @@ import {
   HOOK_BUDGET_MS, LIFECYCLE_SCHEMA, lifecycleMessage, producerCredentialId, producerSource, readProducer, runHook,
 } from '../src/hook/index.js';
 import {convertHubEdge, createCoreModule, tokenDigest, type LogRecord, type Runtime} from '../src/index.js';
+import {normalizeHook} from '../src/hook/adapter.js';
 import {observationOf} from './fixtures/retained-hook.js';
 import {edgeConfig, it, run} from './support.js';
 
@@ -173,6 +174,69 @@ async function until(world: World, sessionId: string, ready: (record: Session30R
 }
 
 const received = (logs: readonly LogRecord[]): LogRecord[] => logs.filter(record => record.event_name === 'message.received');
+
+it('a Claude AskUserQuestion card and a permission on the same turn stay independent through the hook and gateway', async context => {
+  const world = await hookRuntime(context);
+  const producer = await producerFile(context, world.producer, world.port, {lifecycleVersion: '1.2'});
+  const session = 'claude-card';
+  const send = async (name: string, extra: Record<string, unknown> = {}): Promise<void> => {
+    quiet(await hook([producer], payload(name, session, {prompt_id: 'p1', ...extra})), name);
+  };
+  const card = {tool_name: 'AskUserQuestion', tool_input: {questions: [CANARY]}};
+  const ask = {id: {status: 'unknown'}, kind: 'question', turn: {status: 'known', id: 'p1'}};
+  const forged = normalizeHook({...card, session_id: session, prompt_id: 'p1'}, {...SOURCE, hostId: 'other'}, 'PermissionRequest', Date.now());
+  assert.ok(forged);
+  const {key, draft} = lifecycleMessage(forged);
+  const source = producerSource(SOURCE);
+  const result = await publishOnce({url: world.url, source, token: world.producer, timeoutMs: 2000}, key, prepareMessage(source, draft));
+  assert.equal(result.status === 'rejected' && result.error.error.code, 'forbidden');
+  await send('UserPromptSubmit', {prompt: CANARY});
+  await send('PermissionRequest', card);
+  const shown = await until(world, session, record => record.attention.items.length === 1, 'the card');
+  assert.deepEqual(shown.attention.items, [ask]);
+  await send('PermissionRequest', {tool_name: 'Bash'});
+  await until(world, session, record => record.attention.items.length === 2, 'the separate permission');
+  await send('PostToolUse', {...card, tool_use_id: 'answer', tool_response: CANARY});
+  const answered = await until(world, session, record => record.attention.items.length === 1, 'the answer');
+  assert.deepEqual(answered.attention.items, [{...ask, kind: 'approval'}]);
+  assert.equal(answered.outcome.notices.length, 0);
+  await send('PostToolUse', {tool_name: 'Bash', tool_use_id: 'command'});
+  await until(world, session, record => record.attention.items.length === 0, 'the permission resolved');
+  await send('PermissionRequest', card);
+  await until(world, session, record => record.attention.items.length === 1, 'the next card');
+  await send('PostToolUse', {...card, tool_use_id: 'answer'});
+  await send('PostToolUse', {...card, prompt_id: 'other', tool_use_id: 'late'});
+  await send('PostToolUse', {tool_name: 'Bash', tool_use_id: 'other'});
+  await send('PermissionRequest', {tool_name: 'ExitPlanMode'});
+  const pending = await until(world, session, record => record.attention.items.length === 2, 'the card and plan');
+  assert.deepEqual(pending.attention.items, [ask, {...ask, kind: 'approval'}]);
+  await send('Stop');
+  const done = await until(world, session, record => record.outcome.notices.length === 1, 'the stop');
+  assert.deepEqual(done.attention.items, []);
+  assert.equal(JSON.stringify({logs: world.logs, sessions: await sessions(world)}).includes(CANARY), false);
+});
+
+it('Claude classifies only the exact own AskUserQuestion tool name and reads no tool content', () => {
+  const base = {session_id: 'card', prompt_id: 'p1'};
+  for (const tool_name of ['Bash', 'ExitPlanMode', 'other', undefined, null, {}, ['AskUserQuestion'], 'askuserquestion', 'AskUserQuestion ']) {
+    assert.deepEqual(normalizeHook({...base, tool_name}, SOURCE, 'PermissionRequest', 1)?.event,
+      {kind: 'attention-approval', attention: {status: 'unknown'}});
+  }
+  let reads = 0;
+  const content = {...base, get tool_input(): unknown { reads++; return CANARY; }, get tool_response(): unknown { reads++; return CANARY; }};
+  const raw = {...base};
+  Object.defineProperty(raw, 'tool_name', {enumerable: true, get() { reads++; return 'AskUserQuestion'; }});
+  assert.equal(normalizeHook(raw, SOURCE, 'PermissionRequest', 1)?.event.kind, 'attention-approval');
+  const card = Object.defineProperty(content, 'tool_name', {enumerable: true, value: 'AskUserQuestion'});
+  assert.equal(normalizeHook(card, SOURCE, 'PermissionRequest', 1)?.event.kind, 'question-continuing');
+  assert.equal(normalizeHook(card, {...SOURCE, provider: 'codex', client: 'desktop'}, 'PermissionRequest', 1)?.event.kind, 'attention-approval');
+  assert.equal(normalizeHook(card, SOURCE, 'PostToolUse', 1), null);
+  Object.defineProperty(card, 'tool_use_id', {enumerable: true, value: 'first'});
+  assert.deepEqual(normalizeHook(card, SOURCE, 'PostToolUseFailure', 1)?.event,
+    {kind: 'attention-resolved', dialog: 'question', attention: {status: 'known', id: 'first'}});
+  assert.equal(normalizeHook({session_id: 'card', tool_name: 'AskUserQuestion', tool_use_id: 'first'}, SOURCE, 'PostToolUse', 1), null);
+  assert.equal(reads, 0);
+});
 
 it('an unchanged 1.x producer file drives the 2.0 hook at each lifecycle version, and each accepted observation commits the session', async context => {
   const world = await hookRuntime(context);

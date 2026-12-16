@@ -30,9 +30,17 @@ The current [Claude hook reference](https://code.claude.com/docs/en/hooks) descr
 
 These pages are not version-pinned installed-client observations. Neither common-field inventory establishes a native event ID or total ordering.
 
+## Claude question cards
+
+The current runtime distinguishes [Claude question cards](https://github.com/jimmie-potts/agent-device-hub/issues/823) from permission decisions. The [hook reference](https://code.claude.com/docs/en/hooks#permissionrequest-input) documents `tool_name` without a tool-use ID at permission time. Only an exact `AskUserQuestion` raises a question. Bash, ExitPlanMode and missing, malformed or unfamiliar names stay approvals. The hook makes no decision and copies no tool name, question, input or answer.
+
+A root PostToolUse or PostToolUseFailure for that same tool needs both `prompt_id` and `tool_use_id`. The tool-use ID identifies this completion. The original card still has no request ID. The core clears one unambiguous card on that session and turn if the completion was observed later. A repeated completion, an unrelated tool, or a different turn cannot clear it. Overlapping cards stay visible until their known turn ends, is interrupted or retires. A generic question sharing the marker stays visible. An ordinary Claude tool completion retains its existing rule for an approval without a request ID, so it cannot establish which of several permission prompts was answered.
+
+The historical report used Claude Desktop 2.19675.0.0 and Hub 0.6.1. Synthetic replay verifies the current hook, gateway and core only. Check the selected client separately for actual tool names, timing and delivery. CHOMPI retains its own visible-card guard. Reporting a question gives no authority to send, answer or approve.
+
 ## Mapping and consumer boundaries
 
-These are Hub interpretation rules, conditional on qualified provider evidence.
+These general Hub mappings require qualified provider evidence. The current runtime's Claude question cards follow the more specific rules above.
 
 | Observation | Meaning | Limitation |
 | --- | --- | --- |

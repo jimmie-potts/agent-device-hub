@@ -16,6 +16,7 @@ import {
   IDENTITY, OTHER, OTHER_ID, SESSION_ID, lifecycleOf, approvalPrompt, approvalResolved, observation, sessionStarted, turnEnded, turnStarted, unknownApproval,
 } from './fixtures/agents.js';
 import {Gadget, setGadget} from './fixtures/gadget.js';
+import {lifecycleMessage} from '../src/hook/observation.js';
 import {StorageLifecycle} from '../src/core/storage-lifecycle.js';
 import {Backoff} from '../src/core/backoff.js';
 import {fillDisk} from './fixtures/disk.js';
@@ -114,6 +115,19 @@ it('the core runs as bunny/core with zero device modules: hooks\' observations b
   assert.equal(accepted?.attributes['bunny.participant'], 'bunny/modules/hook');
   assert.equal(accepted?.attributes['bunny.message.id'], sent.id);
   assert.equal(accepted?.trace_id, sent.traceparent.split('-')[1]);
+});
+
+it('an in-process module cannot raise a Claude card as a different producer', async context => {
+  const core = await coreRun(context);
+  const {key, draft} = lifecycleMessage({
+    identity: {provider: 'claude', client: 'code', hostId: 'host', sourceId: 'claude', sessionId: 'card'},
+    turn: {status: 'known', id: 'p'}, parent: {status: 'unknown'}, ordering: {status: 'unknown'}, observedAtMs: Date.now(),
+    event: {kind: 'question-continuing', dialog: 'question', attention: {status: 'unknown'}},
+  });
+  const sent = await core.hook.publish(key, draft);
+  await waitFor(() => core.logs.some(log => log.attributes['bunny.message.id'] === sent.id && log.attributes['bunny.code'] === 'forbidden'),
+    5000, 'the producer refusal');
+  assert.deepEqual(core.sessions(), []);
 });
 
 it('an approval prompt is raised and cleared, and a finished turn stays on its session record with no inbox item', async context => {

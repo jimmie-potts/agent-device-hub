@@ -817,10 +817,26 @@ const agentHooks: Scenario = {
       const raised = occurrences(h, 'org.bunny.attention.raised').filter(message => message.subject === HOOKED_ID).length;
       return (show(attention) === show([{id: {status: 'unknown'}, kind: 'approval', turn: {status: 'known', id: 'prompt-1'}}]) && raised === 1) || `attention ${show(attention)}, raised ${raised}`;
     }),
+    hooked('a Claude question opens beside the permission', claudeHook('PermissionRequest',
+      {prompt_id: 'prompt-1', tool_name: 'AskUserQuestion', tool_input: {questions: [DROPPED]}})),
+    expect('the question has no ID and the approval still takes priority', h => {
+      const record = hookedSession(h), question = record?.attention.items.find(item => item.kind === 'question');
+      return (record?.attention.items.length === 2 && record.status.detail === 'approval' && question?.id.status === 'unknown' &&
+        question.turn.status === 'known' && question.turn.id === 'prompt-1') || show(record?.attention.items);
+    }),
+    hooked('the question is answered', claudeHook('PostToolUse',
+      {prompt_id: 'prompt-1', tool_name: 'AskUserQuestion', tool_use_id: 'answer-1', tool_response: {answers: [DROPPED]}})),
+    expect('only the approval remains', h => {
+      const attention = hookedSession(h)?.attention.items ?? [];
+      return (attention.length === 1 && attention[0]?.kind === 'approval') || show(attention);
+    }),
     hooked('the tool finishes', claudeHook('PostToolUse', {prompt_id: 'prompt-1', tool_use_id: 'tool-1', tool_response: {output: DROPPED}})),
     expect('the approval prompt is cleared as resolved', h => {
-      const cleared = occurrences(h, 'org.bunny.attention.cleared').filter(message => message.subject === HOOKED_ID).map(message => (message.data as {cause: string}).cause);
-      return (hookedSession(h)?.attention.items.length === 0 && show(cleared) === show(['resolved'])) || `attention ${show(hookedSession(h)?.attention.items)}, cleared ${show(cleared)}`;
+      const cleared = occurrences(h, 'org.bunny.attention.cleared').filter(message => message.subject === HOOKED_ID).map(message => {
+        const {attention, cause} = message.data as {attention: {kind: string}; cause: string};
+        return [attention.kind, cause];
+      });
+      return (hookedSession(h)?.attention.items.length === 0 && show(cleared) === show([['question', 'resolved'], ['approval', 'resolved']])) || `attention ${show(hookedSession(h)?.attention.items)}, cleared ${show(cleared)}`;
     }),
     hooked('the turn ends', claudeHook('Stop', {prompt_id: 'prompt-1'})),
     expect('the session is idle with its finished turn', h => (hookedSession(h)?.work.state === 'idle' && hookedSession(h)?.outcome.notices.length === 1) || show(hookedSession(h)?.work.state)),
