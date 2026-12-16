@@ -97,8 +97,12 @@ The local Mac Codex wrapper SHALL reuse the existing bounded SDK hook for root S
 - **THEN** private fields are discarded without path reads, and a child input other than SubagentStart or SubagentStop produces no observation, never one attributed to the parent
 
 #### Scenario: A Codex approval
-- **WHEN** a root PermissionRequest with a valid turn_id is followed by that turn's Stop, or by an Interrupt and then a newer turn's prompt or a SessionEnd
-- **THEN** the core holds one approval without a request ID on that turn until the Stop, the newer turn or the runtime end removes it; no correlation is inferred, and a PermissionRequest without a valid turn_id sends nothing
+- **WHEN** a root PermissionRequest with a valid turn_id is followed by that turn's Stop or Interrupt, a newer turn's prompt or a SessionEnd
+- **THEN** the core removes the approval without a request ID on that turn. A PermissionRequest without a valid turn_id sends nothing
+
+#### Scenario: Interrupt clears only the matching approval
+- **WHEN** the core accepts an Interrupt for a known turn with an approval without a request ID
+- **THEN** it clears that marker once, preserves approvals with request IDs and requests on other turns, and creates no finished notice or permission decision even when work remains unknown
 
 #### Scenario: A Codex subagent
 - **WHEN** SubagentStart and SubagentStop carry a valid agent_id under a parent session_id, including a parent the core has not seen, or carry no usable agent_id or session_id

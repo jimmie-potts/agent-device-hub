@@ -45,13 +45,13 @@ child's PermissionRequest, is dropped whole. Compaction and tool events are
 excluded. SessionEnd reflects the client's emitted evidence; switching away
 from a Desktop chat does not establish that the client emitted it.
 
-A Codex approval carries no request ID. The core forgets it at its turn's Stop,
-when a newer turn retires its turn or at the session's end, and never
-correlates it otherwise. An approval left by an Interrupt cannot be cleared by
-operator recovery: the Interrupt leaves the work unknown, and recovery needs
-work that a restart left unconfirmed. Such an approval stays until a newer
-prompt, a SessionEnd or the 24-hour expiry. The hook makes no permission
-decision: Codex shows its normal approval prompt once the hook exits. The
+A Codex approval carries no request ID. The core clears it when it accepts
+Stop or Interrupt for that same known turn, when a newer turn retires it,
+or when the session ends. Interrupt leaves approvals with request IDs and
+requests on other turns alone. An unordered Interrupt can leave the work
+unknown even after the approval clears. It creates no finished notice.
+The hook makes no permission decision. Codex shows its normal approval
+prompt once the hook exits. The
 [provider qualification record](provider-qualification.md#mac-codex-approvals-and-subagents)
 lists what is documented, implemented and observed for these events.
 
