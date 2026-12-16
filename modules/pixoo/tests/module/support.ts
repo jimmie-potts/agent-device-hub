@@ -7,12 +7,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {deflateSync, crc32} from 'node:zlib';
-import {MessageValidator, type Message} from '@jimmie-potts/event-contracts/v2';
+import {MessageValidator, errorBody, type ErrorBody, type Message} from '@jimmie-potts/event-contracts/v2';
 import {registerDeviceFamilies, type DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import {registerCoreFamilies, sessionEntityId, type Identity, type PlaybackState, type Session30Record} from '@jimmie-potts/event-contracts/v2/families';
 import {buildSession, SESSION_SCHEMA, type SessionFacts} from '@jimmie-potts/event-contracts/v2/session';
 import {
-  InProcessBus, type BunnyModule, type CommandDraft, type Participant, type RequestResult, type Scheduler, type StateDraft, type Subscription,
+  InProcessBus, SdkError, type BunnyModule, type CommandDraft, type Participant, type RequestResult, type Scheduler, type StateDraft, type Subscription,
 } from '@jimmie-potts/sdk';
 import {ModuleHarness, RecordedSpans, manualClock, moduleWaitBudgets, waitForObservation} from '@jimmie-potts/sdk/testing';
 import {Library} from '../../src/library/index.js';
@@ -150,6 +150,7 @@ export class World {
   sessions: Session30Record[] = [];
   playback: PlaybackState[] = [];
   revision = 1;
+  #held: {family: 'session' | 'playback'; gate: Promise<ErrorBody | undefined>} | undefined;
   readonly #validator = validator();
   readonly #dir: string;
   readonly #options: Omit<PixooOptions, 'transport'>;
@@ -159,7 +160,7 @@ export class World {
   /** The module's clock when the test controls it, or undefined when the module runs on the real clock. */
   readonly clock: ManualClock | undefined;
 
-  private constructor(dir: string, mode: SimulatedMode, options: Omit<PixooOptions, 'transport'>, section: unknown, clock: ManualClock | undefined) {
+  private constructor(dir: string, mode: SimulatedMode, options: Omit<PixooOptions, 'transport'>, section: unknown, clock: ManualClock | undefined, maxQueued?: number) {
     this.#dir = dir;
     this.clock = clock;
     // A worker call, such as a render, runs outside this process's turns: the clock waits for the module's to end.
@@ -174,7 +175,15 @@ export class World {
     this.#section = section;
     this.device = new SimulatedPixoo({mode});
     this.module = createPixooModule({...this.#options, transport: this.device});
-    this.bus = new InProcessBus({spans: this.spans, onError: error => { this.errors.push(error); }});
+    this.bus = new InProcessBus({
+      spans: this.spans, ...(maxQueued === undefined ? {} : {maxQueued}),
+      onError: (error, {pattern}) => {
+        // A burst deliberately fills both the module's subscription and the test probe's queue.
+        if (this.#held !== undefined && (pattern === 'bunny.*.*.*' || pattern === `bunny.state.${this.#held.family}.*`)
+          && error instanceof SdkError && error.body.error.code === 'capacity') return;
+        this.errors.push(error);
+      },
+    });
     this.probe = this.bus.connect('bunny/test');
     this.core = this.bus.connect('bunny/core');
     this.player = this.bus.connect('bunny/modules/playback');
@@ -182,16 +191,17 @@ export class World {
   }
 
   /** `clock` runs the module on a clock the test advances; without it the module runs on the real clock. */
-  static async open({mode = 'online', options = {}, section = SECTION, playback = true, clock}: {
-    mode?: SimulatedMode; options?: Omit<PixooOptions, 'transport'>; section?: unknown; playback?: boolean; clock?: ManualClock;
+  static async open({mode = 'online', options = {}, section = SECTION, playback = true, clock, maxQueued}: {
+    mode?: SimulatedMode; options?: Omit<PixooOptions, 'transport'>; section?: unknown; playback?: boolean; clock?: ManualClock; maxQueued?: number;
   } = {}): Promise<World> {
-    const world = new World(await mkdtemp(join(tmpdir(), 'pixoo-module-')), mode, {timing: FAST, ...options}, section, clock);
+    const world = new World(await mkdtemp(join(tmpdir(), 'pixoo-module-')), mode, {timing: FAST, ...options}, section, clock, maxQueued);
     world.#subscriptions.push(await world.probe.subscribe('bunny.*.*.*', message => {
       const checked = world.#validator.validate(message);
       if (!checked.ok) world.invalid.push(`${message.type}: ${checked.error.code} ${checked.error.detail ?? ''}`);
       world.seen.push(message);
     }));
-    world.#subscriptions.push(await world.core.serveSync(['session'], () => ({revision: world.revision, states: world.sessions.map(sessionState)})));
+    world.#subscriptions.push(await world.core.serveSync(['session'], async () =>
+      await world.#snapshotGate('session') ?? {revision: world.revision, states: world.sessions.map(sessionState)}));
     if (playback) await world.servePlayback();
     world.#subscriptions.push(await world.core.respond('bunny.cmd.notice-acknowledge.*', command => {
       world.acknowledged.push(command);
@@ -242,9 +252,28 @@ export class World {
     }
   }
 
+  /** Pause the next snapshot for one family while the other owner keeps serving. */
+  holdSync(family: 'session' | 'playback'): {started: () => true | undefined; release: (refuse?: boolean) => void} {
+    let resolve = (_result: ErrorBody | undefined): void => { throw new Error('not initialized'); };
+    const gate = new Promise<ErrorBody | undefined>(done => { resolve = done; });
+    this.#held = {family, gate};
+    return {
+      started: () => this.#held === undefined ? true : undefined,
+      release: (refuse = false) => { resolve(refuse ? errorBody('unavailable') : undefined); },
+    };
+  }
+
+  #snapshotGate(family: 'session' | 'playback'): Promise<ErrorBody | undefined> | undefined {
+    if (this.#held?.family !== family) return undefined;
+    const {gate} = this.#held;
+    this.#held = undefined;
+    return gate;
+  }
+
   /** The stand-in playback owner starts serving the playback record. */
   async servePlayback(): Promise<void> {
-    this.#subscriptions.push(await this.player.serveSync(['playback'], () => ({revision: this.revision, states: this.playback.map(playbackState)})));
+    this.#subscriptions.push(await this.player.serveSync(['playback'], async () =>
+      await this.#snapshotGate('playback') ?? {revision: this.revision, states: this.playback.map(playbackState)}));
   }
 
   #fresh(): ModuleHarness {

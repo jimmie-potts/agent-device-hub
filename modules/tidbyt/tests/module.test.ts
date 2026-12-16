@@ -535,6 +535,30 @@ test('the now-playing tile follows pause, staleness and the end of playback, and
   await until(() => calls(none).includes('DELETE nowplaying'), 'the leftover card\'s removal');
 });
 
+test('a playback overflow dims the last card while waiting for the replacement and keeps status current', async context => {
+  const song = playback('playing');
+  const next = playback('paused', {}, {title: 'Another', artist: 'Band'});
+  const h = await host(context, {sessions: [working()], playback: song, maxQueued: 2});
+  await until(() => pushes(h, NOW_PLAYING) === 1 && pushes(h) === 1, 'the initial tiles');
+  await h.advance(15 * SECOND, SECOND);
+  const player = owner(h);
+  player.hold();
+  try {
+    await Promise.all(Array.from({length: 6}, () => player.set(song)));
+    await player.set(next);
+    await h.advance(SECOND);
+    assert.equal(player.served, 1);
+    assert.deepEqual(shown(h, NOW_PLAYING).picture, cardPicture(song, false));
+    assert.equal(pushes(h), 1, 'the status tile stays bright');
+  } finally {
+    player.release();
+  }
+  await until(() => player.served === 2, 'the replacement playback snapshot');
+  await h.advance(15 * SECOND, SECOND);
+  await until(() => pushes(h, NOW_PLAYING) === 3, 'the new card');
+  assert.deepEqual(shown(h, NOW_PLAYING).picture, cardPicture(next));
+});
+
 test('a playback copy that stops following keeps a dimmed card for 30 s, then removes it', async context => {
   const h = await host(context, {sessions: [], playback: playback('playing'), maxQueued: 2});
   await until(() => pushes(h, NOW_PLAYING) === 1, 'the card');

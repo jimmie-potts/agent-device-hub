@@ -579,9 +579,18 @@ class PixooRuntime {
       }
       this.#after(delay, () => this.#follow(families, copy, operation, changed, read, failures + 1));
     };
-    // This attempt's records replace the copy's at its first sync, so an entity the owner no longer has disappears.
-    const records = new Map<string, T>();
-    const parents = new Map<string, TraceContext>();
+    // Stage the first snapshot and each replacement until the SDK confirms membership. A replacement can
+    // omit unchanged records, so it starts from the last complete projection, even across repeated gaps.
+    let records = new Map<string, T>();
+    let parents = new Map<string, TraceContext>();
+    let revision = copy.revision;
+    const onRestarted = (): void => {
+      if (this.#stopping || copy.state !== 'current') return;
+      copy.state = 'stale';
+      records = new Map(copy.records);
+      parents = new Map(copy.parents);
+      changed();
+    };
     const handle = (change: SyncChange<unknown>): void => {
       switch (change.type) {
         case 'updated': {
@@ -593,7 +602,7 @@ class PixooRuntime {
           }
           records.set(change.entity.id, entry);
           parents.set(change.entity.id, {traceparent: change.message.traceparent});
-          copy.revision = Math.max(copy.revision ?? 0, entry.revision);
+          revision = Math.max(revision ?? 0, entry.revision);
           break;
         }
         case 'removed':
@@ -604,7 +613,7 @@ class PixooRuntime {
           copy.records = records;
           copy.parents = parents;
           copy.state = 'current';
-          copy.revision = Math.max(copy.revision ?? 0, change.message.data.revision);
+          revision = Math.max(revision ?? 0, change.message.data.revision);
           break;
         case 'failed':
           copy.state = 'stale';
@@ -612,11 +621,13 @@ class PixooRuntime {
           retry(change.error.error.code);
           break;
       }
+      if (copy.state === 'current') copy.revision = revision;
+      else if (change.type !== 'failed') return;
       changed();
     };
     let result;
     try {
-      result = await sdk.sync(families, handle, {timeoutMs: this.#timing.syncMs});
+      result = await sdk.sync(families, handle, {timeoutMs: this.#timing.syncMs, onRestarted});
     } catch (error) {
       // Only a module that is stopping is refused the call itself.
       if (this.#stopping) return;

@@ -194,6 +194,36 @@ test('attention during a moment\'s wait for its start ends it with nothing writt
   assert.equal(server.state().installations[MOMENT_INSTALLATION], undefined);
 });
 
+test('a session overflow preempts a moment before the replacement answers and leaves approval decisions to the owner', async context => {
+  const server = new SimulatedTronbyt();
+  const session = working();
+  const h = await onIdle(context, server, {maxQueued: 2, sessions: [session]});
+  const core = h.core;
+  assert.ok(core !== undefined);
+  assert.deepEqual(await play(h), {status: 'accepted'});
+  await until(() => taken(server), 'the takeover');
+  core.hold();
+  try {
+    await Promise.all(Array.from({length: 6}, () => core.set(session)));
+    await flush();
+    assert.deepEqual(await play(h), {status: 'rejected', code: 'invalid-state'});
+    await until(() => !cardStands(server) && outcomes(h).length === 1, 'the release during the gap');
+    assert.equal(outcomes(h)[0]?.error?.code, 'cancelled');
+    await core.set(revise(session, {attention: asking().attention.items}));
+    await flush();
+    assert.equal(core.served, 1);
+    assert.deepEqual(records(h, 'operation.failed'), []);
+  } finally {
+    core.release();
+  }
+  await until(() => core.served === 2, 'the replacement with an approval');
+  assert.deepEqual(await play(h), {status: 'rejected', code: 'invalid-state'});
+  await core.set(session);
+  await flush();
+  assert.equal(cardStands(server), false, 'the earlier moments do not replay');
+  assert.deepEqual(await play(h), {status: 'accepted'});
+});
+
 test('sessions the module cannot follow refuse a moment and end one', async context => {
   const server = new SimulatedTronbyt();
   const h = await onIdle(context, server, {maxQueued: 2});
