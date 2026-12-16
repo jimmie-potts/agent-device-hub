@@ -1244,6 +1244,27 @@ The core store SHALL use the SDK full-disk classifier for errors raised while op
 - **WHEN** a core transaction fails with an error caused by `ENOSPC`
 - **THEN** the change is refused as full, no observation is published or committed, and the core retains its existing recovery behavior
 
+### Requirement: Core storage readiness and recovery
+
+The core SHALL admit public access to retained state only after the store opens and required startup recovery succeeds. Initial open and retry SHALL share one serialized recovery path under the same owner. A failure to commit an ordinary write SHALL NOT by itself make previously committed readable state unavailable.
+
+#### Scenario: Incomplete startup
+
+- **WHEN** the store cannot open, or startup recovery fails after statements or records load
+- **THEN** retained history, inbox and session tools refuse with `unavailable`, even if storage now has room
+- **AND** reads, inbox-only sync, inbox handling and notice acknowledgment neither initiate recovery nor dispatch commands
+
+#### Scenario: Retrying incomplete recovery
+
+- **WHEN** concurrent eligible requests or a scheduled startup retry arrive after backoff
+- **THEN** only one recovery runs at a time, completed steps are retained, and a second capacity failure keeps the core unavailable
+- **AND** after success the core serves the retained records, retires stale capture state, restores configured display targets and resumes pending deadlines without resending a command
+
+#### Scenario: Stopping while storage opens
+
+- **WHEN** the core stops during open or recovery
+- **THEN** a late completion cannot admit work, resume timers or start another recovery step, and the owner releases the lease after work in flight finishes
+
 ### Requirement: The core publishes its operation records
 
 The core SHALL serve the `operation` family through its sync and SHALL keep one record per tracked action, its tracker row's copy without the command's payload, as its own first core part. Each change of a tracked action SHALL save the action's record at the core's revision and add its state message to the core's outbox in the transaction that commits the tracker's change, so the record is published after that commit and never apart from it. The tracker's row SHALL stay the authority, and no record SHALL send or resend a command. After every tracked change, including settlement and late outcomes, the core SHALL remove the oldest settled projections by `sent_at_ms, id` until at most `MAX_OPERATION_RECORDS` (256) records remain or all remaining records are pending, publishing a removal with reason `retired` for each in the change's transaction. Pending records SHALL survive even above the limit. Projection retirement SHALL never delete tracker or history rows. State and removal messages SHALL retain the incoming outcome's trace when present, or the stored action's trace otherwise. The records SHALL outlive a restart, and a pending action's record SHALL turn uncertain at its deadline as its row does. The inbox (#923) SHALL reuse the family by request ID rather than keep another copy of the tracker.

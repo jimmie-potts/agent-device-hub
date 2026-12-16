@@ -243,7 +243,8 @@ export class ArtShowPart implements CorePart {
     try {
       const core = this.#core, show = this.#show();
       if (this.#closed || core === undefined || show === undefined) return errorBody('unavailable', {detail: 'the core art show has not started'});
-      await core.ready;
+      await core.initialAttempt;
+      if (!core.available) return errorBody('unavailable');
       const replyByMs = Date.parse(command.expiresat ?? '');
       const prepared = await show.prepare(admitted.data, Number.isNaN(replyByMs) ? undefined : replyByMs);
       if ('error' in prepared) {

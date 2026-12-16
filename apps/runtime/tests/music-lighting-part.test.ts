@@ -46,7 +46,7 @@ async function unit(store: Shared, targets: readonly string[] = ['wall']) {
       return Promise.resolve({status: 'synced', copy: {close: () => Promise.resolve(), states: () => [], get: () => undefined}, message: {}});
     },
   } as unknown as Sdk;
-  await part.start({sdk, clock: {now: clock.now}, ready: Promise.resolve(), log: {info: () => {}, warn: () => {}, error: () => {}, debug: () => {}, fatal: () => {}} as unknown as Logger,
+  await part.start({sdk, clock: {now: clock.now}, initialAttempt: Promise.resolve(), available: true, log: {info: () => {}, warn: () => {}, error: () => {}, debug: () => {}, fatal: () => {}} as unknown as Logger,
     received: () => 'new', operation: id => operations.get(id), transaction,
     dispatch: action => {dispatched.push(action);return answer(action);}});
   const command = (requestId: string, data: ControlData, target = 'wall'): Command<LightingControl> => ({
@@ -74,7 +74,7 @@ async function unit(store: Shared, targets: readonly string[] = ['wall']) {
     operations.set(operation.requestId, operation);
     await transaction(tx => {part.tracked({operation, previous}, tx);});
   };
-  return {part, clock, operations, dispatched, state, control, device, synced, track, restart: () => restarted?.(),
+  return {part, transaction, clock, operations, dispatched, state, control, device, synced, track, restart: () => restarted?.(),
     setAnswer: (given: (action: Action) => Promise<ActionAnswer>) => {answer = given;}};
 }
 
@@ -145,7 +145,8 @@ it('a restarted core labels a Start the module never received expired, not resta
   await waitFor(() => first.state('desk').session.status === 'active');
 
   const second = await unit(store, ['wall', 'desk']);
-  await second.part.recover();
+  await second.part.recover(second.transaction);
+  second.part.resume();
   assert.equal(second.state('wall').session.status, 'uncertain');assert.equal(second.state('desk').session.status, 'uncertain');
   // The owner restarted too and holds neither session. The wall Start is still pending, so it may yet be admitted.
   await second.device(null, 'wall');await second.device(null, 'desk');await second.synced();

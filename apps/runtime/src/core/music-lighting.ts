@@ -116,24 +116,30 @@ export class MusicLightingPart implements CorePart {
     return core.sdk.respond<LightingControl>('bunny.cmd.music-lighting-control.*', command => this.#control(command));
   }
 
-  /** At startup, before the gateway serves: every session not idle becomes uncertain. Nothing is sent again. */
-  async recover(): Promise<void> {
-    await this.#serial(async () => {
-      const core = this.#required();
-      const rows = await core.transaction(tx => {
-        const rows = this.#rows();
-        for (const row of rows) {
-          if (row.state.session.status !== 'idle' && row.state.session.status !== 'uncertain') this.#save(tx, {...row.state, session: {...row.state.session, status: 'uncertain'}}, row.notes);
-        }
-        return rows;
-      });
-      // A Start whose reply was lost before the restart is decided at its outcome deadline, as before it.
-      for (const {state, notes} of rows) {
-        if (state.session.status !== 'idle' && notes.startWork !== undefined) this.#expireAt(state.id, state.session.generation, notes.startWork);
+  #recovered: Row[] | undefined;
+
+  /** Retire active sessions under the owner's transaction. The initial
+   * transaction also establishes the store's commit counter on a fresh start. */
+  async recover(transaction: CoreHandle['transaction']): Promise<void> {
+    this.#recovered = await transaction(tx => {
+      const rows = this.#rows();
+      for (const row of rows) {
+        const session = row.state.session;
+        if (session.status !== 'idle' && session.status !== 'uncertain') this.#save(tx, {...row.state, session: {...session, status: 'uncertain'}}, row.notes);
       }
-      // A copy that synced before recovery finished settles the uncertain sessions now.
-      if (this.#follower?.fresh === true) await this.#reconcile();
-    }).catch(() => {this.#failed();});
+      return rows;
+    });
+  }
+
+  /** Only a ready tracker can supply operation deadlines. */
+  resume(): void {
+    if (this.#recovered === undefined) return;
+    const rows = this.#recovered;
+    this.#recovered = undefined;
+    for (const {state, notes} of rows) {
+      if (state.session.status !== 'idle' && notes.startWork !== undefined) this.#expireAt(state.id, state.session.generation, notes.startWork);
+    }
+    if (this.#follower?.fresh === true) void this.#serial(() => this.#reconcile()).catch(() => {this.#failed();});
   }
 
   async close(): Promise<void> {
@@ -245,8 +251,8 @@ export class MusicLightingPart implements CorePart {
 
   async #decide(command: Command<LightingControl>): Promise<Reply> {
     const core = this.#required();
-    await core.ready;
-    if (this.#closed || this.#database === undefined) return errorBody('unavailable', {detail: 'the music lighting owner is not running'});
+    await core.initialAttempt;
+    if (!core.available || this.#closed || this.#database === undefined) return errorBody('unavailable', {detail: 'the music lighting owner is not running'});
     const target = command.subject, data = command.data;
     const requestId = lightingWorkRequestId(data.requestId, target);
     let committed: (() => void) | undefined, work: LightingWork | undefined;
@@ -418,8 +424,8 @@ export class MusicLightingPart implements CorePart {
   /** A live device record: only its own generation's evidence moves the session. */
   async #observe(message: Message<LightingDeviceState>): Promise<void> {
     const core = this.#required();
-    await core.ready;
-    if (this.#closed || this.#database === undefined) return;
+    await core.initialAttempt;
+    if (!core.available || this.#closed || this.#database === undefined) return;
     await core.transaction(tx => {
       const row = this.#row(message.subject);
       this.#heardFrom(tx, row, message.data.session, message);
@@ -451,8 +457,8 @@ export class MusicLightingPart implements CorePart {
    */
   async #reconcile(): Promise<void> {
     const core = this.#required();
-    await core.ready;
-    if (this.#closed || this.#database === undefined) return;
+    await core.initialAttempt;
+    if (!core.available || this.#closed || this.#database === undefined) return;
     await core.transaction(tx => {
       for (const row of this.#rows()) {
         const session = row.state.session;

@@ -76,7 +76,7 @@ export class InboxRecords {
   readonly #resend: Resend;
   readonly #publications = new WeakMap<CoreTransaction, Map<string, InboxItem>>();
   readonly #validator = coreValidator();
-  constructor(resend: Resend, private readonly storeAvailable: () => boolean) { this.#resend = resend; }
+  constructor(resend: Resend) { this.#resend = resend; }
   readonly open = (database: DatabaseSync): void => {
     database.exec(`CREATE TABLE IF NOT EXISTS inbox_records (id TEXT PRIMARY KEY, record TEXT NOT NULL,
       handled_by TEXT, handled_at_ms INTEGER, removal_revision INTEGER) STRICT`);
@@ -133,7 +133,6 @@ export class InboxRecords {
   }
   readonly start = async (core: CoreHandle): Promise<void> => {
     await core.sdk.respond<InboxHandleRequest>('bunny.cmd.inbox-handle.*', async command => {
-      await core.ready;
       const checked = this.#validator.validate(command);
       if (!checked.ok) return errorBody('invalid-request', {detail: 'the inbox handling command is invalid'});
       return this.handle(core, {target: command.subject, input: command.data, source: command.source, parent: command, resendId: randomUUID()});
@@ -142,8 +141,8 @@ export class InboxRecords {
   /** The authenticated gateway and the validated Conversation dispatcher use the same handling transaction. */
   async handle(core: CoreHandle, handling: Handling): Promise<Reply> {
     const {input, parent, resendId, source, target} = handling;
-    await core.ready;
-    if (!this.storeAvailable()) return errorBody('unavailable', {detail: 'the core inbox is unavailable'});
+    await core.initialAttempt;
+    if (!core.available) return errorBody('unavailable', {detail: 'the core inbox is unavailable'});
     try {
       if (input.action === 'dismiss') {
         const refused = await core.transaction(tx => this.#handle(handling, tx));

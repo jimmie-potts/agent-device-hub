@@ -382,6 +382,7 @@ it('a full disk refuses an action with unavailable and storage-full before anyth
   assert.equal('error' in refused && refused.error.code, 'unavailable');
   assert.equal('error' in refused && refused.error.detail, 'storage-full');
   assert.equal(t.operation('req-full'), undefined, 'nothing was recorded');
+  assert.equal(t.operation('req-before')?.status, 'completed', 'a failed write leaves committed operations readable');
   assert.deepEqual(t.history('req-full'), [], 'neither the operation nor its history row: they commit together or not at all');
   assert.deepEqual(t.gadget.commands.map(command => command.data.requestId), ['req-before', 'req-outcome-later'], 'and nothing was sent');
   // An outcome that cannot commit is not acknowledged: the gadget keeps it and sends it again later.

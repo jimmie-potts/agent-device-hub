@@ -186,6 +186,9 @@ export class CoreStore {
    * is set, which happens only after the reset and the cache load have succeeded too.
    */
   #tables: Opened | undefined;
+  /** The same leased connection survives ENOSPC. A completed part can own
+   * subscriptions or timers, so never construct it again on that connection. */
+  #preparedParts = 0;
   #opened: Opened | undefined;
   /** The store's lock, held from its open until `close`. */
   #lock: Lock | undefined;
@@ -326,14 +329,6 @@ export class CoreStore {
     const plan = this.#plan(undefined, atMs, undefined);
     if (plan.revision !== undefined) await this.#commit(plan, atMs, () => {});
     return this.#revision > before;
-  }
-
-  /**
-   * Commits the start transaction if it is still pending, so a caller reads the records as they stand. False while it
-   * cannot commit, as on a full disk; `takeFailure` then names why.
-   */
-  settle(): Promise<boolean> {
-    return this.#opened === undefined ? Promise.resolve(false) : this.#start();
   }
 
   /**
@@ -573,7 +568,10 @@ export class CoreStore {
         PRIMARY KEY (source, id)) STRICT;
       CREATE INDEX IF NOT EXISTS core_taken_expiry ON core_taken (expires_at_ms) WHERE expires_at_ms IS NOT NULL`);
     const history = new History(db, this.#options.history);
-    for (const open of this.#options.open ?? []) open(db);
+    for (const open of this.#options.open?.slice(this.#preparedParts) ?? []) {
+      open(db);
+      this.#preparedParts++;
+    }
     const statements = prepare(db);
     const outbox = new Outbox({
       sdk: this.#options.sdk, database: db,

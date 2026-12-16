@@ -99,7 +99,7 @@ it('placement expiry is checked at the transaction boundary without a saved meta
   try {
     part.open(db);
     const sdk = {respond: (_pattern: string, receive: Responder<PlaybackLayoutSetRequest>) => {responder = receive; return Promise.resolve();}} as unknown as Sdk;
-    const core = {sdk, ready: Promise.resolve(), transaction: (work: (tx: CoreTransaction) => unknown) => Promise.resolve(work({atMs: now + 2000} as CoreTransaction))} as CoreHandle;
+    const core = {sdk, initialAttempt: Promise.resolve(), available: true, transaction: (work: (tx: CoreTransaction) => unknown) => Promise.resolve(work({atMs: now + 2000} as CoreTransaction))} as CoreHandle;
     await part.start(core); assert.ok(responder);
     const reply = await responder(command); assert.ok('error' in reply); assert.equal(reply.error.code, 'expired');
     assert.deepEqual((part.states(['playback-layout'])[0]?.data as PlaybackLayoutRecord).assignments, []);

@@ -1,5 +1,14 @@
 # Development setup
 
+## Core storage recovery
+
+After the root build, run
+`node --test --test-concurrency=2 apps/runtime/dist/tests/{core,tracker,inbox-gateway,full-disk,runtime-ownership}.test.js`.
+These cover repeated capacity loss, shutdown, ownership, recovery and
+public inbox access. The two full-disk tests require Linux. The existing
+`test:runtime:built` CI suite includes these tests. Use disposable stores
+and simulated participants for startup, command and retry checks.
+
 ## Runtime history reads
 
 After the root build, run

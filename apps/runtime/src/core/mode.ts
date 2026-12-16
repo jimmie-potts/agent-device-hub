@@ -100,7 +100,8 @@ export class ModePart implements CorePart {
       if (individual && participants.length !== 1) return errorBody('unavailable', {detail: 'the target is not a qualified mode participant'});
       if (this.#busy(core)) return errorBody('capacity', {detail: 'a mode selection is still pending; read its results before a new request'});
       this.#selecting = true; selected = true;
-      await core.ready;
+      await core.initialAttempt;
+      if (!core.available) return errorBody('unavailable');
       const children = await Promise.all(participants.map(async participant => ({...participant,
         requestId: await modeChildRequestId(command.data.requestId, participant.id), mode: nativeMode(participant.kind, command.data.mode)})));
       let committed: (() => void) | undefined;

@@ -65,7 +65,7 @@ async function unit(empty = false) {
     responders.set(_pattern, handler); return Promise.resolve({close: () => Promise.resolve()});
   }} as unknown as Sdk;
   const core: CoreHandle = {
-    sdk, clock: {now: () => Date.now()}, ready: Promise.resolve(), log: {} as Logger,
+    sdk, clock: {now: () => Date.now()}, initialAttempt: Promise.resolve(), available: true, log: {} as Logger,
     received: () => 'new', operation: id => sent.some(action => action.requestId === id) && !flags.pending ? {status: 'completed'} as ReturnType<CoreHandle['operation']> : undefined,
     transaction: work => {
       const staged: Draft<object>[] = [];

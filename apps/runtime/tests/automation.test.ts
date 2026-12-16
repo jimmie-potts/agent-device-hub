@@ -147,7 +147,7 @@ void test('owner-qualified device copies sync initially and recover a dropped av
   await owner.serveSync(['device'],async()=>{syncs++;await initial;return {revision,states:[deviceState(latest)]};});
   const other=deviceRecord('wall',99999,'pixoo','unavailable');
   await foreign.serveSync(['device'],()=>({revision:other.revision,states:[deviceState(other)]}));
-  await part.start({sdk:core,clock:{now:()=>1700000000000},ready:Promise.resolve(),received:()=> 'new',
+  await part.start({sdk:core,clock:{now:()=>1700000000000},initialAttempt:Promise.resolve(),available:true,received:()=> 'new',
     log:{debug:()=>{},info:()=>{},warn:()=>{},error:()=>{}},transaction:()=>Promise.reject(new Error('unexpected test transaction')),
     dispatch:action=>{assert.ok(action.requestId!==undefined);sent.push(action);return Promise.resolve({requestId:action.requestId,status:'accepted'});},
     operation:()=>undefined});
@@ -202,7 +202,7 @@ for (const failedAt of ['initial', 'gap'] as const) void test(`device sync recov
     syncs++;
     return refusing ? {error:{code:'unavailable',retryable:true,detail:'synthetic unavailable snapshot'}} : {revision,states:[deviceState(record())]};
   });
-  await part.start({sdk:core,clock:{now:clock.now},ready:Promise.resolve(),received:()=> 'new',
+  await part.start({sdk:core,clock:{now:clock.now},initialAttempt:Promise.resolve(),available:true,received:()=> 'new',
     log:{debug:()=>{},info:()=>{},warn:()=>{},error:()=>{}},transaction:()=>Promise.reject(new Error('unexpected test transaction')),
     dispatch:action=>{assert.ok(action.requestId!==undefined);sent.push(action);return Promise.resolve({requestId:action.requestId,status:'accepted'});},
     operation:()=>undefined});

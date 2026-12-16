@@ -424,7 +424,7 @@ for(const table of ['automation_power_guard','automation_log'] as const) void te
   await owner.serveSync(['device'],()=>({revision:record.revision,states:[deviceState(record)]}));
   const actions:{requestId?:string;parent?:TraceContext}[]=[],errors:{event:string;fields:LogFields|undefined;trace:TraceContext|undefined}[]=[];
   const part=new AutomationPart(clock.scheduler,new AbortController().signal);
-  await part.start({sdk,clock:{now:clock.now},ready:Promise.resolve(),received:()=> 'new',
+  await part.start({sdk,clock:{now:clock.now},initialAttempt:Promise.resolve(),available:true,received:()=> 'new',
     transaction:()=>Promise.reject(new Error('unexpected transaction')),operation:()=>undefined,
     log:{debug:()=>{},info:()=>{},warn:()=>{},error:(event,fields,trace)=>{errors.push({event,fields,trace});}},
     dispatch:action=>{actions.push(action);return Promise.resolve({requestId:action.requestId??'missing',status:'accepted'});}});
@@ -432,7 +432,7 @@ for(const table of ['automation_power_guard','automation_log'] as const) void te
   store.insertRule({id: 'routine-synthetic', name: input.name, enabled: true, kind: 'routine',
     trigger: JSON.stringify({schema: 'routine/1.0', days: input.days, time: input.time}),
     action: JSON.stringify({definitionId: 'synthetic-definition', actions: [on, off]}), createdAtMs: clock.now(), updatedAtMs: clock.now()}, 64);
-  part.open(db);await part.setDevices([{id:'lamp-a',owner:owner.source}]);await flush();
+  part.open(db);await part.setDevices([{id:'lamp-a',owner:owner.source}], () => Promise.reject(new Error('unexpected target registration')));await flush();
   try {
     const routines=part.controls.routines;assert.ok(routines);
     db.exec(`CREATE TRIGGER refuse_write BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'synthetic storage refusal'); END`);

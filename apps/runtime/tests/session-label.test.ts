@@ -376,7 +376,7 @@ it('the transaction refuses another command ID or an invalid core outcome before
     await world.observe(sessionStarted);
     const bus = new InProcessBus({now: world.clock.now, scheduler: world.clock.scheduler}), sdk = bus.connect('bunny/core');
     const tracker = new Tracker({store: world.store, sdk, clock: {now: world.clock.now}, scheduler: world.clock.scheduler,
-      log: {debug: () => {}, info: () => {}, warn: () => {}, error: () => {}}, trace: {...noSpans, span: childOf}, ready: Promise.resolve()});
+      log: {debug: () => {}, info: () => {}, warn: () => {}, error: () => {}}, trace: {...noSpans, span: childOf}, access: {initialAttempt: Promise.resolve(), available: true}});
     tracker.open(world.db);
     context.after(async () => { await sdk.close(); await tracker.stop(); });
     const record = world.store.records()[0];

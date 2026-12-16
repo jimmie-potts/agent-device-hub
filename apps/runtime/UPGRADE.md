@@ -140,7 +140,10 @@ While the store is closed, inbox-only syncs, inbox and history tools,
 notice acknowledgments and inbox actions return `unavailable`. They do not
 trigger a retry. A sync that includes other families can still reopen the
 store, even if it also asks for the inbox.
-The store opens when the migration succeeds. Pending actions resume
+An open connection alone cannot establish readiness. The core completes
+startup recovery under the lease before admitting ordinary transactions
+and retained reads. A failed recovery step resumes after backoff. The
+sessions tool returns `unavailable` until then. Pending actions resume
 their deadline timers without resending commands. The core restores configured display
 targets and retires stale capture state. Other migration failures refuse startup.
 Preserve the store and any WAL, resolve the storage fault and follow

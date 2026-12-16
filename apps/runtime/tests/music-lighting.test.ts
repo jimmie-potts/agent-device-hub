@@ -436,7 +436,7 @@ void test('an expired, unadmitted, invalid or unqualified command saves nothing 
     respond: (_pattern: string, handler: Responder<LightingControl>) => {responder = handler;return Promise.resolve({close: () => Promise.resolve()});},
     sync: () => Promise.resolve({status: 'rejected', requestId: 'sync', error: errorBody('unavailable')}),
   } as unknown as Sdk;
-  await part.start({sdk, clock: {now: () => Date.now()}, ready: Promise.resolve(), log: {} as Logger, received: () => 'new', operation: () => undefined,
+  await part.start({sdk, clock: {now: () => Date.now()}, initialAttempt: Promise.resolve(), available: true, log: {} as Logger, received: () => 'new', operation: () => undefined,
     dispatch: action => {dispatched.push(action);return Promise.resolve({status: 'accepted', requestId: action.requestId ?? ''});},
     transaction: work => {
       database.exec('BEGIN');

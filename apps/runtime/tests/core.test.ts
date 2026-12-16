@@ -9,10 +9,13 @@ import {MessageValidator, type Message} from '@jimmie-potts/event-contracts/v2';
 import {registerCoreFamilies, type Session30Record} from '@jimmie-potts/event-contracts/v2/families';
 import {InProcessBus, Outbox, type BunnyModule, type CommandDraft, type Sdk, type SyncedCopy} from '@jimmie-potts/sdk';
 import {ModuleHarness, moduleConformance} from '@jimmie-potts/sdk/testing';
-import {createCoreModule, type CoreOptions, type CorePart, type LogRecord, type Runtime, type RuntimeOptions} from '../src/index.js';
+import {createCoreModule, type CoreHandle, type CoreOptions, type CorePart, type LogRecord, type Runtime, type RuntimeOptions} from '../src/index.js';
 import {
   IDENTITY, OTHER, OTHER_ID, SESSION_ID, approvalPrompt, approvalResolved, observation, sessionStarted, turnEnded, turnStarted, unknownApproval,
 } from './fixtures/agents.js';
+import {Gadget, setGadget} from './fixtures/gadget.js';
+import {StorageLifecycle} from '../src/core/storage-lifecycle.js';
+import {Backoff} from '../src/core/backoff.js';
 import {fillDisk} from './fixtures/disk.js';
 import {World} from './fixtures/store-world.js';
 import {lampSchemas} from './fixtures/lamp.js';
@@ -526,7 +529,7 @@ it('a restart whose start-up maintenance falls on a full disk starts the core an
   await waitFor(() => received(logs, 'accepted').length === 1, 5000, 'the observation once there is room');
 });
 
-it('the sessions tool commits a pending start transaction before it reads, so it never serves records from before the start (#1865)', async context => {
+it('reads stay unavailable until the scheduled restart marking commits, without starting recovery (#1865, #2274)', async context => {
   let full = false;
   const disk: CorePart = {derive: () => { if (full) throw Object.assign(new Error('database or disk is full'), {errcode: 13}); }};
   const dir = await stateDir(context);
@@ -543,10 +546,129 @@ it('the sessions tool commits a pending start transaction before it reads, so it
   const tool = module.manifest.tools?.find(entry => entry.name === 'sessions');
   assert.ok(tool);
   assert.equal((await tool.read({}) as {error?: {code: string}}).error?.code, 'unavailable', 'nothing is served while the start cannot commit');
-  // Room again, before the core's own retry: the read commits the start first and serves the marked record.
   full = false;
+  assert.equal((await tool.read({}) as {error?: {code: string}}).error?.code, 'unavailable', 'a read cannot commit a pending startup write');
+  clock.advance(1000);
+  await waitFor(async () => Array.isArray((await tool.read({}) as {sessions?: unknown[]}).sessions));
   const read = await tool.read({}) as {sessions: Session30Record[]};
   assert.deepEqual(read.sessions.map(record => record.work.reasons), [['restart']]);
+});
+
+it('an incomplete recovery denies direct transactions, tracker and history until one concurrent retry finishes', async context => {
+  const clock = manualClock(), dir = await stateDir(context);
+  const hook = fixture('hook');
+  const options = {stateDir: dir, clock, scheduler: clock.scheduler};
+  const seed = await run(context, {...options, modules: [createCoreModule(), hook]});
+  await publish(contextOf(hook).sdk, turnStarted, clock.now());
+  await waitFor(() => received(seed.logs, 'accepted').length === 1);
+  await seed.runtime.stop();
+
+  let handle: CoreHandle | undefined, prepared = 0, openings = 0, markings = 0;
+  const full = () => Object.assign(new Error('synthetic full disk'), {code: 'ENOSPC'});
+  const part: CorePart = {
+    start: core => {handle = core;return Promise.resolve();},
+    open: () => {if (++openings === 1) throw full();},
+    derive: change => {
+      if (change.messages.some(message => message.type === 'org.bunny.session.updated') && ++markings === 1) throw full();
+    },
+  };
+  const reader = fixture('reader'), gadget = new Gadget();
+  const module = createCoreModule({parts: [{open: () => {prepared++;}}, part]});
+  await run(context, {...options, modules: [module, reader, gadget.module()]});
+  assert.ok(handle);
+  const sync = async () => {
+    const result = await contextOf(reader).sdk.sync<Session30Record>(['session'], () => {}, {timeoutMs: 2000});
+    if (result.status !== 'synced') return result.error.error.code;
+    try {return result.copy.states()[0]?.data.work.reasons;}
+    finally {await result.copy.close();}
+  };
+  assert.equal(await sync(), 'unavailable');
+  clock.advance(1000);
+  assert.deepEqual(await Promise.all([sync(), sync()]), ['unavailable', 'unavailable']);
+  assert.deepEqual([openings, markings], [2, 1], 'one attempt despite concurrent syncs');
+  assert.equal(prepared, 1, 'an earlier part was already prepared on this connection');
+  assert.equal(handle.available, false);
+  const action = await handle.dispatch({...setGadget(21), requestedBy: 'bunny/parts/operator', requestId: 'during-recovery'});
+  assert.equal('error' in action && action.error.code, 'unavailable');
+  assert.equal(gadget.commands.length, 0);
+  let ran = false;
+  await assert.rejects(handle.transaction(() => {ran = true;}), /unavailable|not open/);
+  assert.equal(ran, false);
+  const page = await module.history.page({});
+  assert.equal('error' in page && page.error.code, 'unavailable');
+  clock.advance(1999);
+  assert.equal(await sync(), 'unavailable');
+  clock.advance(1);
+  assert.deepEqual(await Promise.all([sync(), sync()]), [['restart'], ['restart']]);
+  assert.deepEqual([openings, markings], [2, 2], 'retry resumes the incomplete step');
+  assert.equal(gadget.commands.length, 0, 'recovery never replays a refused action');
+  assert.equal(handle.available, true);
+  await handle.transaction(() => {ran = true;});
+  assert.equal(ran, true);
+});
+
+it('a stop during open wins over its completion and any later recovery request', async () => {
+  const lifecycle = new StorageLifecycle(manualClock(), new Backoff(1000, 60000), () => true);
+  let release!: () => void;
+  const opened = new Promise<void>(resolve => {release = resolve;});
+  const steps: string[] = [];
+  const step = () => {steps.push('late');return Promise.resolve();};
+  const work = {open: () => {steps.push('open');return opened;}, sessions: step, outbox: step, capture: step, lighting: step, targets: step};
+  const running = lifecycle.recover(work, () => 'capacity');
+  assert.equal(lifecycle.state.phase, 'opening');
+  lifecycle.stop();
+  release();
+  await running;
+  assert.deepEqual(lifecycle.state, {phase: 'stopping'});
+  lifecycle.closed();
+  await lifecycle.recover(work, () => 'unavailable');
+  assert.deepEqual(lifecycle.state, {phase: 'stopped'});
+  assert.equal(lifecycle.available, false);
+  assert.deepEqual(steps, ['open']);
+});
+
+it('late failure restoring display targets keeps all clients out and never repeats stale capture cleanup', async context => {
+  const clock = manualClock(), reader = fixture('reader');
+  let openings = 0, db: DatabaseSync | undefined;
+  let handle: CoreHandle | undefined;
+  const full = () => Object.assign(new Error('synthetic full disk'), {code: 'ENOSPC'});
+  const module = createCoreModule({parts: [{
+    start: core => {handle = core;return Promise.resolve();},
+    open: database => {
+      if (++openings === 1) throw full();
+      db = database;
+      database.exec(`
+        UPDATE music_capture SET record = json_set(record, '$.endpointId', 'synthetic-input', '$.availability', 'available');
+        CREATE TEMP TRIGGER refuse_targets BEFORE INSERT ON core_history WHEN NEW.type = 'org.bunny.art-targets.updated'
+          BEGIN SELECT RAISE(ABORT, 'synthetic target refusal'); END`);
+    },
+  }]});
+  await run(context, {modules: [module, reader], clock, scheduler: clock.scheduler});
+  assert.ok(handle);
+  await module.setAutomationDevices([{id: 'desk-display', owner: 'bunny/modules/pixoo'}]);
+  const sync = () => contextOf(reader).sdk.sync(['session', 'art-targets', 'music-capture-state'], () => {}, {timeoutMs: 2000});
+  clock.advance(1000);
+  const failed = await sync();
+  assert.equal(failed.status === 'rejected' && failed.error.error.code, 'unavailable');
+  assert.equal(handle.available, false);
+  assert.ok(db);
+  const count = (type: string) => db?.prepare('SELECT count(*) AS n FROM core_history WHERE type = ?').get(type)?.n;
+  assert.equal(count('org.bunny.music-capture.updated'), 1);
+  assert.equal(count('org.bunny.art-targets.updated'), 0);
+  assert.throws(() => module.automation.rules(), /unavailable/);
+  db.exec('DROP TRIGGER refuse_targets');
+  clock.advance(2000);
+  const result = await sync();
+  assert.equal(result.status, 'synced');
+  try {
+    const targets = result.copy.get({family: 'art-targets', id: 'art'})?.data as {targets: unknown[]};
+    assert.deepEqual(targets.targets, [{target: 'desk-display', kind: 'pixoo'}]);
+    const capture = result.copy.get({family: 'music-capture-state', id: 'music'})?.data as {endpointId: string | null};
+    assert.equal(capture.endpointId, null);
+  } finally {await result.copy.close();}
+  assert.equal(openings, 2);
+  assert.equal(count('org.bunny.music-capture.updated'), 1, 'cleanup committed only once');
+  assert.equal(count('org.bunny.art-targets.updated'), 1, 'target publication committed only once');
 });
 
 it('a second core never gets the store while the first opens its owner again after a failed commit', async context => {

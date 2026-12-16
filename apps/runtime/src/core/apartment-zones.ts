@@ -86,7 +86,8 @@ export class ApartmentZonesPart implements CorePart {
     if (!admission.admit(command)) return errorBody('forbidden');
     command = {...command, data: structuredClone(command.data)};
     try {
-      await core.ready;
+      await core.initialAttempt;
+      if (!core.available) return errorBody('unavailable');
       const {planId, floorId, expectedRevision} = command.data;
       let model: ApartmentModel;
       try { model = await this.#plan(); }

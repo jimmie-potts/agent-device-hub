@@ -151,14 +151,12 @@ export class AutomationPart implements CorePart {
   #targetDraft(data: ArtTargets): StateDraft<ArtTargets> {
     return {subject: 'art', type: 'org.bunny.art-targets.updated', dataschema: 'https://bunny.invalid/events/art-targets/2.0', data};
   }
-  async setDevices(devices: readonly AutomationDevice[]): Promise<void> {
+  async setDevices(devices: readonly AutomationDevice[], transaction: CoreHandle['transaction']): Promise<void> {
     const configured = checkAutomationDevices(devices);
     const targets = configured.flatMap((item): ArtPlanTarget[] => item.owner === 'bunny/modules/pixoo' ? [{target: item.id, kind: 'pixoo'}]
       : item.owner === 'bunny/modules/tidbyt' ? [{target: item.id, kind: 'tidbyt'}] : []);
     if (JSON.stringify(targets) !== JSON.stringify(this.#artTargets.targets)) {
-      const handle = this.#handle;
-      if (handle === undefined) throw new Error('automation-not-started');
-      await handle.transaction(tx => {
+      await transaction(tx => {
         const data: ArtTargets = {id: 'art', revision: tx.revision(), targets};
         tx.add('bunny.state.art-targets.art', {kind: 'state', ...this.#targetDraft(data)});
         tx.afterCommit?.(() => {this.#artTargets = data; this.#configured = configured;});
@@ -228,9 +226,10 @@ export class AutomationPart implements CorePart {
   open(database: DatabaseSync): void {
     const handle=this.#handle;
     if (handle===undefined) throw new Error('automation-not-started');
+    const active = () => handle.available && !this.#closed && !this.#signal.aborted;
     const store = this.#store(database);
     this.#definitions = new AutomationDefinitions(database, handle, this.holdsSecret);
-    this.#art=createArtPlans({clock:()=>handle.clock.now(),scheduler:this.#scheduler,active:()=>!this.#closed && !this.#signal.aborted,
+    this.#art=createArtPlans({clock:()=>handle.clock.now(),scheduler:this.#scheduler,active,
       targets:()=>this.#artTargets.targets,
       current:id=>this.currentDevice(id)?.data,
       dispatch:action=>handle.dispatch(action),operation:requestId=>handle.operation(requestId),
@@ -241,7 +240,7 @@ export class AutomationPart implements CorePart {
           return errorBody('unavailable',{detail:'the art plan identity could not be saved'});
         }
       }});
-    const powerOptions={clock:()=>handle.clock.now(),scheduler:this.#scheduler,active:()=>!this.#closed && !this.#signal.aborted,
+    const powerOptions={clock:()=>handle.clock.now(),scheduler:this.#scheduler,active,
       targets:()=>this.#configured.filter(device=>this.#device(device.id)?.capabilities.power.supported===true).map(device=>device.id),
       owner:id=>this.#configured.find(device=>device.id===id)?.owner,
       read:id=>Promise.resolve(structuredClone(this.#device(id))),current:id=>this.#device(id),
@@ -269,7 +268,7 @@ export class AutomationPart implements CorePart {
           : {outcome:'receipt',requestId};
       }});
     this.#limits=createPowerLimits({...powerOptions,store:new PowerLimitStore(database,work=>handle.transaction(work))});
-    this.#automation=createAutomation({store,clock:()=>handle.clock.now(),monotonic:()=>handle.clock.now(),active:()=>!this.#closed && !this.#signal.aborted,
+    this.#automation=createAutomation({store,clock:()=>handle.clock.now(),monotonic:()=>handle.clock.now(),active,
       routed:()=>this.#participants.map(p=>p.id),
       targets:id=>{
         const participant=this.#participants.find(p=>p.id===id);
@@ -294,16 +293,18 @@ export class AutomationPart implements CorePart {
     this.#inputs=new ArtScheduleInputs(handle,this.#scheduler,()=>!this.#closed&&!this.#signal.aborted,
       ()=>this.#schedule?.changed(),(revision,parent)=>this.#schedule?.weatherChanged(revision,parent),revision=>this.#schedule?.weatherSynced(revision));
     this.#schedule=createArtSchedule({store:new ArtScheduleStore(database,work=>handle.transaction(work)),shared:store,core:handle,
-      scheduler:this.#scheduler,active:()=>!this.#closed&&!this.#signal.aborted,plans:this.#art,
+      scheduler:this.#scheduler,active,plans:this.#art,
       current:id=>{const device=this.#configured.find(value=>value.id===id);return device!==undefined&&this.#devices.get(device.owner)?.fresh===true?this.#device(id):undefined;},settings:()=>this.#automation?.settings()??structuredClone(DEFAULT_SETTINGS),
       attention:()=>ownerNeeded(this.#sessions.values()),inputs:this.#inputs,choice:this.choice,
       failed:()=>recordLog(handle.log,'operation.failed',{'bunny.operation':'storage','bunny.outcome':Outcome.failed,'bunny.code':'internal'})});
     const inputs=this.#inputs;
-    this.#show=createArtShow({clock:()=>handle.clock.now(),active:()=>!this.#closed&&!this.#signal.aborted,plans:this.#art,art:()=>inputs.ownerArt(),
+    this.#show=createArtShow({clock:()=>handle.clock.now(),active,plans:this.#art,art:()=>inputs.ownerArt(),
       retained:(artworkId,timeoutMs)=>this.#artCatalog?.(artworkId,timeoutMs)??Promise.resolve(undefined),
       attention:()=>ownerNeeded(this.#sessions.values()),log:rows=>{store.appendLog(rows);},operation:requestId=>handle.operation(requestId),
       failed:()=>recordLog(handle.log,'operation.failed',{'bunny.operation':'storage','bunny.outcome':Outcome.failed,'bunny.code':'internal'})});
   }
+  // A schedule prepared during recovery has no timer until storage is ready.
+  resume(): void {this.#schedule?.changed();}
   authorizeAmbient(authorization:string,target:string,compositionId:string):ErrorBody|undefined {
     return this.#schedule?.authorizeAmbient(authorization,target,compositionId)??(this.#schedule===undefined?errorBody('unavailable'):undefined);
   }
