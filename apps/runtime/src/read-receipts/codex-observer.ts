@@ -1,3 +1,4 @@
+import {CodexRequests, requestKey, type CodexAttention} from './codex-requests.js';
 import {OversizedClientEnvelope} from './oversized-client-envelope.js';
 import type {Identity} from '@jimmie-potts/event-contracts/v2/families';
 
@@ -7,13 +8,14 @@ export type CodexObserverOptions = {
   bind: (threadId: string, turnId: string) => CodexReadTarget | undefined;
   accept: (receipt: AcceptedCodexRead) => void;
   now?: () => number;
+  onAttention?: (fact: CodexAttention) => void;
+  onReady?: () => void;
+  onGap?: () => void;
 };
 
 const MAX_FRAME = 1024 * 1024, MAX_PENDING = 128, MAX_THREADS = 256, MAX_IDS = 65_536, TTL_MS = 30_000;
 const token = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
 const fields = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const requestKey = (value: unknown): string | undefined => typeof value === 'number' && Number.isSafeInteger(value) ? `n:${value}`
-  : typeof value === 'string' && value.length > 0 && value.length <= 128 ? `s:${value}` : undefined;
 type Selection = {at: number; revision?: string; turnId?: string};
 type Pending = {at: number} & (
   | {kind: 'initialize'}
@@ -36,8 +38,18 @@ export class CodexReadObserver {
   readonly #draining = {client: false, server: false};
   readonly #tainted = {client: false, server: false};
   #clientEnvelope: OversizedClientEnvelope | undefined;
+  #serverEnvelope: OversizedClientEnvelope | undefined;
   #closed = false;
   #initialized = false;
+  #requests: CodexRequests | undefined;
+  #gap = false;
+
+  #lostCoverage(): void {
+    this.#requests = undefined;
+    if (this.#gap) return;
+    this.#gap = true;
+    this.#options.onGap?.();
+  }
 
   constructor(options: CodexObserverOptions) {this.#options = options; this.#now = options.now ?? Date.now;}
 
@@ -59,11 +71,15 @@ export class CodexReadObserver {
           if (direction === 'client') {
             this.#clientEnvelope = new OversizedClientEnvelope();
             this.#clientEnvelope.feed(this.#buffers.client);
+          } else if (this.#requests) {
+            this.#serverEnvelope = new OversizedClientEnvelope();
+            this.#inspectServerEnvelope(this.#buffers.server, false);
           }
           this.#buffers[direction] = Buffer.alloc(0);
         }
         if (this.#draining[direction]) {
           if (direction === 'client') this.#clientEnvelope?.feed(part);
+          else this.#inspectServerEnvelope(part, end >= 0);
           if (end < 0) return;
           if (direction === 'client') {
             this.#accountIgnored(this.#clientEnvelope?.finish());
@@ -77,6 +93,8 @@ export class CodexReadObserver {
           const raw: unknown = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(line));
           if (!this.#tainted[direction]) this.#message(direction, raw);
           else if (direction === 'client') this.#accountIgnored(raw);
+          else if (fields(raw)) this.#serverRequest(raw, this.#now());
+          else this.#lostCoverage();
         }
         this.#tainted[direction] = false;
         offset = end + 1;
@@ -91,7 +109,8 @@ export class CodexReadObserver {
   }
 
   close(): void {
-    this.#closed = true; this.#clientEnvelope = undefined; this.#pending.clear(); this.#threads.clear(); this.#ids.clear();
+    this.#lostCoverage();
+    this.#closed = true; this.#clientEnvelope = undefined; this.#serverEnvelope = undefined; this.#pending.clear(); this.#threads.clear(); this.#ids.clear();
     this.#buffers.client = Buffer.alloc(0); this.#buffers.server = Buffer.alloc(0);
   }
 
@@ -112,6 +131,25 @@ export class CodexReadObserver {
     return key;
   }
 
+  // Large thread snapshots and image uploads are common. Inspect only the outer
+  // envelope to exclude server requests. A gap in reads need not lose a decision.
+  #inspectServerEnvelope(part: Uint8Array, end: boolean): void {
+    if (!this.#serverEnvelope) return;
+    try {
+      this.#serverEnvelope.feed(part);
+      if (!end) return;
+      const raw = this.#serverEnvelope.finish();
+      if (!fields(raw) || raw.method === 'serverRequest/resolved' || ('method' in raw && 'id' in raw)) this.#lostCoverage();
+    } catch {
+      this.#lostCoverage();
+    }
+    this.#serverEnvelope = undefined;
+  }
+
+  #serverRequest(raw: Record<string, unknown>, now: number): void {
+    if (this.#requests?.observe(raw, fields(raw.params) ? raw.params : {}, now) === false) this.#lostCoverage();
+  }
+
   #accountIgnored(raw: unknown): void {
     if (!fields(raw) || raw.method === 'initialize') {this.close(); return;}
     if (typeof raw.method === 'string' && 'id' in raw) this.#reserve(raw.id);
@@ -124,6 +162,7 @@ export class CodexReadObserver {
     for (const [id, selection] of this.#threads) if (now - selection.at >= TTL_MS) this.#invalidate(id);
     if (typeof raw.method === 'string') {
       const params = fields(raw.params) ? raw.params : {};
+      if (direction === 'server') this.#serverRequest(raw, now);
       if (direction === 'client' && 'id' in raw) {
         const key = this.#reserve(raw.id);
         if (key === undefined) return;
@@ -176,7 +215,14 @@ export class CodexReadObserver {
   }
 
   #response(pending: Pending, result: Record<string, unknown>, now: number): void {
-    if (pending.kind === 'initialize') {this.#initialized = true; return;}
+    if (pending.kind === 'initialize') {
+      this.#initialized = true;
+      if (!this.#gap && this.#options.onAttention !== undefined) {
+        this.#requests = new CodexRequests(this.#options.onAttention);
+        this.#options.onReady?.();
+      }
+      return;
+    }
     if (pending.kind === 'read') {
       if (!fields(result.readState) || result.readState.firstUnread !== null || !token(result.readState.revision) ||
         result.readState.revision === pending.seenRevision) return;

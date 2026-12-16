@@ -90,14 +90,14 @@ Each observation SHALL start a new sampled trace, carried in the message and in 
 - **THEN** it prints each run and a summary with the median and worst of each case and the count the core accepted, and removes its runtime and state
 
 ### Requirement: Local Codex hook with version-selected titles
-The local Mac Codex wrapper SHALL reuse the existing bounded SDK hook for root SessionStart except compact, UserPromptSubmit, PermissionRequest, Stop, Interrupt and SessionEnd, and for SubagentStart and SubagentStop. For a root event it SHALL discard any input with an own agent_id property and forward only hook_event_name, session_id and optional turn_id; UserPromptSubmit, PermissionRequest, Stop and Interrupt SHALL require a valid turn_id. For SubagentStart and SubagentStop it SHALL require a valid own agent_id that differs from session_id, and SHALL forward only hook_event_name, session_id as the parent selector and agent_id, never turn_id. It SHALL discard whole any other input with an own agent_id property, including a child's PermissionRequest. It SHALL never open supplied paths, retain or publish raw private fields, change notify, decide permissions or command devices. A producer without lifecycleVersion SHALL publish without title lookup. A producer explicitly selecting lifecycleVersion 1.1 or 1.2 SHALL reuse the existing bounded title reader over session_index.jsonl in the hook process's Codex home for root events, preserving title validation, truncation and lookup limits. No supplied cwd, transcript, prompt, response, tool input or agent type SHALL reach enrichment. Producer and receipt validation SHALL precede input consumption. Delivery SHALL remain silent and fail open under the existing deadline without retries.
+Except for PermissionRequest on an explicitly enrolled server with active routed request coverage, the local Mac Codex wrapper SHALL reuse the existing bounded SDK hook for root SessionStart except compact, UserPromptSubmit, PermissionRequest, Stop, Interrupt and SessionEnd, and for SubagentStart and SubagentStop. For a root event it SHALL discard any input with an own agent_id property and forward only hook_event_name, session_id and optional turn_id; UserPromptSubmit, PermissionRequest, Stop and Interrupt SHALL require a valid turn_id. For SubagentStart and SubagentStop it SHALL require a valid own agent_id that differs from session_id, and SHALL forward only hook_event_name, session_id as the parent selector and agent_id, never turn_id. It SHALL discard whole any other input with an own agent_id property, including a child's PermissionRequest. It SHALL never open supplied paths, retain or publish raw private fields, change notify, decide permissions or command devices. A producer without lifecycleVersion SHALL publish without title lookup. A producer explicitly selecting lifecycleVersion 1.1 or 1.2 SHALL reuse the existing bounded title reader over session_index.jsonl in the hook process's Codex home for root events, preserving title validation, truncation and lookup limits. No supplied cwd, transcript, prompt, response, tool input or agent type SHALL reach enrichment. Producer and receipt validation SHALL precede input consumption. Delivery SHALL remain silent and fail open under the existing deadline without retries.
 
 #### Scenario: Private or child input
 - **WHEN** a hook includes prompt, reply, tool name or input, cwd, transcript path, agent type, agent transcript path or agent_id
 - **THEN** private fields are discarded without path reads, and a child input other than SubagentStart or SubagentStop produces no observation, never one attributed to the parent
 
 #### Scenario: A Codex approval
-- **WHEN** a root PermissionRequest with a valid turn_id is followed by that turn's Stop or Interrupt, a newer turn's prompt or a SessionEnd
+- **WHEN** an unobserved launch sends a root PermissionRequest with a valid turn_id is followed by that turn's Stop or Interrupt, a newer turn's prompt or a SessionEnd
 - **THEN** the core removes the approval without a request ID on that turn. A PermissionRequest without a valid turn_id sends nothing
 
 #### Scenario: Interrupt clears only the matching approval
@@ -199,9 +199,38 @@ The extension SHALL use a bounded host helper with the selected private producer
 - **WHEN** native hook inputs contain prompt, response, transcript path, tool content or credentials
 - **THEN** none of those fields enters the helper input, lifecycle message, session provenance or diagnostic output
 
+### Requirement: Correlate routed Codex Desktop requests on the originating connection
+
+The Mac observer SHALL support explicit enrollment with the local Codex lifecycle producer independently of read receipts. Only a qualified Desktop initialization on the selected stdio connection may admit routed requests. It SHALL bind each supported request to the server lifetime, typed request ID, thread and turn. Only a matching server resolution may remove that identified wait. The observer SHALL use the existing lifecycle messages and keep native traffic unchanged. No prompt, answer, tool input, tool output or credential may enter an observation or diagnostic.
+
+#### Scenario: Overlapping decisions and questions
+
+- **WHEN** a command approval and a file approval overlap a blocking question, and the file approval resolves first
+- **THEN** the core retains the other approval, the question and any unidentified wait, including after duplicate resolutions and long silence
+
+#### Scenario: Review and escalation
+
+- **WHEN** an automatic review completes and later escalates to a human request on an observed launch
+- **THEN** only the routed request raises human attention and its matching resolution ends it without asserting permission or execution success
+
+#### Scenario: Wrong identity or lost evidence
+
+- **WHEN** an ID has the wrong type, thread or connection, or coverage is incomplete after a gap or restart
+- **THEN** missing evidence never retires a pending wait and the observer never answers a native request
+
+#### Scenario: One approval producer
+
+- **WHEN** the explicitly enrolled active observer owns the server invoking the matching Mac permission hook
+- **THEN** that pre-review hook yields to native request reporting on that launch only. Other hooks, ordinary launches, unsupported clients and unrelated processes retain their existing behavior
+
+#### Scenario: Publication failure
+
+- **WHEN** a publication cannot be confirmed
+- **THEN** coverage reports a failure, native traffic proceeds unchanged and any retry preserves the original event identity
+
 ### Requirement: Qualified Codex Desktop read actions preserve the native target
 
-An explicitly enrolled Codex Desktop observer using the qualified native protocol SHALL correlate the actual client's native read request and successful response on the same controlled connection. It SHALL require an observed unread revision and the matching latest completed native turn before the request. It SHALL bind the existing lifecycle session's full identity, generation, known turn and finished notice at that request, and SHALL never bind a delayed response to a later owner target. It SHALL preserve `codex/local` identity and emit only the existing provider-client lifecycle/2.1 receipt.
+An explicitly enrolled Codex Desktop observer using the qualified native protocol SHALL correlate the actual client's native read request and successful response on the same controlled connection. It SHALL require an observed unread revision and the matching latest completed native turn before the request. It SHALL bind the existing lifecycle session's full identity, generation, known turn and finished notice at that request, and SHALL never bind a delayed response to a later owner target. It SHALL preserve `codex/local` identity and emit only the existing provider-client lifecycle/2.1 receipt for a read action.
 
 The observer SHALL NOT issue native read updates, infer a read from shared notifications or absent markers, capture prompt/reply/transcript content, or publish title/archive evidence. It SHALL require a distinct qualified source credential and use the existing SDK sync/event stream. It SHALL leave native protocol bytes and permission decisions unchanged. Bounds, expired correlation, malformed traffic, lost owner freshness, unsupported protocol shapes and observation errors SHALL suppress affected receipts while native traffic continues. Reconnection SHALL discard pending actions and require fresh evidence; no offline read action SHALL replay automatically.
 

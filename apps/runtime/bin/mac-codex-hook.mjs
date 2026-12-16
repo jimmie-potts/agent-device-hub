@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Local Codex Desktop and CLI share this metadata-only adapter. Never infer their surface.
+import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
 
@@ -32,8 +33,26 @@ export function sanitizeMacCodexHook(raw) {
   return {hook_event_name, session_id, ...(turn_id === undefined ? {} : {turn_id})};
 }
 
+// Only the selected launch can yield its pre-routing hint. An inherited marker
+// in a nested CLI cannot qualify. Never classify the hook's client or decide a permission.
+function observing(producer) {
+  const pid = process.env.BUNNY_CODEX_OBSERVER_PID;
+  if (process.platform !== 'darwin' || producer !== process.env.BUNNY_CODEX_LIFECYCLE_PRODUCER ||
+      !pid || !/^[1-9][0-9]{0,8}$/.test(pid)) return false;
+  try {
+    const rows = execFileSync('/bin/ps', ['-ww', '-p', `${process.ppid},${pid}`, '-o', 'pid=,ppid=,state=,comm='], {
+      encoding: 'utf8', timeout: 150, maxBuffer: 4096, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim().split('\n').map(row => row.trim().split(/\s+/));
+    if (rows.length !== 2 || rows.some(([, , state]) => !state || !/^[RISU]/.test(state))) return false;
+    return rows.some(([child, parent]) => child === String(process.ppid) && parent === pid) &&
+      rows.some(([observer, , , name, extra]) => observer === pid && !extra && (name === 'BunnyObserving' || name === 'BunnyPublished'));
+  } catch {
+    return false;
+  }
+}
+
 /** Lazy input: runHook verifies the private producer before this reads stdin. */
-export async function* sanitizedInput(input, maxBytes) {
+export async function* sanitizedInput(input, maxBytes, producer) {
   const chunks = [];
   let size = 0;
   for await (const chunk of input) {
@@ -44,6 +63,7 @@ export async function* sanitizedInput(input, maxBytes) {
   try {
     const raw = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(Buffer.concat(chunks)));
     const sanitized = sanitizeMacCodexHook(raw);
+    if (sanitized?.hook_event_name === 'PermissionRequest' && producer && observing(producer)) return;
     if (sanitized !== null) yield Buffer.from(JSON.stringify(sanitized));
   } catch {
     // Invalid input sends nothing and never produces diagnostics containing client data.
@@ -75,7 +95,7 @@ async function main() {
       const {runHook, MAX_INPUT_BYTES} = await import('@jimmie-potts/runtime/hook');
       await runHook({
         producer: process.argv[2],
-        input: sanitizedInput(process.stdin, MAX_INPUT_BYTES),
+        input: sanitizedInput(process.stdin, MAX_INPUT_BYTES, process.argv[2]),
         deadline: budget,
       });
     }

@@ -42,7 +42,16 @@ try {
 } catch { /* A missing or unsupported collector leaves native startup available. */ }
 if (proxy === undefined) delegate();
 else {
-  const result = await proxy({native, args, input: process.stdin, output: process.stdout, errors: process.stderr,
+  const path = process.env.BUNNY_CODEX_LIFECYCLE_PRODUCER;
+  const titles = {observing: 'BunnyObserving', published: 'BunnyPublished', degraded: 'BunnyDegraded'};
+  const lifecycle = path?.startsWith('/') ? {path, report: state => {process.title = titles[state];}} : undefined;
+  const env = {...process.env};
+  delete env.BUNNY_CODEX_OBSERVER_PID;
+  if (lifecycle) {
+    lifecycle.report('degraded');
+    env.BUNNY_CODEX_OBSERVER_PID = String(process.pid);
+  }
+  const result = await proxy({native, args, env, lifecycle, input: process.stdin, output: process.stdout, errors: process.stderr,
     ...(producer === undefined ? {} : {producer})}).catch(() => ({code: 1, signal: null}));
   finish(result.code, result.signal);
 }

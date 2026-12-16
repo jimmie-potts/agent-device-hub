@@ -219,7 +219,11 @@ release for running observers, inspect `--check`, then repeat the operator check
 below. Do not restart the shared core solely to replace these host files. Other
 runtime changes still follow the owning installation procedure.
 
-Correlation expires after 30 seconds. Per connection, collection stops on an
+To add [observed Desktop approvals](../../docs/mac-codex-hook-qualification.md#observed-desktop-approvals),
+pass the separate local lifecycle producer as a third argument. Its enrollment
+and request lifetime are independent of reads.
+
+Read correlation expires after 30 seconds. Per connection, collection stops on an
 invalid ordinary frame, reused request ID, more than 128 pending
 requests, 256 selected threads or 65,536 distinct request IDs. A chunk with
 more than 256 frames also stops collection. These limits preserve native

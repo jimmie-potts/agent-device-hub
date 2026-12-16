@@ -394,3 +394,49 @@ test('hook reaches the real Linux core and its ingest token cannot read state',
   assert.equal(JSON.stringify(logs).includes('PRIVATE_CANARY'), false);
   assert.equal((await fetch(route, {headers: {authorization: 'Bearer ' + TOKEN}})).status, 403);
 });
+
+test('only a selected, active observer replaces the permission hint on its own server', {skip: process.platform !== 'darwin'}, async context => {
+  const world = await receiver(context);
+  const native = join(world.directory, 'server.cjs');
+  await writeFile(native, `const {spawnSync} = require('node:child_process');
+const [hook, producer, mode, event] = process.argv.slice(2);
+const run = (args, options) => {
+  const result = spawnSync(process.execPath, args, options);
+  if (result.status !== 0 || result.stdout.length || result.stderr.length) process.exit(1);
+};
+if (mode === 'nested') run([__filename, hook, producer, 'inner', event], {});
+else run([hook, producer], {input: JSON.stringify({session_id: 'thread', turn_id: 'turn', hook_event_name: event})});`);
+  const owner = join(world.directory, 'observer.cjs');
+  await writeFile(owner, `const {spawnSync} = require('node:child_process');
+const [native, hook, producer, mode, event] = process.argv.slice(2);
+process.title = mode === 'failed' ? 'BunnyDegraded' : mode === 'ready' ? 'BunnyObserving' : 'BunnyPublished';
+process.env.BUNNY_CODEX_LIFECYCLE_PRODUCER = mode === 'other' ? producer + '.other' : producer;
+process.env.BUNNY_CODEX_OBSERVER_PID = String(process.pid);
+const child = spawnSync(process.execPath, [native, hook, producer, mode, event]);
+process.exit(child.status ?? 1);`);
+  for (const mode of ['ready', 'reported', 'nested', 'failed', 'other', 'work']) {
+    const event = mode === 'work' ? 'UserPromptSubmit' : 'PermissionRequest';
+    const before = world.calls.length;
+    const result = spawn(process.execPath, [owner, native, HOOK, world.path, mode, event], {timeout: 5000});
+    assert.deepEqual(await once(result, 'close'), [0, null]);
+    assert.equal(world.calls.length - before, ['ready', 'reported'].includes(mode) ? 0 : 1, mode);
+  }
+});
+
+test('a stopped server or observer cannot suppress the fallback', {skip: process.platform !== 'darwin'}, async context => {
+  const world = await receiver(context);
+  // Override only the harness process snapshot. No signal goes to a real process.
+  const stub = `import cp from 'node:child_process'; import {syncBuiltinESMExports} from 'node:module';
+    cp.execFileSync = (file, args) => {
+      if (file !== '/bin/ps') throw new Error('unexpected command');
+      const state = which => args.at(-1).includes('state=') ? (which === process.env.PAUSED ? ' T' : ' S') : '';
+      return process.ppid + ' 98765' + state('server') + ' server\\n98765 1' + state('observer') + ' BunnyPublished\\n';
+    };
+    syncBuiltinESMExports();`;
+  for (const PAUSED of ['server', 'observer']) {
+    quiet(await invoke(world.path, {...base, hook_event_name: 'PermissionRequest'},
+      ['--import', 'data:text/javascript,' + encodeURIComponent(stub)], {...process.env,
+        BUNNY_CODEX_LIFECYCLE_PRODUCER: world.path, BUNNY_CODEX_OBSERVER_PID: '98765', PAUSED}));
+  }
+  assert.equal(world.calls.length, 2);
+});

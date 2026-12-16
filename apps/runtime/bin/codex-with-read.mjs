@@ -7,11 +7,11 @@ import {fileURLToPath} from 'node:url';
 
 const check = process.argv[2] === '--check';
 const args = process.argv.slice(check ? 3 : 2);
-if (args.length !== 2 || args.some(arg => !isAbsolute(arg)) || process.platform !== 'darwin') {
-  process.stderr.write('Usage on macOS: codex-with-read.mjs [--check] <absolute app bundle> <absolute producer.json>\n');
+if ((args.length !== 2 && args.length !== 3) || args.some(arg => !isAbsolute(arg)) || process.platform !== 'darwin') {
+  process.stderr.write('Usage on macOS: codex-with-read.mjs [--check] <absolute app bundle> <absolute producer.json> [<absolute lifecycle producer.json>]\n');
   process.exit(2);
 }
-const [bundle, producer] = args;
+const [bundle, producer, lifecycle] = args;
 const native = join(bundle, 'Contents/Resources/codex-cli/bin/codex');
 const info = join(bundle, 'Contents/Info.plist');
 const observer = fileURLToPath(new URL('./codex-observer.mjs', import.meta.url));
@@ -37,7 +37,10 @@ if (check) {
 }
 if (application === undefined) process.exit(2);
 const env = {...process.env};
+delete env.BUNNY_CODEX_LIFECYCLE_PRODUCER;
+delete env.BUNNY_CODEX_OBSERVER_PID;
 if (selected) {
+  if (lifecycle) env.BUNNY_CODEX_LIFECYCLE_PRODUCER = lifecycle;
   Object.assign(env, {CODEX_CLI_PATH: observer, CODEX_APP_SERVER_FORCE_CLI: '1',
     BUNNY_CODEX_NATIVE: native, BUNNY_CODEX_RECEIPT_PRODUCER: producer,
     PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ''}`});

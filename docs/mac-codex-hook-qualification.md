@@ -14,6 +14,49 @@ the [manual container guide](bunny-container.md) owns core operation.
 GitHub [#1183](https://github.com/jimmie-potts/agent-device-hub/issues/1183) owns
 delivery and installed acceptance.
 
+## Observed Desktop approvals
+
+To observe routed requests, append the Mac hook's **same absolute producer
+path** to the [Desktop launcher](../apps/runtime/READ-RECEIPTS.md#codex-desktop).
+Keep the separate read producer in its original position.
+
+```sh
+node /reviewed/release/apps/runtime/bin/codex-with-read.mjs /Applications/ChatGPT.app /private/codex-read/producer.json /private/codex-local/producer.json
+```
+
+Use a coordinated cold start. A running singleton can keep its old connection.
+The launcher never changes a permission policy. The read credential grants no
+lifecycle coverage. The observer checks the private loopback lifecycle producer
+at startup and requires a matching Desktop initialization. Only then can the
+server it launched yield its anonymous PermissionRequest hint. The hook checks
+the selected path and verifies the live observer and direct child within its
+existing deadline. A nested CLI, different producer, failed check or degraded
+observer retains the hook fallback. All other hook events continue normally.
+
+Check the public session record with two overlapping disposable requests.
+Command, file and permission approvals, blocking questions and MCP input
+requests with a thread and turn each get a distinct opaque ID. An automatic
+review produces no human wait. After escalation, expect a wait only when the
+server routes a request. After answering one, check that only its matching
+wait disappeared, even on denial. `serverRequest/resolved` establishes that
+the request ended. It says nothing about the choice or tool success. Client
+replies, silence and later tool activity never substitute for that signal.
+
+The observer keeps up to 128 pending requests and 65,536 distinct server
+request IDs per connection. Read timeouts do not expire requests. A large
+snapshot can invalidate a read without losing a decision. An unreadable
+envelope, oversized server request, reused ID or lost connection can leave a
+wait visible. The observer queues up to 256 observations in memory and retries
+transient SDK failures in order for up to 30 seconds from observation with
+the same message and trace. It never delays native shutdown for delivery.
+
+If coverage degrades, check the selected producer and runtime before a
+coordinated relaunch. A fresh connection cannot reconstruct missed decisions.
+Verify a fresh request and resolution before claiming recovery. Preserve
+earlier waits without matching evidence. To return to hook-only approvals,
+quit normally, verify the old observer has ended and relaunch with the two
+original arguments. Keep the previous release until its processes have exited.
+
 ## Input and publication
 
 Run the source wrapper with Node 24 and one private producer file:
@@ -45,7 +88,7 @@ child's PermissionRequest, is dropped whole. Compaction and tool events are
 excluded. SessionEnd reflects the client's emitted evidence; switching away
 from a Desktop chat does not establish that the client emitted it.
 
-A Codex approval carries no request ID. The core clears it when it accepts
+A hook-only Codex approval carries no request ID. The core clears it when it accepts
 Stop or Interrupt for that same known turn, when a newer turn retires it,
 or when the session ends. Interrupt leaves approvals with request IDs and
 requests on other turns alone. An unordered Interrupt can leave the work
