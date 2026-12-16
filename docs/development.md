@@ -4,7 +4,7 @@
 
 Use Node 24, `npm ci`, `npm run build`, `npm run typecheck` and `npm run lint:js`.
 Run the history and core storage checks below, including
-`node --test --test-concurrency=2 apps/runtime/dist/tests/history-preparation.test.js`.
+`node --test --test-concurrency=2 apps/runtime/dist/tests/{history-preparation,history-spans}.test.js`.
 Run `npm run test:deployment` and the [Mac operator checks](operator-verification.md).
 The existing runtime unit and deployment jobs discover these cases. Use a
 disposable prior store and a synthetic backup for resource and interruption

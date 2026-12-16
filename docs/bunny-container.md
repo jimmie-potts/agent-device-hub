@@ -729,7 +729,9 @@ record binds the result to the image, revision and manifest digest.
 For manual forward replacement, first [back up the stopped instance](#back-up-a-stopped-instance)
 to a named volume. Use the same project, Compose file, archive volume
 and snapshot. When the old image predates preparation, select the
-qualified forward helper against that exact stopped baseline.
+qualified forward helper against that exact stopped baseline. If backup
+used a qualification request, use a new request ID for preparation.
+The hosted download directory belongs to one request only.
 
 ```sh
 node scripts/bunny.mjs prepare-history UNIQUE_SNAPSHOT --project SELECTED_PROJECT --compose PRIVATE_COMPOSE --archive-volume PRIVATE_ARCHIVE_VOLUME --qualification-request PRIVATE_FORWARD_REQUEST
@@ -748,7 +750,19 @@ core's schema check. Standalone state directories use the
 Require a successful exit and a complete result. No reply, a stale
 backup, a failed check or a changed writer means stop. Preserve the
 latest state and WAL, inspect the phase and actual process and image
-identity, then reconcile any pending batch. Correct the cause and use
+identity, then reconcile any pending batch. For a manual preparation, inspect the
+private `~/.local/state/bunny-operations/<project>.pending.json`. After confirming
+the worker has exited and the original container is still stopped, use
+its pending operation ID with the same project.
+
+```sh
+node scripts/bunny.mjs reconcile-history PENDING_ID --project SELECTED_PROJECT
+```
+
+The operator checks the worker, stopped container ID, image and volume
+mounts before releasing the hold. Reconciliation records that observation
+only. Leave the runtime stopped until preparation succeeds. Correct the
+cause and use
 a new request and fresh verified backup for an explicit retry. A retry
 checks the latest schema even when a previous commit lacked a receipt.
 Never restore an old snapshot to retry preparation.
@@ -1235,7 +1249,7 @@ On the selected Mac host, every cooperating write uses one private POSIX directo
 `~/.local/state/bunny-operations`, outside Git. Each project has one empty SQLite coordination file ending in
 `.operation-owner`, a pending marker and a records directory. Deployment, manual
 maintenance and reconciliation use the runtime core's same lease helper on that
-file. Process death releases the OS lease, while the pending marker remains. Manual `start`, `stop`, `backup` and `restore`
+file. Process death releases the OS lease, while the pending marker remains. Manual `start`, `stop`, `backup`, `prepare-history` and `restore`
 commands use the same guard; `status` stays read-only. Do not bypass an active
 operation with direct Docker/Compose commands, an old operator revision or another
 host. The lock coordinates these host commands; the runtime still owns its actual

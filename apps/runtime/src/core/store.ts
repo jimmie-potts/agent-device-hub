@@ -29,8 +29,9 @@ import {
   fullDisk, Outbox, recordLog, SdkError, type AddMessage, type Clock, type Draft, type LogFields, type Logger, type OutboxOptions, type Sdk, type SpanRecorder,
 } from '@jimmie-potts/sdk';
 import {errorFields} from '../log.js';
-import {takeLock, type Lock} from './lock.js';
+import {LEASE_WAIT_MS, takeLock, type Lock} from './lock.js';
 import {HistoryPreparationRequired} from './history-indexes.js';
+import {hostedCoreLocation} from '../host.js';
 import {borrowRuntimeOwnership, type CoreOwnership} from '../runtime-ownership.js';
 import {History, type HistoryEntry, type HistoryRules, type WrittenChange, type OperationStep} from './history.js';
 import {HistoryAlarm, type HistoryDevice} from './history-alarm.js';
@@ -90,7 +91,7 @@ export type StoreOptions = {
   ownership?: CoreOwnership;
   /** Hosted stores know the private path before opening. Standalone test
    * stores can supply an already open database, including in-memory SQLite. */
-  location?: () => string | undefined;
+  hostSignal?: AbortSignal;
   /** The core module's own database. */
   database: DatabaseSync;
   /** The core's participant: the outbox publishes with `publishMessage`, so a message keeps its stored `id` and `time`. */
@@ -168,7 +169,7 @@ export const SAVE_COST: SaveCost = Object.freeze({saveMs: 100});
 /** A record's durations are bounded to one day, as the diagnostic contract bounds them. */
 const MAX_DURATION_MS = 86_400_000;
 /** How long the core's start waits for the lease that another holder, in this process or another, has. */
-export const LEASE_WAIT_MS = 3000;
+export {LEASE_WAIT_MS} from './lock.js';
 const occurrenceKey = (family: string, entity: string): string => `bunny.event.${family}.${entity}`;
 const sessionKey = (entity: string): string => `bunny.state.session.${entity}`;
 /** The routing-key prefixes of the session family's messages, whose pending copies the one-time reset deletes. */
@@ -284,9 +285,10 @@ export class CoreStore {
     if (this.#opened !== undefined) return;
     this.#failure = undefined;
     try {
-      const location = this.#options.location?.() ?? this.#db.location();
-      this.#lock ??= this.#options.ownership === undefined
-        ? await takeLock(location, signal) : borrowRuntimeOwnership(this.#options.ownership, location);
+      const hosted = this.#options.hostSignal && hostedCoreLocation(this.#options.hostSignal);
+      const location = hosted ?? this.#db.location();
+      if (this.#options.ownership !== undefined) this.#lock ??= borrowRuntimeOwnership(this.#options.ownership, location);
+      else if (hosted === undefined) this.#lock ??= await takeLock(location, signal);
       if (this.#db.location() !== location) throw new Error('unexpected core database location');
       const tables = this.#tables ??= this.#openTables();
       this.#reset();

@@ -30,8 +30,8 @@ export async function prepareStoppedHistory({state, archive, revision, image, ca
 
 // Success is reported only after Docker has seen a clean exit. Bind the
 // result to this exact stopped backup as well as the selected image.
-export async function runHistoryPreparation(run, {image, candidate, state, archiveMount, archive, revision, manifestSha256}) {
-  const args = ['run', '--rm', '--pull', 'never', '--network=none', '--read-only', '--user', '1000:1000',
+export async function runHistoryPreparation(run, {image, candidate, state, archiveMount, archive, revision, manifestSha256, workerName}) {
+  const args = ['run', '--rm', '--pull', 'never', ...(workerName ? ['--name', workerName] : []), '--network=none', '--read-only', '--user', '1000:1000',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--cpus', '2', '--memory', '1250m', '--memory-swap', '1250m',
     '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=64m,mode=700,uid=1000,gid=1000',
     '--mount', `type=volume,source=${state},target=/var/lib/bunny`, '--mount', archiveMount + ',readonly',

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Explicit operator commands. Qualified helper intake is separate; no automatic restart, migration or device handoff.
 import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
+import {isDeepStrictEqual, promisify} from 'node:util';
+import {randomUUID} from 'node:crypto';
 import {parseArgs} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {dirname, join, resolve, isAbsolute} from 'node:path';
@@ -15,7 +16,7 @@ import {maintenanceHelperDetails} from './deployment/maintenance-helper.mjs';
 const execute = promisify(execFile);
 const composeDefault = fileURLToPath(new URL('../deploy/container/compose.yaml', import.meta.url));
 const refuse = (stage='selection') => {throw operatorRefusal(stage);};
-export const usage = 'node scripts/bunny.mjs <start|stop|status|backup DESTINATION|restore ARCHIVE|prepare-history ARCHIVE> --project NAME [--compose FILE] [--archive-volume NAME] [--qualification-request FILE]';
+export const usage = 'node scripts/bunny.mjs <start|stop|status|backup DESTINATION|restore ARCHIVE|prepare-history ARCHIVE|reconcile-history ID> --project NAME [--compose FILE] [--archive-volume NAME] [--qualification-request FILE]';
 export async function docker(args) {
   const result = await execute('docker', args, {encoding: 'utf8', maxBuffer: 1024 * 1024});
   return result.stdout.trim();
@@ -30,9 +31,9 @@ export function parse(argv) {
       || (command === 'worker-backup' ? values.destination === undefined || values.archive !== undefined : values.archive === undefined || values.destination !== undefined)) refuse();
     return {command, ...values};
   }
-  if (!['start', 'stop', 'status', 'backup', 'restore', 'prepare-history'].includes(command) || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(values.project ?? '')
+  if (!['start', 'stop', 'status', 'backup', 'restore', 'prepare-history', 'reconcile-history'].includes(command) || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(values.project ?? '')
     || values.revision !== undefined || values.destination !== undefined || values.archive !== undefined
-    || positionals.length !== (['backup', 'restore', 'prepare-history'].includes(command) ? 2 : 1)) refuse();
+    || positionals.length !== (['backup', 'restore', 'prepare-history', 'reconcile-history'].includes(command) ? 2 : 1)) refuse();
   if(values['qualification-request']!==undefined&&!['backup','restore','prepare-history'].includes(command))refuse('arguments');
   if (command === 'prepare-history' && values['archive-volume'] === undefined) refuse('arguments');
   if (values['archive-volume'] !== undefined && (!['backup', 'restore', 'prepare-history'].includes(command)
@@ -156,7 +157,22 @@ export async function privateHostDirectory(path) {
     if (dirname(at) === at) break;
   }
 }
-export async function operate(plan, run = docker, checkPrivate = privateHostDirectory) {
+function historyTarget(info, project) {
+  if (!info) refuse('history');
+  stopped(info);
+  const mounts = container(info, project).map(({Destination, Name, RW}) => ({Destination, Name, RW}))
+    .sort((a, b) => a.Destination.localeCompare(b.Destination));
+  return {id: info.Id, image: info.Image, mounts};
+}
+
+async function verifyHistoryTarget(plan, run, target) {
+  const current = await selected(plan, run);
+  if (!isDeepStrictEqual(historyTarget(current, plan.project), target)) refuse('history');
+  return {id: current.Id, image: current.Image, status: current.State.Status, pid: current.State.Pid};
+}
+
+export async function operate(plan, run = docker, checkPrivate = privateHostDirectory, lease) {
+  if (plan.command === 'reconcile-history' || (plan.command === 'prepare-history' && !lease)) refuse('history');
   if (plan.command.startsWith('worker-')) {
     if (process.platform !== 'linux') refuse();
     if (plan.command === 'worker-prepare-history') {
@@ -230,8 +246,16 @@ export async function operate(plan, run = docker, checkPrivate = privateHostDire
     if (plan.command === 'backup' && target === '/backup/') refuse();
   }
   if (plan.command === 'prepare-history') {
+    const {Outcome} = await import('../packages/sdk/dist/src/evidence.js');
+    const id = 'history-' + randomUUID();
+    const record = {id, project: plan.project, operation: plan.command, phase: 'preparing-history',
+      outcome: Outcome.uncertain, previous: historyTarget(info, plan.project), targetImage: workerImage,
+      candidate: workerRevision, archiveVolume: plan.archiveVolume, archive: plan.path, startedAt: new Date().toISOString()};
+    await lease.record(record);
     const result = await runHistoryPreparation(run, {image: workerImage, candidate: workerRevision, revision,
-      state: mounts.find(m => m.Destination === '/var/lib/bunny').Name, archiveMount, archive: target});
+      state: mounts.find(m => m.Destination === '/var/lib/bunny').Name, archiveMount, archive: target, workerName: id});
+    const observation = await verifyHistoryTarget(plan, run, record.previous);
+    await lease.complete({...record, historyPreparation: result, observation, phase: 'prepared', outcome: Outcome.succeeded});
     return {operation: plan.command, status: 'complete', ...result};
   }
   const mountArgs = mounts.flatMap(m => ['--mount', `type=volume,source=${m.Name},target=${m.Destination}${m.RW ? '' : ',readonly'}`]);
@@ -249,15 +273,23 @@ export async function operate(plan, run = docker, checkPrivate = privateHostDire
 export async function maintain(plan,run=docker,checkPrivate=privateHostDirectory,root) {
   if(plan.qualificationRequest!==undefined&&(process.platform==='win32'||process.getuid===undefined))refuse('qualification');
   if(process.platform==='win32'||plan.command==='status'||plan.command.startsWith('worker-'))return operate(plan,run,checkPrivate);
-  const {withOperation,operationRoot}=await import('./bunny-operations.mjs');
-  return withOperation({project:plan.project,root},async()=>{
-    if(plan.qualificationRequest===undefined)return operate(plan,run,checkPrivate);
+  const {withOperation,operationRoot,reconcileOperation}=await import('./bunny-operations.mjs');
+  if (plan.command === 'reconcile-history') {
+    return reconcileOperation({project: plan.project, root}, async pending => {
+      if (pending.operation !== 'prepare-history' || pending.project !== plan.project || pending.id !== plan.path
+        || !/^history-[a-f0-9-]{36}$/.test(pending.id)) refuse('history');
+      if (await run(['ps', '-aq', '--no-trunc', '--filter', 'name=^/' + pending.id + '$']) !== '') refuse('history');
+      return verifyHistoryTarget(plan, run, pending.previous);
+    });
+  }
+  return withOperation({project:plan.project,root},async lease=>{
+    if(plan.qualificationRequest===undefined)return operate(plan,run,checkPrivate,lease);
     const {readRequest}=await import('./deployment/batch.mjs'),{hostedArtifact}=await import('./bunny-deploy.mjs');
     const {maintenanceHelperFor}=await import('./deployment/maintenance-helper.mjs');
     const request=await readRequest(resolve(plan.qualificationRequest));
     if(request.project!==plan.project || plan.command==='prepare-history' && request.operation!=='forward')refuse('qualification');
     let receipt;try{receipt=await hostedArtifact(request,root??operationRoot(),run);}catch{throw operatorRefusal('qualification','unavailable');}
-    return operate({...plan,maintenanceHelper:maintenanceHelperFor(receipt)},run,checkPrivate);
+    return operate({...plan,maintenanceHelper:maintenanceHelperFor(receipt)},run,checkPrivate,lease);
   });
 }
 async function main(argv) {

@@ -46,7 +46,7 @@ import type {ArtCatalogRead} from './art-catalog.js';
 import type {ModeParticipant} from './mode-participants.js';
 import type {Operation} from './operations.js';
 import {Tracker, type Action, type ActionAnswer, type CoreActions, type CoreOperatorActions, type Tracked} from './tracker.js';
-import {CORE_MODULE, hostedCoreLocation} from '../host.js';
+import {CORE_MODULE} from '../host.js';
 import {StorageLifecycle, type StorageAccess} from './storage-lifecycle.js';
 import {Backoff} from './backoff.js';
 import {LIFECYCLE_TYPE} from './schemas.js';
@@ -226,7 +226,8 @@ export function bindCoreRuntimeOwnership(core: CoreModule, token: RuntimeOwnersh
   factory.bind(token);
 }
 /** Reserves every bound owner synchronously before waiting for any path checks. */
-export async function admitBoundCoreOwnership(modules: readonly BunnyModule[], stateDir: string): Promise<void> {
+export async function admitBoundCoreOwnership(modules: readonly BunnyModule[], stateDir: string): Promise<ReadonlySet<BunnyModule>> {
+  const bound = new Set<BunnyModule>();
   for (const module of modules) {
     // Inspect function identity without taking an invocable unbound method.
     const start: unknown = Reflect.get(module, 'start');
@@ -235,9 +236,12 @@ export async function admitBoundCoreOwnership(modules: readonly BunnyModule[], s
   }
   const admissions = modules.flatMap(module => {
     const binding = factoryCores.get(module as CoreModule)?.ownership();
-    return binding === undefined ? [] : [admitRuntimeOwnership(binding, stateDir)];
+    if (binding === undefined) return [];
+    bound.add(module);
+    return [admitRuntimeOwnership(binding, stateDir)];
   });
   await Promise.all(admissions);
+  return bound;
 }
 
 /** The core as a module of the runtime's fixed list. Its `create` and `simulate` are the same: it reaches no device. */
@@ -489,7 +493,7 @@ class Core {
     // A start that fails leaves the handlers waiting on the first attempt to fail with it, not an unhandled rejection.
     this.#initialAttempt.catch(() => {});
     this.#store = new CoreStore({
-      location: () => hostedCoreLocation(context.signal),
+      hostSignal: context.signal,
       get database() { return context.database(); }, clock: context.clock, consumers,
       // Archive admission evidence stays specific to Codex Desktop conversations, and lapses when the module stops confirming it.
       archived: (identity, ancestors) => [identity, ...ancestors].some(item => {

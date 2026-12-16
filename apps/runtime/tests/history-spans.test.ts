@@ -14,6 +14,8 @@ import {bookkeeping, familyOfSchema, leafMutations} from '@jimmie-potts/event-co
 import {openModuleDatabaseFile, type ModuleRegistration} from '@jimmie-potts/sdk';
 import {DEFAULT_HISTORY_RULES, History, MIN_GAP_MS, SESSION_EVIDENCE_INSTANTS, gapOf, type ChangeEvent, type HistoryRules} from '../src/core/history.js';
 import {MAX_POLLING_MS, historyRules, modulePolling, registrations, shippedList} from '../src/index.js';
+import {prepareHistoryIndexes} from '../src/core/history-migration.js';
+import {openModuleDatabase} from '../src/state.js';
 import {World} from './fixtures/store-world.js';
 import {RECORDS} from './fixtures/module-state-records.js';
 import {POLLING} from './fixtures/polling-classification.js';
@@ -430,14 +432,18 @@ it('a previous release that wrote a row at the span\'s last revision resets the 
   assert.equal(rowsOf(history).length, 2);
 });
 
-it('migrating adds the empty span table and read indexes, changes no other table or schema entry, and a second open changes nothing', context => {
-  const database = new DatabaseSync(':memory:');
-  context.after(() => database.close());
+it('stopped preparation and startup add only the read indexes and empty span table, and a second open changes nothing', async context => {
+  const root = await stateDir(context);
+  let database = openModuleDatabase(root, 'core');
+  context.after(() => {if (database.isOpen) database.close();});
   previousRelease(database)(state(plug(1, T0)), T0);
   const schema = (): {name: string; sql: string}[] => database.prepare('SELECT name, sql FROM sqlite_master ORDER BY name').all().map(row => ({...row}) as {name: string; sql: string});
   const tables = (): Record<string, unknown> => Object.fromEntries(['core_history', 'core_history_latest', 'core_refused', 'core_origin']
     .map(table => [table, database.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row => ({...row}))]));
   const before = {schema: schema(), tables: tables()};
+  database.close();
+  assert.equal((await prepareHistoryIndexes(root)).built, 5);
+  database = openModuleDatabase(root, 'core');
   void new History(database, RULES);
   const added = ['core_history_filter', 'core_history_span', 'sqlite_autoindex_core_history_span_1', 'core_history_subject',
     'core_history_session', 'core_history_data_session', 'core_history_time'];

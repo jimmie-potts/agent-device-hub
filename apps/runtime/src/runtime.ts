@@ -233,7 +233,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<Runtime> {
   // The configuration is read before the state directory is prepared, so a file the runtime refuses leaves no state effect.
   const config: RuntimeConfig | undefined = suppliedConfig ?? (options.configFile === undefined ? undefined : await readRuntimeConfig(options.configFile));
   refuseRetiredCorePeer(config);
-  await admitBoundCoreOwnership(modules, requestedStateDir);
+  const boundCores = await admitBoundCoreOwnership(modules, requestedStateDir);
   const edgeConfig = config?.edge;
   const stateDir = await prepareStateDirectory(requestedStateDir);
   // The log's floor (Hub #811): the configuration's level, else the process's `--log-level`, else INFO; a module's own
@@ -352,7 +352,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<Runtime> {
   recordLog(log, 'runtime.started', {'server.port': bound, 'bunny.module_count': modules.length, 'bunny.simulate': options.simulate === true, 'bunny.edge': credentials !== undefined});
   const core = modules.find(isCoreModule);
   core?.setAutomationRedactions(logs.redactions);
-  await host.start(admitted => core?.setHistoryDevices?.(historyDevices(admitted)));
+  await host.start(admitted => core?.setHistoryDevices?.(historyDevices(admitted)), boundCores);
   const wispr = modules.find(isWisprModule);
   const hosted = host.modules();
   if (hosted.some(module => module.name === 'core' && module.admitted && module.state === 'running')) {

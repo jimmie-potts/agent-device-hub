@@ -9,7 +9,7 @@ import {takeLock} from '../src/core/lock.js';
 import {HistoryPreparationRequired} from '../src/core/history-indexes.js';
 import {History} from '../src/core/history.js';
 import {openModuleDatabase} from '../src/state.js';
-import {stateDir} from './support.js';
+import {fixture, stateDir} from './support.js';
 
 async function prior(context: TestContext): Promise<string> {
   const root = await stateDir(context);
@@ -51,6 +51,9 @@ void it('contention, a pending restore and insufficient memory leave work for an
   const memory = context.mock.method(process, 'availableMemory', () => 1);
   try {await assert.rejects(prepareHistoryIndexes(root), PreparationCapacity);} finally {memory.mock.restore();}
   const cli = fileURLToPath(new URL('../../bin/prepare-history.mjs', import.meta.url));
+  const limited = spawnSync(process.execPath, ['--import=data:text/javascript,process.availableMemory%3D()%3D%3E1', cli, root], {encoding: 'utf8'});
+  assert.equal(limited.status, 1);
+  assert.match(limited.stderr, /Check free disk after backup/);
   for (const built of [1, 0]) {
     const attempt = spawnSync(process.execPath, [cli, root], {encoding: 'utf8'});
     assert.equal(attempt.status, 0, attempt.stderr);
@@ -104,20 +107,42 @@ for (const phase of ['during', 'committed', 'failed verification']) {
   });
 }
 
-void it('an unbound runtime never opens SQLite while a stopped owner holds the lease', async context => {
+void it('an unbound runtime never starts peers or opens SQLite while a stopped owner holds the lease', async context => {
   const root = await prior(context);
   const lock = await takeLock(join(root, 'modules', 'core.sqlite'), AbortSignal.abort());
-  let opened = false;
+  let opened = false, peerStarted = false;
+  const peer = fixture('peer', () => {peerStarted = true;});
   const core = createCoreModule();
   const module = {...core, start: (ctx: Parameters<typeof core.start>[0]) => core.start({...ctx, database: () => {
     opened = true;
     return ctx.database();
   }})};
   try {
-    const runtime = await startRuntime({modules: [module], stateDir: root, port: 0, log: () => {}, onCoreFailure: () => {}});
+    const runtime = await startRuntime({modules: [module, peer], stateDir: root, port: 0, log: () => {}, onCoreFailure: () => {}});
     try {
       assert.notEqual(runtime.health().modules[0]?.state, 'running');
       assert.equal(opened, false);
+      assert.equal(peerStarted, false);
     } finally {await runtime.stop();}
   } finally {lock.release();}
+});
+
+void it('the standalone host holds the same lease through peer startup and teardown', async t => {
+  const root = await stateDir(t);
+  const file = join(root, 'modules', 'core.sqlite');
+  const probes: string[] = [];
+  const probe = async (phase: string): Promise<void> => {
+    const other = await takeLock(file, AbortSignal.abort()).catch((error: unknown) => {
+      if (error instanceof DOMException && error.name === 'AbortError') probes.push(phase);
+      else throw error;
+    });
+    other?.release();
+  };
+  const peer = fixture('peer', () => probe('start'));
+  peer.stop = () => probe('stop');
+  const runtime = await startRuntime({modules: [peer, createCoreModule()], stateDir: root, port: 0, log: () => {}});
+  try {assert.equal(runtime.health().modules.every(module => module.state === 'running'), true);}
+  finally {await runtime.stop();}
+  assert.deepEqual(probes, ['start', 'stop']);
+  (await takeLock(file, AbortSignal.abort())).release();
 });

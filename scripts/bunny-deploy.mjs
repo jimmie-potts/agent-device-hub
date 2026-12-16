@@ -18,7 +18,7 @@ export async function main(argv) {
   await privateHostDirectory(dirname(request.compose));
   const root=operationRoot();
   if(positionals[0]==='reconcile')return reconcileOperation({root,project:request.project},async pending=>{
-    if(pending!==undefined&&(pending.project!==request.project||pending.id!==request.id))throw Error('deployment-refused');
+    if(pending!==undefined&&(pending.operation==='prepare-history'||pending.project!==request.project||pending.id!==request.id))throw Error('deployment-refused');
     const info=await selected(request,docker);
     if(info===undefined)return {status:'not-created',pendingPhase:pending?.phase};
     if(![request.containerId,pending?.replacementContainer].includes(info.Id)

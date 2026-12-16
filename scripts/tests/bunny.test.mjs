@@ -563,7 +563,17 @@ test('actual hosted adapter refuses unavailable ancestry comparison despite auth
   const f=await hostedAdapterFixture(t);f.failComparison();await assert.rejects(f.invoke());assert.equal(f.calls.download.length,0);assert.equal(f.calls.docker.length,0);
 });
 
-test('explicit preparation uses the selected stopped image, state and a separate read-only archive', async () => {
+async function historyRoot(t) {
+  const {mkdtemp, rm, realpath} = await import('node:fs/promises');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'history-operation-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  return root;
+}
+
+test('explicit preparation uses the selected stopped image, state and a separate read-only archive', async t => {
+  const root = await historyRoot(t);
   const f = fixture();
   const args = ['prepare-history', 'snapshot', '--project', 'synthetic', '--archive-volume', 'archive'];
   assert.throws(() => parse(args.slice(0, 4)));
@@ -573,7 +583,7 @@ test('explicit preparation uses the selected stopped image, state and a separate
     return JSON.stringify({operation: 'prepare-history', status: 'complete', history: true, built: 0,
       manifestSha256: 'a'.repeat(64), image, candidate: revision, durationMs: 1});
   };
-  const result = await operate(parse(args), run);
+  const result = await maintain(parse(args), run, privateHostDirectory, root);
   assert.equal(result.built, 0);
   const worker = f.calls.find(a => a.includes('worker-prepare-history'));
   assert.ok(worker.includes('type=volume,source=state,target=/var/lib/bunny'));
@@ -581,6 +591,45 @@ test('explicit preparation uses the selected stopped image, state and a separate
   assert.equal(worker[worker.indexOf('--entrypoint') + 2], image);
   assert.ok(!f.calls.some(a => ['stop','start','rm'].includes(a[0])));
   f.info.State = {Running: true, Status: 'running', Pid: 42};
-  await assert.rejects(operate(parse(args), run));
+  await assert.rejects(maintain(parse(args), run, privateHostDirectory, root));
   assert.equal(f.calls.filter(a => a.includes('worker-prepare-history')).length, 1);
+});
+
+test('manual history preparation keeps a durable hold after losing a reply or the stopped identity', async t => {
+  const {readPending} = await import('../bunny-operations.mjs');
+  const root = await historyRoot(t);
+  const f = fixture();
+  const project = 'synthetic';
+  const attempt = parse(['prepare-history', 'snapshot', '--project', project, '--archive-volume', 'archive']);
+  const invoke = (plan, run) => maintain(plan, run, privateHostDirectory, root);
+  const start = parse(['start', '--project', project]);
+  const complete = JSON.stringify({operation: 'prepare-history', status: 'complete', history: true, built: 0,
+    manifestSha256: 'a'.repeat(64), image, candidate: revision, durationMs: 1});
+  for (const fault of ['lost', 'identity', 'running', 'mount']) {
+    const run = async args => {
+      if (args[0] === 'ps' && args.some(a => a.startsWith('name='))) return '';
+      if (!args.includes('worker-prepare-history')) return f.run(args);
+      if (fault === 'lost') throw new Error('connection lost');
+      if (fault === 'identity') f.info.Image = 'sha256:' + 'a'.repeat(64);
+      if (fault === 'running') f.info.State.Running = true;
+      if (fault === 'mount') f.info.Mounts[0].Name = 'other';
+      return complete;
+    };
+    await assert.rejects(invoke(attempt, run));
+    const pending = await readPending({project, root});
+    assert.equal(pending?.phase, 'preparing-history');
+    const calls = f.calls.length;
+    await assert.rejects(invoke(start, run));
+    assert.equal(f.calls.length, calls);
+    const reconcile = parse(['reconcile-history', pending.id, '--project', project]);
+    await assert.rejects(invoke({...reconcile, path: 'wrong'}, run));
+    if (fault !== 'lost') await assert.rejects(invoke(reconcile, run));
+    Object.assign(f.info, fixture().info);
+    await assert.rejects(invoke(reconcile, f.run), 'still running worker');
+    assert.equal((await invoke(reconcile, run)).outcome, 'reconciled');
+    assert.equal(await readPending({project, root}), undefined);
+  }
+  const result = await invoke(attempt, args => args.includes('worker-prepare-history') ? complete : f.run(args));
+  assert.equal(result.built, 0);
+  assert.equal(await readPending({project, root}), undefined);
 });
