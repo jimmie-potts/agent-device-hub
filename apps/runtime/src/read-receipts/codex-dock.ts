@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 
 type Coverage = 'observing' | 'published' | 'degraded';
-type Process = {pid: string; parent: string; name: string};
+type Process = {pid: string; parent: string; name: string; active: boolean};
 
 /** Only advisory. The observer owns its title. No title or process identity authorizes a lifecycle event. */
 export function desktopCoverage(table: string, application: string, native: string): Coverage {
@@ -12,19 +12,25 @@ export function desktopCoverage(table: string, application: string, native: stri
     const row = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/u.exec(line);
     if (!row) continue;
     const [, pid, parent, state, name] = row;
-    if (pid !== undefined && parent !== undefined && state !== undefined && name !== undefined && !state.includes('Z')) rows.push({pid, parent, name});
+    if (pid === undefined || parent === undefined || state === undefined || name === undefined) continue;
+    // Preserve stopped rows when checking uniqueness. Only known live Mac states can indicate coverage.
+    rows.push({pid, parent, name, active: /^[RISU]/u.test(state)});
   }
   const apps = rows.filter(row => row.name === application);
   const [app] = apps;
-  if (!app || apps.length !== 1) return 'degraded';
+  if (!app || !app.active || apps.length !== 1) return 'degraded';
   const direct = rows.filter(row => row.parent === app.pid);
   const observers = direct.filter(row => row.name.startsWith('Bunny'));
   const [observer] = observers;
-  if (!observer || observers.length !== 1) return 'degraded';
+  if (!observer || !observer.active || observers.length !== 1) return 'degraded';
   // The bundled bin/codex shim execs CodexCLI.app. A direct native server can also indicate a bypass.
   const binary = join(native, '../../CodexCLI.app/Contents/MacOS/codex');
   const isNative = (row: Process) => row.name === native || row.name === binary;
-  if (direct.some(isNative) || rows.filter(row => row.parent === observer.pid && isNative(row)).length !== 1) return 'degraded';
+  // Even a sibling without an observer title can own a competing connection.
+  const parents = new Set([app.pid, ...direct.map(row => row.pid)]);
+  const servers = rows.filter(row => parents.has(row.parent) && isNative(row));
+  const [server] = servers;
+  if (!server || !server.active || servers.length !== 1 || server.parent !== observer.pid) return 'degraded';
   if (observer.name === 'BunnyObserving') return 'observing';
   if (observer.name === 'BunnyPublished') return 'published';
   return 'degraded';

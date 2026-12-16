@@ -265,7 +265,9 @@ exits after a short check. `--status` checks once without activating Desktop.
 
 Both commands print a local JSON result. `launch` records whether macOS
 accepted the request (`accepted`), failed to confirm it (`unavailable`) or
-received no request (`not-requested`). Check `coverage` separately.
+received no request (`not-requested`). If the bundle or its executable
+is missing, `--dock` reports `unavailable` and `degraded`, exits nonzero
+and makes no activation attempt. Check `coverage` separately.
 
 - `observing` means the selected app has one observer reporting initialization
   and enrollment with one live bundled server.
@@ -273,7 +275,8 @@ received no request (`not-requested`). Check `coverage` separately.
   assurance about a specific event, read receipt or physical display.
 - `degraded` means the connection could not be confirmed. Examples include
   an ordinary launch, startup still in progress, missing enrollment, failed
-  publication, a stopped server or ambiguous process information.
+  publication, a suspended app, observer or server, or a second bundled
+  server under the same app.
 
 The check uses the observer's short process title and its parent and child
 executables. It reads no command arguments. The result is advisory and can

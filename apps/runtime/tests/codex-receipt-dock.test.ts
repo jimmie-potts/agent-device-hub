@@ -25,6 +25,27 @@ void test('only an initialized direct observer and its running bundled server in
   ]) assert.equal(coverage(...rows), 'degraded');
 });
 
+void test('a suspended application, observer or native server cannot report publication', () => {
+  const ready = [app, '182 181 S+ BunnyPublished', child];
+  for (const state of ['R', 'I', 'S', 'U']) {
+    assert.equal(coverage(...ready.map(row => row.replace(' S', ' ' + state))), 'published');
+  }
+  for (const state of ['T', 'Z', '?']) {
+    for (const index of [0, 1, 2]) {
+      assert.equal(coverage(...ready.map((row, i) => i === index ? row.replace(' S', ' ' + state) : row)), 'degraded');
+    }
+  }
+});
+
+void test('a second server under an untitled sibling makes only that application ambiguous', () => {
+  const sibling = '184 181 S node';
+  const server = '185 184 S ' + native;
+  assert.equal(coverage(app, observed, child, sibling, server), 'degraded');
+  assert.equal(coverage(app, observed, child, '184 181 T node', server), 'degraded');
+  assert.equal(coverage(app, observed, child, '184 901 S node', server), 'observing');
+  assert.equal(coverage(app, observed, sibling, server), 'degraded');
+});
+
 void test('one activation per click waits briefly for initialization and never retries a running singleton', async () => {
   let clock = 0, clicks = 0, scans = 0;
   const host = {

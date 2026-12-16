@@ -37,14 +37,15 @@ if (check) {
     compatibility: 'checked-per-action', installedAcceptance: false}) + '\n');
   process.exit(selected ? 0 : 2);
 }
-if (application === undefined && !status) process.exit(2);
 const selection = selected ? {CODEX_CLI_PATH: observer, CODEX_APP_SERVER_FORCE_CLI: '1',
   BUNNY_CODEX_NATIVE: native, BUNNY_CODEX_RECEIPT_PRODUCER: producer,
   PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ''}`} : undefined;
 if (dock || status) {
   const helper = await import('../dist/src/read-receipts/codex-dock.js').catch(() => undefined);
   let result;
-  if (helper && application !== undefined) {
+  if (application === undefined || !available(application)) {
+    result = {launch: dock ? 'unavailable' : 'not-requested', coverage: 'degraded'};
+  } else if (helper) {
     result = await helper.checkDesktop({application, bundle, native, selection}, dock);
   } else {
     // A missing build cannot verify observation. Keep ordinary startup available without the override.
@@ -55,6 +56,7 @@ if (dock || status) {
   process.stdout.write(JSON.stringify(result) + '\n');
   process.exit(result.launch === 'unavailable' ? 1 : 0);
 }
+if (application === undefined) process.exit(2);
 const env = {...process.env, ...selection};
 if (!selected) {
   process.stderr.write('The read observer is unavailable for this application. Starting it normally.\n');

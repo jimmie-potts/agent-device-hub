@@ -34,6 +34,7 @@ let activations = 0;
 child.spawnSync = (file, args, options) => {
   if (file === '/usr/libexec/PlistBuddy') return original(file, args, options);
   if (file === '/usr/bin/open') {
+    assert.notEqual(process.env.EXPECT_OBSERVER, 'no-activation');
     assert.equal(++activations, 1);
     assert.deepEqual(args.slice(-2), ['-a', bundle]);
     if (selected) {
@@ -55,6 +56,12 @@ child.spawnSync = (file, args, options) => {
 };
 syncBuiltinESMExports();
 `);
+  const missing = spawnSync(process.execPath, ['--import', stub, LAUNCHER, '--dock', join(root, 'Missing.app'), producer], {
+    env: {...env, EXPECT_OBSERVER: 'no-activation'}, encoding: 'utf8', timeout: 5000,
+  });
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stderr, '');
+  assert.deepEqual(JSON.parse(missing.stdout), {launch: 'unavailable', coverage: 'degraded'});
   for (const [version, build, cli] of [['26.1027.30824', '22943', '0.166.0-alpha.5.1'],
     ['26.1027.51404', '23880', '0.166.0-alpha.5.1'], ['27.1.0', '30000', '1.0.0']]) {
     await writeFile(join(nativeDir, 'codex'), `#!/bin/sh\nprintf '%s\\n' 'codex-cli ${cli}'\n`, {mode: 0o700});
