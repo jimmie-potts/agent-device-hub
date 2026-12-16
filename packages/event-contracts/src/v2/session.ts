@@ -12,7 +12,7 @@ import type {SessionView} from './session-view.js';
 import {nativeProvider} from './sources.js';
 
 export {
-  buildSession, forConsumer, highestStatus, knownDetail, noticeCounts, opportunityMatches, sessionState, statusOf, STATUS_COLORS, STATUS_DETAILS,
+  buildSession, forConsumer, highestStatus, knownDetail, noticeCounts, opportunityMatches, sessionState, statusOf, unconfirmedCodexApproval, STATUS_COLORS, STATUS_DETAILS,
 } from './session-view.js';
 export type {
   AgentState, ConsumerPolicy, HighestStatus, HighestStatusOptions, Rgb, SessionClaims, SessionFacts, SessionView, ViewCopy,

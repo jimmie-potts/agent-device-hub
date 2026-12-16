@@ -7,7 +7,7 @@ import test from 'node:test';
 import {coreValidator, sessionEntityId} from '../dist/v2/families.js';
 import {
   buildSession, forConsumer, highestStatus, knownDetail, noticeCounts, opportunityMatches, READABLE_SESSION_SCHEMAS, readSession, SESSION_SCHEMA,
-  sessionState, statusOf, STATUS_COLORS, STATUS_DETAILS,
+  sessionState, statusOf, unconfirmedCodexApproval, STATUS_COLORS, STATUS_DETAILS,
 } from '../dist/v2/session.js';
 import * as sharedStatus from '../dist/v2/status.js';
 
@@ -298,4 +298,24 @@ test('an unknown status detail never makes an opportunity match', () => {
   const unknownDetail = {...finished, status: {class: 'finished', detail: 'failed-remotely'}};
   assert.equal(sessionState(unknownDetail), 'done', 'the view shows finished');
   assert.equal(opportunityMatches(unknownDetail, raised, 'reachy-mini'), false);
+});
+
+test('only unconfirmed local Codex approvals without IDs need a check label, independent of activity', () => {
+  const local = {...identity('root', 'codex'), client: 'local'};
+  const unknown = {...approval(), id: {status: 'unknown'}};
+  const facts = {identity: local, attention: [unknown], unavailable: [{dimension: 'attention', reason: 'ambiguous'}]};
+  const check = patch => {
+    const view = read({...facts, ...patch});
+    assert.equal(sessionState(view), 'attention');
+    return unconfirmedCodexApproval({identity: view.identity, attention: view.attention.items, unavailable: view.unavailable});
+  };
+  assert.equal(check({work: 'active'}), true);
+  assert.equal(check({...silent, work: 'unknown'}), true);
+  assert.equal(check({unavailable: []}), false);
+  assert.equal(check({unavailable: [{dimension: 'activity', reason: 'ambiguous'}]}), false);
+  assert.equal(check({attention: [unknown, approval()]}), false);
+  assert.equal(check({attention: [unknown, question()]}), false);
+  assert.equal(check({attention: [{...unknown, kind: 'input'}]}), false);
+  assert.equal(check({identity: identity('other')}), false);
+  assert.equal(check({identity: identity('cli', 'codex')}), false);
 });

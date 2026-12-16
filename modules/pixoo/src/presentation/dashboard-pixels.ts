@@ -49,7 +49,7 @@ function frame(layout:DashboardLayout,pulse:boolean):Uint8Array {
   rect(1,1,20,20,shade(activity.color));drawBitmap(rgb,activity.icon,7,7,black);
   const provider=providers[row.identity.provider]??codexMark;
   drawBitmap(rgb,provider.mark,24,2,provider.color);drawText(rgb,activity.word,33,3,activity.color);
-  if(row.attention!=='none'){rect(24,12,39,9,shade(amber));drawText(rgb,attentionWords[row.attention],26,14,black);}
+  if(row.attention!=='none'){rect(24,12,39,9,shade(amber));drawText(rgb,row.checkApproval?'CHECK':attentionWords[row.attention],26,14,black);}
   else if(row.noticeIds.length>0)drawText(rgb,'TURN END',24,14,amber);
   const projected=row.project!==undefined&&row.project!=='',titleY=projected?27:26,detailsY=projected?21:45;
   identifierLines(row.shortLabel).forEach((line,index)=>drawLargeText(rgb,line,2,titleY+index*9,row.uncertain?dimLabel:white));

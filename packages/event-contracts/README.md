@@ -750,6 +750,9 @@ reader. The OpenSpec change `gh-1865-flat-session-state` holds the design.
   reader reads through them, and a browser part reads the records of a copy the
   core validated when it published them. A detail a reader does not know falls
   back to its class and never makes an opportunity match.
+  `unconfirmedCodexApproval` guides the Pixoo and Tidbyt labels when a local
+  Codex session has unconfirmed attention and only approval items without
+  request IDs. It leaves status, priority and pending requests unchanged.
 - `src/v2/session.ts` (`./v2/session`) re-exports the view and adds
   `readSession(message)`, which validates a session state message and returns
   its view, or undefined. It reads `session/3.0` and, since Hub #505,

@@ -2,16 +2,16 @@
 // rewritten for the module's synced copy of the core's sessions, read through the contracts package's shared session
 // read function (Hub #1865), and the shared status helper over its views. It reads the hub's status and never reduces
 // lifecycle events or keeps a session rule of its own. The per-session ranking is the shared `sessionState`; this file
-// only owns the 64x32 display vocabulary (ASK, RUN and DONE) and the layout.
+// only owns the 64x32 display vocabulary (ASK, CHK, RUN and DONE) and the layout.
 import {createHash} from 'node:crypto';
 import {
-  STATUS_COLORS as SHARED_STATUS_COLORS, sessionState as sharedSessionState, type AgentState, type SessionView, type ViewCopy,
+  STATUS_COLORS as SHARED_STATUS_COLORS, sessionState as sharedSessionState, unconfirmedCodexApproval, type AgentState, type SessionView, type ViewCopy,
 } from '@jimmie-potts/event-contracts/v2/session-view';
 import {dim, fill, text, textWidth, type Rgb} from './draw.js';
 import {fontText, GLYPH_ADVANCE, GLYPH_HEIGHT} from './font.js';
 import {FRAME_BYTES, FRAME_HEIGHT, FRAME_WIDTH, type Frame} from './render.js';
 
-export type StatusState = 'ASK' | 'RUN' | 'DONE';
+export type StatusState = 'ASK' | 'CHK' | 'RUN' | 'DONE';
 export type StatusRow =
   | {kind: 'session'; state: StatusState; label: string; uncertain: boolean}
   | {kind: 'more'; count: number}
@@ -30,11 +30,14 @@ export type StatusViewOptions = {
 
 export const STATUS_ROWS = 4;
 export const LABEL_CHARS = 10;
-const RANK: Readonly<Record<StatusState, number>> = {ASK: 0, RUN: 1, DONE: 2};
+const RANK: Readonly<Record<StatusState, number>> = {ASK: 0, CHK: 0, RUN: 1, DONE: 2};
 const DISPLAY: Readonly<Record<AgentState, StatusState>> = {attention: 'ASK', working: 'RUN', done: 'DONE'};
 
 function sessionState(session: SessionView, consumers: readonly string[] | undefined): StatusState | undefined {
   const state = sharedSessionState(session, consumers);
+  if (state === 'attention' && unconfirmedCodexApproval({
+    identity: session.identity, attention: session.attention.items, unavailable: session.unavailable,
+  })) return 'CHK';
   return state === undefined ? undefined : DISPLAY[state];
 }
 
@@ -59,7 +62,7 @@ function sessionLabel(session: SessionView, hash: string): string {
 
 type Shown = {session: SessionView; state: StatusState; hash: string};
 
-/** ASK, then RUN, then DONE; within a state, the newest evidence first; then by the identity hash, so the order is stable. */
+/** ASK and CHK, then RUN, then DONE; within a state, the newest evidence first; then by the identity hash, so the order is stable. */
 function order(a: Shown, b: Shown): number {
   const byState = RANK[a.state] - RANK[b.state];
   if (byState !== 0) return byState;
@@ -96,7 +99,7 @@ export function statusView(copy: ViewCopy | undefined, options: StatusViewOption
 }
 
 export const STATUS_COLORS: Readonly<Record<StatusState | 'TEXT' | 'MUTED', Rgb>> = Object.freeze({
-  ASK: SHARED_STATUS_COLORS.attention, RUN: SHARED_STATUS_COLORS.working, DONE: SHARED_STATUS_COLORS.done,
+  ASK: SHARED_STATUS_COLORS.attention, CHK: SHARED_STATUS_COLORS.attention, RUN: SHARED_STATUS_COLORS.working, DONE: SHARED_STATUS_COLORS.done,
   TEXT: [220, 220, 220], MUTED: [140, 140, 140],
 });
 

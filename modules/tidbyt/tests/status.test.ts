@@ -196,3 +196,18 @@ void test('the title preview shows label, title, project and neutral rows', () =
   assert.match(last?.kind === 'session' ? last.label : '', /^X-[0-9A-F]{4}$/);
   assert.ok(view.rows.every(row => row.kind === 'session' && row.state === 'RUN'));
 });
+
+void test('an ambiguous local Codex approval stays amber at attention priority without claiming ASK', () => {
+  const marker = {kind: 'approval', id: {status: 'unknown'}, turn: {status: 'known', id: 'turn-1'}} as const;
+  const local = {...identity('local', 'codex'), client: 'local'} as const;
+  const pending = asking({identity: local, label: label('check'), lastEvidenceAtMs: 20, attention: [marker],
+    unavailable: [{dimension: 'attention', reason: 'ambiguous'}]});
+  const confirmed = asking({label: label('ask'), lastEvidenceAtMs: 10});
+  const waiting = statusView(copy([working({label: label('run')}), confirmed, pending]));
+  assert.deepEqual(rowSummary(waiting), ['CHECK CHK', 'ASK ASK', 'RUN RUN']);
+  assert.deepEqual([...statusFrame(waiting).rgb.slice(2 * 64 * 3, 2 * 64 * 3 + 3)], STATUS_COLORS.ASK);
+  assert.deepEqual(rowSummary(statusView(copy([pending], false))), ['CHECK CHK?']);
+  assert.deepEqual(rowSummary(statusView(copy([working({identity: local, label: label('check')})]))), ['CHECK RUN']);
+  assert.equal(pending.status.class, 'needs-owner');
+  assert.deepEqual(pending.attention.items, [marker]);
+});
