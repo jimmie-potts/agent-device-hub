@@ -4,6 +4,63 @@ import {runJourney, viewport} from './journey-runner.ts';
 import {changes, feed} from './harness.ts';
 import {worldClock} from './world-clock.ts';
 
+const timing = worldClock();
+const timed = simulatedProjector(false, false, () => timing.clock.now());
+await runJourney('Sky Lite recurring Auto-off and delayed On', {clock: timing, blisslights: timed}, async (run, world) => {
+  const context = await run.newContext({viewport: {width: 320, height: 740}});
+  const page = await run.page(context, 'controls');
+  await timing.install(page);
+  const sent = changes(page);
+  await page.goto(world.url + '/#/module/blisslights/controls');
+  await feed(page, 'connected');
+  const panel = page.getByRole('region', {name: 'Projector controls'});
+  const button = (name: string) => panel.getByRole('button', {name, exact: true});
+  await button('Refresh').click();
+  await expect(button('Turn off')).toBeEnabled();
+  run.step('Set the maximum on time without sending intermediate drafts');
+  await panel.getByRole('tab', {name: 'Auto-off'}).click();
+  const duration = panel.getByRole('spinbutton', {name: 'Maximum on time (minutes)'});
+  await panel.getByRole('checkbox', {name: 'Enable maximum on time'}).check();
+  for (const value of ['0', '10081', '1.5', '']) {
+    await duration.fill(value);
+    await expect(button('Save limit')).toBeDisabled();
+  }
+  await duration.fill('1');
+  expect(sent).toHaveLength(1);
+  await button('Save limit').click();
+  await expect(panel).toContainText('Turns off at');
+  await expect(button('Save limit')).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  run.step('Refresh after the deadline and schedule a single wake');
+  await timing.advance(60_100);
+  await expect(panel).toContainText('Deadline reached');
+  await button('Refresh').click();
+  await expect(panel).toContainText('Standby');
+  await panel.getByRole('tab', {name: 'Power', exact: true}).click();
+  const delay = panel.getByRole('spinbutton', {name: 'Turn on after (minutes)'});
+  await delay.fill('5');
+  await button('Schedule On').click();
+  await expect(panel).toContainText('Turns on at');
+  await page.reload();
+  await feed(page, 'connected');
+  await expect(button('Cancel delayed On')).toBeEnabled();
+  await delay.fill('1');
+  await button('Replace delayed On').click();
+  await expect(panel).toContainText('1 min left');
+  await button('Cancel delayed On').click();
+  await expect(button('Schedule On')).toBeVisible();
+  await delay.fill('1');
+  await button('Schedule On').click();
+  await expect(button('Cancel delayed On')).toBeEnabled();
+  await timing.advance(60_100);
+  await expect(panel).toContainText('Deadline reached');
+  await button('Refresh').click();
+  await expect(button('Turn off')).toBeEnabled();
+  await expect(panel).toContainText('Turns off at');
+  await expect(panel.locator('dd')).toHaveText(['44', '20', '0', '7', '135', '2', '0']);
+  expect(sent).toHaveLength(8);
+});
+
 const manual = simulatedProjector();
 await runJourney('Sky Lite manual override', {blisslights: manual}, async (run, world) => {
   const context = await run.newContext({viewport: viewport.phone});
