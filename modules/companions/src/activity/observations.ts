@@ -84,10 +84,17 @@ export function supported(config: ActivityConfig, map: ApartmentZonesRecord, sen
     const values = observations.get(zoneId), initial = values?.[0];
     if (!values || values.length > 16 || !initial || ambiguous.has(zoneId) || values.some(item => item.occupied !== initial.occupied)) continue;
     const sources = values.map(item => item.source).sort((a, b) => a.sensorId === b.sensorId ? a.channel.localeCompare(b.channel) : a.sensorId.localeCompare(b.sensorId));
+    // Keep the ambiguity bit, never the position of an unselected target.
+    const ambiguousTargets = sensors.some(sensor => {
+      const active = sensor.targets.filter(target => target.active.value.status === 'known' && target.active.value.value);
+      return active.length > 1 || active.some(target => !sources.some(source => source.sensorId === sensor.sensorId &&
+        source.channel === 'target-' + String(target.slot)));
+    });
+    const areaZones = config.areas.filter(selection => selection.area === area).map(selection => selection.zoneId);
     results.push({location: {area, zoneId}, occupancy: initial.occupied ? 'occupied' : 'vacant', posture: 'unknown', association: 'anonymous',
       basis: sources.length > 1 ? 'combined' : initial.point ? 'point' : 'stock-zone',
       until: Math.min(...values.map(item => item.until)),
-      evidence: {sources, zoneRevision: map.revision, planId: map.planId, floorId: map.floorId, algorithm: 'zone-v1'}});
+      evidence: {sources, areaZones, ambiguousTargets, zoneRevision: map.revision, planId: map.planId, floorId: map.floorId, algorithm: 'zone-v1'}});
   }
   return results;
 }

@@ -1,7 +1,7 @@
 import type {DatabaseSync} from 'node:sqlite';
 import {exact, fail, id, integer, object} from '../preferences/validation.js';
 import {AREAS, type ActivityEdit, type ActivityDocument, type Interval, type Period, type Reference} from './contract.js';
-import {answer, compatible, queryOf, validInstant, validPeriod, visits} from './query.js';
+import {answer, clipped, compatible, queryOf, validInstant, validPeriod, visits} from './query.js';
 
 const oneOf = (value: unknown, options: readonly string[]): boolean => typeof value === 'string' && options.includes(value);
 function validObservation(value: unknown): value is Reference {
@@ -25,7 +25,9 @@ function interval(value: unknown): value is Interval {
   if (oneOf(value.basis, ['point', 'stock-zone', 'combined']) && (value.association !== 'anonymous' || value.posture !== 'unknown' ||
     !object(evidence) || !Array.isArray(evidence.sources) || evidence.sources.length === 0)) return false;
   return object(location) && exact(location, ['area', 'zoneId']) && oneOf(location.area, AREAS) && id(location.zoneId)
-    && object(evidence) && exact(evidence, ['planId', 'floorId', 'zoneRevision', 'algorithm', 'sources'])
+    && object(evidence) && exact(evidence, ['planId', 'floorId', 'zoneRevision', 'algorithm', 'sources', 'areaZones', 'ambiguousTargets'])
+    && typeof evidence.ambiguousTargets === 'boolean' && Array.isArray(evidence.areaZones) && evidence.areaZones.length <= 32
+    && evidence.areaZones.every(id) && evidence.areaZones.includes(location.zoneId)
     && id(evidence.planId) && id(evidence.floorId) && integer(evidence.zoneRevision) && id(evidence.algorithm)
     && Array.isArray(evidence.sources) && evidence.sources.length <= 16 && evidence.sources.every(validObservation);
 }
@@ -84,12 +86,12 @@ export class ActivityStore {
     return rows.map(decode);
   }
   /** Only current, internally measured records can be extended by the recorder. */
-  save(item: Interval): void {
+  save(item: Interval): boolean {
     if (!interval(item) || item.revision !== 0 || item.basis === 'correction' || item.toAtMs > item.recordedAtMs) fail('invalid-message');
     const recorded = oneOf(item.basis, ['point', 'stock-zone', 'combined']);
     if (this.db.prepare('SELECT id FROM activity_removed WHERE id=?').get(item.id)) {
       if (!recorded) fail('revision-conflict');
-      return;
+      return false;
     }
     const prior = this.#read(item.id);
     if (prior && !recorded) fail('duplicate-conflict');
@@ -100,8 +102,9 @@ export class ActivityStore {
         const next = item.evidence.sources[index];
         return !next || next.sensorId !== source.sensorId || next.channel !== source.channel || next.revision < source.revision ||
           next.receivedAtMs < source.receivedAtMs || next.firstRevision !== source.firstRevision || next.firstReceivedAtMs !== source.firstReceivedAtMs;
-      }))) return;
+      }))) return false;
     this.#write({...item, revision: this.#advance()});
+    return true;
   }
   #write(item: Interval): void {
     this.db.prepare(`INSERT INTO activity_intervals VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
@@ -147,15 +150,14 @@ export class ActivityStore {
       }
       if (evidenceWindow.fromAtMs !== period.fromAtMs || evidenceWindow.toAtMs !== period.toAtMs) rows = this.#overlapping(evidenceWindow);
     }
-    if (selected && focus) for (const row of rows) {
-      if (row.occupancy === 'vacant' && row.location.zoneId === focus.location.zoneId) selected.add(row.id);
-    }
     const result = answer(period, rows, this.revision(), timeZone, singleOccupant, selected);
     if (q.view !== 'summary') {
       const prior = this.db.prepare(`SELECT p.* FROM activity_prior p JOIN activity_intervals i ON p.id=i.id
         WHERE i.end_ms>? AND i.start_ms<? ORDER BY p.revision LIMIT 4097`).all(period.fromAtMs, period.toAtMs);
       if (prior.length > 4096) fail('capacity');
-      result.corrections = prior.map(decode).filter(item => !selected || selected.has(item.id));
+      const originals = prior.map(decode).filter(item => !selected || selected.has(item.id));
+      result.corrections = q.view === 'inspect' && focus ? originals : originals
+        .filter(item => item.toAtMs > period.fromAtMs && item.fromAtMs < period.toAtMs).map(item => clipped(item, period));
     }
     return result;
   }

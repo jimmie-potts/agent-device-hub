@@ -82,3 +82,12 @@ void test('only explicitly mapped fresh stock zones may corroborate or contradic
   report.roomId = 'studio'; report.receivedAtMs = known(now - 5000);
   assert.equal(read([stock, point()])[0]?.basis, 'point');
 });
+
+void test('an active slot beyond the selected rectangles makes a one-person assumption unsafe', () => {
+  const sensor = point(), extra = point(4).targets[0]; assert.ok(extra);
+  sensor.targets.push({...extra, slot: 2});
+  const result = read([sensor]);
+  assert.equal(result.length, 1);
+  assert.equal(result[0]?.evidence.ambiguousTargets, true);
+  assert.deepEqual(result[0]?.evidence.areaZones, ['sofa']);
+});

@@ -10,7 +10,7 @@ import type {ActivityStore} from './store.js';
 
 type Open = {id: string; continuityId: string; from: number; checkpoint: number; support: Support};
 function continuous(a: Support, b: Support): boolean {
-  return a.occupancy === b.occupancy && a.evidence.zoneRevision === b.evidence.zoneRevision &&
+  return a.occupancy === b.occupancy && a.evidence.ambiguousTargets === b.evidence.ambiguousTargets && a.evidence.zoneRevision === b.evidence.zoneRevision &&
     a.evidence.sources.length === b.evidence.sources.length && a.evidence.sources.every((source, index) => {
       const next = b.evidence.sources[index];
       return source.sensorId === next?.sensorId && source.mappingRevision === next.mappingRevision &&
@@ -31,6 +31,8 @@ export class ActivityRecorder {
   #closed = false;
   readonly #pending = new Set<Promise<void>>();
   #failed = false;
+  #lossGeneration = 0;
+  readonly #editedAt = new Map<string, number>();
   constructor(private readonly context: ModuleContext, private readonly outbox: Outbox,
     private readonly store: ActivityStore, private readonly config: ActivityConfig) {
     this.#since = this.#last = context.clock.now();
@@ -55,6 +57,15 @@ export class ActivityRecorder {
   }
   failed(): boolean {return this.#failed;}
 
+  /** Never extend a replaced row or reuse pre-edit coordinates under a new ID. */
+  edited(id: string, at: number): void {
+    for (const [zone, entry] of this.#open) {
+      if (entry.id !== id) continue;
+      this.#open.delete(zone);
+      this.#editedAt.set(zone, at);
+    }
+  }
+
   #update(): void {
     if (this.#closed) return;
     this.#timer?.();
@@ -69,15 +80,19 @@ export class ActivityRecorder {
       if (this.#floor !== undefined) this.#since = Math.max(this.#since, now + 1);
       this.#floor = floor;
     }
-    const available = map && sensors ? supported(this.config, map, sensors, now, this.#since) : [];
+    const available = map && sensors ? supported(this.config, map, sensors, now, this.#since).filter(item => {
+      const barrier = this.#editedAt.get(item.location.zoneId);
+      return barrier === undefined || item.evidence.sources.every(source => source.receivedAtMs > barrier);
+    }) : [];
     const byZone = new Map(available.map(item => [item.location.zoneId, item]));
     const continuing = new Map<string, string>();
     for (const [key, entry] of this.#open) {
       const next = byZone.get(key);
       if (!next || now >= entry.support.until || !continuous(entry.support, next)) {
-        if (next && now < entry.support.until && next.occupancy === entry.support.occupancy &&
+        if (next && now <= entry.support.until && next.occupancy === entry.support.occupancy &&
           compatible(next.evidence, entry.support.evidence) && next.evidence.sources.some(source =>
-            entry.support.evidence.sources.some(prior => prior.sensorId === source.sensorId && prior.channel === source.channel))) {
+            entry.support.evidence.sources.some(prior => prior.sensorId === source.sensorId && prior.channel === source.channel &&
+              prior.receivedAtMs + POSITION_LIFETIME_MS > now))) {
           continuing.set(key, entry.continuityId);
         }
         this.#open.delete(key);
@@ -113,13 +128,17 @@ export class ActivityRecorder {
     if (entry.from >= end) return;
     const item: Interval = {schema: 'activity-interval/1.0', ...evidence, id: entry.id, continuityId: entry.continuityId, fromAtMs: entry.from, toAtMs: end, revision: 0, recordedAtMs: now};
     if (this.#pending.size >= 32) {this.#lost('capacity'); return;}
-    const write = this.outbox.transaction(() => {this.store.save(item);}).then(() => {
+    // A commit can finish publishing after a later transaction has already failed.
+    const generation = this.#lossGeneration;
+    const write = this.outbox.transaction(() => this.store.save(item)).then(saved => {
+      if (!saved || generation !== this.#lossGeneration) return;
       this.#failed = false;
       this.#loss.recovery({});
     }).catch((error: unknown) => {this.#lost(fullDisk(error) ? 'capacity' : 'unavailable');}).finally(() => {this.#pending.delete(write);});
     this.#pending.add(write);
   }
   #lost(code: 'capacity' | 'unavailable'): void {
+    this.#lossGeneration++;
     this.#failed = true;
     this.#open.clear();
     this.#since = this.context.clock.now() + 1;

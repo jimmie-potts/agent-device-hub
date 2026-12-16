@@ -72,12 +72,12 @@ export class ActivityHistory {
     if (!checked.ok) return {error: checked.error};
     if (now - Date.parse(command.time) >= CONTROL_MS) return errorBody('expired');
     try {
-      return await this.outbox.transaction(add => {
+      const edited = await this.outbox.transaction(add => {
         const {requestId, inputRef} = command.data;
         const fingerprint = digest(command.data), previous = this.#stages.receipt(requestId);
         if (previous !== undefined) {
           if (previous !== fingerprint) fail('duplicate-conflict');
-          return {status: 'accepted'} as const;
+          return undefined;
         }
         const staged = this.#stages.input(inputRef) ?? fail('invalid-request');
         if (staged.requestId !== requestId || staged.ref !== inputRef) fail('invalid-request');
@@ -87,8 +87,10 @@ export class ActivityHistory {
         this.#stages.remember(requestId, fingerprint);
         add('bunny.event.assistant-input.activity', {kind: 'outcome', type: 'org.bunny.assistant.input.completed', subject: 'activity',
           dataschema: 'https://bunny.invalid/events/outcome/2.0', data: {requestId, result: Outcome.succeeded, evidence: Outcome.observed}}, {parent: command});
-        return {status: 'accepted'} as const;
+        return staged.input.id;
       });
+      if (edited !== undefined) this.#recorder?.edited(edited, now);
+      return {status: 'accepted'};
     } catch (error) {return refusal(error);}
   }
 }

@@ -10,7 +10,7 @@ const period = {fromAtMs: 1000, toAtMs: 11_000};
 function item(id: string, start: number, end: number, changes: Partial<Interval> = {}): Interval {
   return {schema: 'activity-interval/1.0', id, continuityId: 'same-run', revision: 0, fromAtMs: start, toAtMs: end, recordedAtMs: end,
     location: {area: 'couch', zoneId: 'sofa'}, posture: 'unknown', association: 'anonymous', basis: 'point', occupancy: 'occupied',
-    evidence: {planId: 'plan', floorId: 'a'.repeat(64), zoneRevision: 1, algorithm: 'zone-v1',
+    evidence: {areaZones: [changes.location?.zoneId ?? 'sofa'], ambiguousTargets: false, planId: 'plan', floorId: 'a'.repeat(64), zoneRevision: 1, algorithm: 'zone-v1',
       sources: [{sensorId: 'pro', revision: 1, mappingRevision: 1, calibrationRevision: 1, channel: 'target-1', receivedAtMs: start, firstReceivedAtMs: start, firstRevision: 1}]}, ...changes};
 }
 void test('only supported time counts, across overlaps, repeated visits and the edges of the query', () => {
@@ -193,4 +193,49 @@ void test('a later checkpoint with older source evidence cannot extend history o
   const result = store.document({session: 'one'}, zone, false);
   assert.equal(result.totals.presenceMs, 1500);
   assert.equal(result.revision, 1);
+});
+
+void test('a vacancy covers only its own zone until all selected zones in that area agree', () => {
+  const one = item('one', 1000, 5000, {occupancy: 'vacant', basis: 'stock-zone'});
+  const two = item('two', 2000, 6000, {occupancy: 'vacant', basis: 'stock-zone', location: {area: 'couch', zoneId: 'second'}});
+  for (const row of [one, two]) row.evidence.areaZones = ['sofa', 'second'];
+  assert.equal(answer(period, [one], 1, zone, false).byArea.couch.unknownMs, 10_000);
+  assert.equal(answer(period, [one, two], 1, zone, false).byArea.couch.unknownMs, 7000);
+  const rest = (['desk', 'floor'] as const).map(area =>
+    item(area, 1000, 6000, {occupancy: 'vacant', basis: 'stock-zone', location: {area, zoneId: area}}));
+  assert.equal(answer(period, [one, ...rest], 1, zone, false).totals.unknownMs, 10_000);
+  assert.equal(answer(period, [one, two, ...rest], 1, zone, false).totals.unknownMs, 7000);
+});
+void test('a narrow export clips visits and previous revisions without changing the original edit record', t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const store = new ActivityStore(db);
+  store.save(item('visit', 1000, 6000));
+  store.edit({id: 'visit', expectedRevision: 1, action: 'correct', replacement: {fromAtMs: 1500, toAtMs: 5500,
+    occupancy: 'occupied', posture: 'standing', association: 'anonymous'}}, 6500);
+  const clipped = store.document({fromAtMs: '3000', toAtMs: '4000', view: 'export'}, zone, false);
+  assert.deepEqual([...clipped.intervals, ...clipped.corrections ?? []].map(row => [row.fromAtMs, row.toAtMs]), [[3000, 4000], [3000, 4000]]);
+  const original = store.document({session: 'visit', view: 'inspect'}, zone, false);
+  assert.equal(original.intervals[0]?.fromAtMs, 1500);
+  assert.equal(original.corrections?.[0]?.fromAtMs, 1000);
+});
+void test('different slots cannot jointly support a single occupant even over separate rows', () => {
+  const label = item('one', 1000, 5000, {posture: 'sitting', basis: 'reference', association: 'one-human'});
+  const another = item('other', 2000, 4000, {continuityId: 'another'});
+  const target = another.evidence.sources[0]; assert.ok(target); target.channel = 'target-2';
+  assert.equal(answer(period, [label, another], 1, zone, true).totals.assumedOwnerSittingMs, 0);
+  label.evidence.ambiguousTargets = true;
+  assert.equal(answer(period, [label], 1, zone, true).totals.assumedOwnerSittingMs, 0);
+});
+void test('a selected session sees conflicting posture without counting the unrelated visit', t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const store = new ActivityStore(db);
+  store.save(item('first', 1000, 5000, {basis: 'reference', posture: 'sitting'}));
+  store.save(item('other', 2000, 4000, {basis: 'reference', posture: 'standing', continuityId: 'different'}));
+  const range = store.document({fromAtMs: '1000', toAtMs: '6000'}, zone, false);
+  const focused = store.document({session: 'first'}, zone, false);
+  assert.equal(range.totals.sittingMs, 2000);
+  assert.equal(range.sessions[0]?.totals.sittingMs, 2000);
+  assert.equal(focused.totals.sittingMs, 2000);
+  assert.equal(focused.totals.presenceMs, 4000);
+  assert.deepEqual(focused.intervals.map(row => row.id), ['first']);
 });

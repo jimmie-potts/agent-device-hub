@@ -46,7 +46,7 @@ async function apartment(context: Parameters<Parameters<typeof it>[1]>[0]) {
     sensor.calibration.tx = 1;
   }
   const files = await edgeConfig(context, [reader, operator], {launcher: false, modules: {
-    'presence-pro': section, companions: {activity: {areas: [{area: 'couch', zoneId: 'sofa'}], singleOccupant: true}},
+    'presence-pro': section, companions: {activity: {areas: [{area: 'couch', zoneId: 'sofa'}, {area: 'desk', zoneId: 'work'}], singleOccupant: true}},
   }});
   const device = new SimulatedPresence(), core = createCoreModule(), watcher = fixture('zone-viewer');
   const start = Date.now(), clock = manualClock(start);
@@ -73,7 +73,8 @@ async function apartment(context: Parameters<Parameters<typeof it>[1]>[0]) {
     const selected = await core.operatorActions.dispatch({key: 'bunny.cmd.apartment-zones-set.apartment', requestedBy: 'bunny/parts/operator',
       requestId: 'activity-zone-' + String(expectedRevision), draft: {type: 'org.bunny.apartment-zones.set.requested', subject: 'apartment',
       dataschema: 'https://bunny.invalid/events/apartment-zones-set/2.0', data: {planId: initial.planId, floorId: initial.floorId,
-        expectedRevision, zones: [{id: 'sofa', roomId: 'studio', name, start: [2.5, 1], end: [3.5, 2.5]}]}}});
+        expectedRevision, zones: [{id: 'sofa', roomId: 'studio', name, start: [2.5, 1], end: [3.5, 2.5]},
+          {id: 'work', roomId: 'studio', name: 'Desk', start: [1, 1], end: [2, 2.5]}]}}});
     assert.ok(!('error' in selected), JSON.stringify(selected));
     await waitFor(() => result.copy.states()[0]?.data.revision !== expectedRevision);
     const current = result.copy.states()[0]?.data;
@@ -88,18 +89,21 @@ async function apartment(context: Parameters<Parameters<typeof it>[1]>[0]) {
     assert.equal(response.status, 200);
     return await response.json() as ActivityDocument;
   };
-  const report = async (id = 'presence-a') => {
+  const report = async (id = 'presence-a', y = 2000) => {
     device.act({device: 'presence-pro', action: 'report', id, key: 2, value: 1000});
-    device.act({device: 'presence-pro', action: 'report', id, key: 3, value: 2000});
+    device.act({device: 'presence-pro', action: 'report', id, key: 3, value: y});
     await advance(0);
   };
   assert.ok(db);
   assert.ok(syncGap);
-  return {device, start, clock, runtime, logs, db, route, query, advance, report, dir, files, select, revision, syncGap};
+  const change = async (token: string, requestId: string, input: object) => fetch(new URL(
+    '/api/v2/modules/companions/upload?' + new URLSearchParams({family: 'assistant-input', target: 'activity', requestId, name: 'activity.json'}).toString(), runtime.url),
+  {method: 'POST', headers: {authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream'}, body: JSON.stringify(input)});
+  return {device, start, clock, runtime, logs, db, route, query, advance, report, dir, files, change, select, revision, syncGap};
 }
 
 it('two Pros, the private zone owner and a replacement activity client agree on one anonymous visit', async context => {
-  const {device, start, clock, runtime, logs, db, route, query, advance, report, dir, files} = await apartment(context);
+  const {device, start, clock, runtime, logs, db, route, query, advance, report, dir, files, change} = await apartment(context);
   await report();
   await report('presence-b');
   await advance(2000);
@@ -114,9 +118,6 @@ it('two Pros, the private zone owner and a replacement activity client agree on 
   assert.equal(view.intervals.length, 1);
   const visit = view.intervals[0]; assert.ok(visit);
   assert.equal(visit.evidence.sources.length, 2);
-  const change = async (token: string, requestId: string, input: object) => fetch(new URL(
-    '/api/v2/modules/companions/upload?' + new URLSearchParams({family: 'assistant-input', target: 'activity', requestId, name: 'activity.json'}).toString(), runtime.url),
-  {method: 'POST', headers: {authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream'}, body: JSON.stringify(input)});
   const edit = {id: visit.id, expectedRevision: visit.revision, action: 'correct', replacement: {fromAtMs: visit.fromAtMs,
     toAtMs: visit.toAtMs, association: 'confirmed-owner', posture: 'sitting', occupancy: 'occupied'}};
   assert.equal((await change(reader.token, 'deny-edit', edit)).status, 403);
@@ -206,4 +207,61 @@ it('a lost activity transaction surfaces without private values and fresh suppor
   assert.equal(restored.totals.presenceMs, 450);
   assert.equal(restored.totals.unknownMs, 9550);
   assert.doesNotMatch(JSON.stringify(logs), /synthetic-private-reading/);
+});
+
+it('an older couch commit cannot clear failure of the desk write in the same update', async context => {
+  const {db, advance, route, report, syncGap} = await apartment(context);
+  db.exec("CREATE TEMP TRIGGER reject_desk BEFORE INSERT ON activity_intervals WHEN json_extract(NEW.record,'$.location.area')='desk' BEGIN SELECT RAISE(ABORT, 'synthetic-desk-failure'); END");
+  await report();
+  await report('presence-b', 500);
+  await advance(400);
+  syncGap();
+  await advance(0);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM activity_intervals').get()?.count, 1);
+  const response = await fetch(route, {headers: {authorization: `Bearer ${reader.token}`}});
+  assert.equal(response.status, 503);
+  assert.doesNotMatch(await response.text(), /synthetic-desk-failure/);
+});
+
+it('the second Pro expiring cannot split time continuously supported by the first', async context => {
+  const {advance, report, query, syncGap} = await apartment(context);
+  await report();
+  await report('presence-b');
+  await advance(3000);
+  await report();
+  await advance(2000);
+  await report();
+  await advance(1000);
+  syncGap();
+  await advance(0);
+  const result = await query();
+  assert.equal(result.totals.presenceMs, 6000);
+  assert.deepEqual(result.sessions.map(row => row.totals.presenceMs), [6000]);
+  assert.equal(result.sessions[0]?.ids.length, 2);
+});
+
+for (const action of ['correct', 'delete'] as const) it(`a live ${action} preserves only fresh evidence under a new interval ID`, async context => {
+  const {advance, report, query, change, syncGap} = await apartment(context);
+  await report();
+  await advance(3000);
+  await report();
+  await advance(2000);
+  const first = (await query()).intervals[0]; assert.ok(first);
+  assert.equal(first.toAtMs - first.fromAtMs, 5000);
+  const edit = {action, id: first.id, expectedRevision: first.revision, ...(action === 'correct' ? {replacement: {
+    fromAtMs: first.fromAtMs, toAtMs: first.toAtMs, occupancy: 'occupied', posture: 'standing', association: 'anonymous'}} : {})};
+  const response = await change(operator.token, 'live-' + action, edit);
+  assert.equal(response.status, 200, await response.text());
+  await advance(200);
+  await report();
+  await advance(850);
+  syncGap();
+  await advance(0);
+  const result = await query();
+  const followup = result.intervals.filter(row => row.id !== first.id);
+  assert.equal(followup.length, 1);
+  assert.equal(followup[0]?.fromAtMs, first.toAtMs + 200);
+  assert.equal(followup[0]?.toAtMs, first.toAtMs + 1050);
+  assert.equal(result.totals.presenceMs, action === 'delete' ? 850 : 5850);
+  assert.equal(result.intervals.find(row => row.id === first.id)?.posture, action === 'delete' ? undefined : 'standing');
 });

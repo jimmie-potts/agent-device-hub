@@ -16,7 +16,7 @@ export type Finding = {
   basis: 'point' | 'stock-zone' | 'combined' | 'reference' | 'estimate' | 'correction' | 'conversation';
 };
 export type Evidence = {
-  planId: string; floorId: string; zoneRevision: number; sources: Reference[]; algorithm: string;
+  planId: string; floorId: string; zoneRevision: number; areaZones: string[]; ambiguousTargets: boolean; sources: Reference[]; algorithm: string;
 };
 export type Interval = Period & Finding & {
   schema: 'activity-interval/1.0'; id: string; continuityId: string; revision: number; evidence: Evidence; recordedAtMs: number;

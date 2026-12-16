@@ -40,8 +40,18 @@ export function queryOf(query: Query, zone: string): {view: 'summary' | 'inspect
 const empty = (period: Period): Totals => ({presenceMs: 0, reportedPresenceMs: 0, estimatedPresenceMs: 0, sittingMs: 0, estimatedSittingMs: 0,
   ownerSittingMs: 0, assumedOwnerSittingMs: 0, unknownMs: period.toAtMs - period.fromAtMs});
 
-/** Sweep half-open bounds once. Overlapping visits contribute each millisecond at most once. */
-function measure(period: Period, rows: Interval[], areas: readonly Area[]): Totals {
+export function clipped(row: Interval, period: Period): Interval {
+  return {...row, fromAtMs: Math.max(period.fromAtMs, row.fromAtMs), toAtMs: Math.min(period.toAtMs, row.toAtMs)};
+}
+
+function fullyVacant(rows: Interval[], area: Area): boolean {
+  const reports = rows.filter(row => row.location.area === area && row.basis !== 'estimate' && row.occupancy === 'vacant');
+  const covered = new Set(reports.map(row => row.location.zoneId));
+  return reports.length > 0 && reports.every(row => row.evidence.areaZones.every(id => covered.has(id)));
+}
+
+/** Other visits may contradict a session. Only the selected intervals contribute time to it. */
+function measure(period: Period, rows: Interval[], areas: readonly Area[], selected?: ReadonlySet<string>): Totals {
   const totals = empty(period);
   const edges = rows.flatMap(row => [
     {at: Math.max(period.fromAtMs, row.fromAtMs), start: true, row},
@@ -54,19 +64,21 @@ function measure(period: Period, rows: Interval[], areas: readonly Area[]): Tota
     if (duration > 0 && active.size > 0) {
       const all = [...active];
       const vacant = new Set(all.filter(value => value.occupancy === 'vacant').map(value => value.location.zoneId));
-      const positive = all.filter(value => value.occupancy === 'occupied');
+      const included = selected ? all.filter(value => selected.has(value.id)) : all;
+      const positive = included.filter(value => value.occupancy === 'occupied');
       const occupied = positive.filter(value => !vacant.has(value.location.zoneId));
       const supported = occupied.some(value => value.basis !== 'estimate');
-      if (supported || positive.length === 0 && areas.every(area => all.some(value => value.location.area === area &&
-        value.basis !== 'estimate'))) totals.unknownMs -= duration;
+      if (supported || positive.length === 0 && areas.every(area => fullyVacant(included, area))) totals.unknownMs -= duration;
       if (occupied.length > 0) {
         if (supported) totals.presenceMs += duration;
         else totals.estimatedPresenceMs += duration;
         if (occupied.some(value => value.basis === 'point' || value.basis === 'stock-zone' || value.basis === 'combined')) {
           totals.reportedPresenceMs += duration;
         }
-        const sitting = occupied.filter(value => value.posture === 'sitting');
-        if (sitting.length > 0 && !occupied.some(value => value.posture === 'standing' || value.posture === 'other')) {
+        const incompatible = new Set(all.filter(value => value.posture === 'standing' || value.posture === 'other')
+          .map(value => value.location.zoneId));
+        const sitting = occupied.filter(value => value.posture === 'sitting' && !incompatible.has(value.location.zoneId));
+        if (sitting.length > 0) {
           const confirmed = sitting.filter(value => value.basis !== 'estimate');
           if (confirmed.length > 0) totals.sittingMs += duration;
           else totals.estimatedSittingMs += duration;
@@ -87,10 +99,9 @@ export function compatible(a: Interval['evidence'], b: Interval['evidence']): bo
       before.mappingRevision === after.mappingRevision && (before.channel !== after.channel || before.calibrationRevision === after.calibrationRevision)));
 }
 
-export function visits(period: Period, rows: Interval[]): Session[] {
+export function visits(period: Period, rows: Interval[], context = rows): Session[] {
   const groups: {period: Period; intervals: Interval[]; first: Interval}[] = [];
   const active = new Map<string, typeof groups[number]>();
-  const vacancies = rows.filter(row => row.occupancy === 'vacant');
   for (const item of rows) {
     if (item.occupancy !== 'occupied') continue;
     const prior = active.get(item.continuityId);
@@ -105,32 +116,43 @@ export function visits(period: Period, rows: Interval[]): Session[] {
       active.set(item.continuityId, value);
     }
   }
-  return groups.map(group => ({...group.period, id: group.first.id, location: group.first.location, ids: group.intervals.map(row => row.id),
-    totals: measure(group.period, group.intervals.concat(vacancies.filter(row => row.location.zoneId === group.first.location.zoneId &&
-      row.toAtMs > group.period.fromAtMs && row.fromAtMs < group.period.toAtMs)), [group.first.location.area])}));
+  return groups.map(group => {
+    const {location, id} = group.first, ids = group.intervals.map(row => row.id);
+    const relevant = context.filter(row => row.location.zoneId === location.zoneId &&
+      row.toAtMs > group.period.fromAtMs && row.fromAtMs < group.period.toAtMs);
+    return {...group.period, id, location, ids, totals: measure(group.period, relevant, [location.area], new Set(ids))};
+  });
 }
 
-function severalTargets(row: Interval): boolean {
-  const targets = new Set<string>();
-  for (const source of row.evidence.sources) {
-    if (!source.channel.startsWith('target-')) continue;
-    if (targets.has(source.sensorId)) return true;
-    targets.add(source.sensorId);
+/** An asserted one-human window is disqualified by another active slot, even across separate rows. */
+function ambiguous(row: Interval, rows: Interval[]): boolean {
+  const targets = new Map<string, string>();
+  for (const other of rows) {
+    if (other.occupancy !== 'occupied' || other.toAtMs <= row.fromAtMs || other.fromAtMs >= row.toAtMs) continue;
+    if (other.association === 'other' || other.location.zoneId !== row.location.zoneId || other.evidence.ambiguousTargets) return true;
+    for (const source of other.evidence.sources) {
+      if (!source.channel.startsWith('target-')) continue;
+      const existing = targets.get(source.sensorId);
+      if (existing !== undefined && existing !== source.channel) return true;
+      targets.set(source.sensorId, source.channel);
+    }
   }
   return false;
 }
 
 export function answer(period: Period, rows: Interval[], revision: number, timeZone: string, singleOccupant: boolean, selected?: ReadonlySet<string>): ActivityDocument {
-  const intervals = rows.filter(row => (!selected || selected.has(row.id)) && row.toAtMs > period.fromAtMs && row.fromAtMs < period.toAtMs)
+  const context = rows.filter(row => row.toAtMs > period.fromAtMs && row.fromAtMs < period.toAtMs)
     .map(row => {
-      if (row.association !== 'one-human' && row.association !== 'assumed-owner') return row;
-      const conflicting = rows.some(other => other.occupancy === 'occupied' && other.toAtMs > row.fromAtMs &&
-        other.fromAtMs < row.toAtMs && (other.association === 'other' || other.location.zoneId !== row.location.zoneId || severalTargets(other)));
-      return {...row, association: singleOccupant && !conflicting ? 'assumed-owner' as const : 'one-human' as const};
+      const item = clipped(row, period);
+      if (row.association === 'one-human' || row.association === 'assumed-owner') {
+        item.association = singleOccupant && !ambiguous(row, rows) ? 'assumed-owner' : 'one-human';
+      }
+      return item;
     })
     .sort((a, b) => a.fromAtMs === b.fromAtMs ? a.id.localeCompare(b.id) : a.fromAtMs - b.fromAtMs);
+  const intervals = selected ? context.filter(row => selected.has(row.id)) : context;
   const byArea = Object.fromEntries(AREAS.map(area =>
-    [area, measure(period, intervals.filter(row => row.location.area === area), [area])])) as Record<Area, Totals>;
+    [area, measure(period, context.filter(row => row.location.area === area), [area], selected)])) as Record<Area, Totals>;
   return {schema: 'activity-history/1.0', revision, timeZone, ...period, singleOccupant, intervals,
-    totals: measure(period, intervals, AREAS), byArea, sessions: visits(period, intervals)};
+    totals: measure(period, context, AREAS, selected), byArea, sessions: visits(period, intervals, context)};
 }

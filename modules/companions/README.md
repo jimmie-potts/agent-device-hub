@@ -73,8 +73,11 @@ The couch also accepts one stock zone from a selected sensor. Omitting
 }
 ```
 
+Both inputs require a connected sensor that explicitly reports `held=false`.
+When the hold flag is unavailable, duration remains unknown. Verify that
+flag and the configured zone bindings before relying on installed totals.
 A stock zone must match the selected sensor, zone and room. A projected
-point needs connected, occupied, unheld evidence, a live target, calibration
+point also needs occupied evidence, a live target, calibration
 and both coordinates strictly inside one selected rectangle. Only an
 explicit floor rectangle counts. Overlaps between rectangles, conflicting
 reports in a zone and holds supply no duration there. The earlier coordinate
@@ -101,8 +104,9 @@ Overlapping evidence counts once. `presenceMs` includes supported location,
 including explicit labels. `reportedPresenceMs` counts the part supported
 by current sensor records. `estimatedPresenceMs` counts estimates outside
 supported time. `unknownMs` includes time without confirmed coverage, even
-when there is an estimate. A vacant couch cannot account for an unobserved
-desk or floor. `sittingMs` and `estimatedSittingMs` distinguish explicit
+when there is an estimate. Vacancy requires evidence from every selected
+zone in the area. A vacant couch cannot account for an unobserved desk or
+floor. `sittingMs` and `estimatedSittingMs` distinguish explicit
 sitting evidence and estimates. `ownerSittingMs` needs affirmative owner
 attribution. `assumedOwnerSittingMs` requires the option above, explicit
 one-human evidence and no conflicting occupant. The option defaults off.
@@ -114,6 +118,14 @@ Each carries a unique ID, continuity ID, UTC bounds, revision, source
 basis, algorithm, plan, floor and zone revisions, and the first and last
 sensor receipts and revisions when available. Reference labels, estimates
 and deliberate conversation labels remain distinct from sensor records.
+`areaZones` lists the selected zone IDs for the area at observation time.
+`ambiguousTargets` records possible extra occupants without copying
+positions outside the selected areas. Overlapping visits can also rule
+out the single-occupant assumption.
+
+Range queries and exports clip intervals and prior revisions to the
+requested period. Receipt timestamps keep their original values. Use
+`?session=visit-id&view=inspect` to see the original bounds before editing.
 An authenticated operator can correct or remove a record through
 `POST /api/v2/modules/companions/upload?family=assistant-input&target=activity&requestId=unique-id&name=activity.json`.
 Send UTF-8 JSON as `application/octet-stream`. Use the interval's returned
@@ -133,7 +145,8 @@ For removal, use `{"action":"delete","id":"visit-id","expectedRevision":2}`.
 A stale revision or duplicate upload fails. After an uncertain reply, read
 the current revision before sending another change. Removing a record also
 removes its correction history and prevents a late checkpoint from restoring
-it. The core retains its original observations separately. No history enters
+it. Editing an active interval retires its ID. Fresh evidence can start a
+new interval. The core retains its original observations separately. No history enters
 the companion knowledge library, conversation context or model tools.
 
 Queries exceeding 4,096 intervals or prior revisions, or a 4 MiB document,
