@@ -1,6 +1,6 @@
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import type {Sdk, Subscription} from '@jimmie-potts/sdk';
-import {lightingWork, owner, resultKey, sameEffect, schema, settingsResult, target, workKey, type Reading, type Work} from './contract.js';
+import {effectWork, lightingWork, owner, resultKey, sameEffect, schema, settingsResult, target, workKey, type Reading, type Work} from './contract.js';
 import {validatorForModule} from './families.js';
 import type {Rotation} from './rotation.js';
 
@@ -14,15 +14,15 @@ export async function serveWriter(sdk: Sdk, writer: Rotation, now: () => number)
   return sdk.respond<Work>(workKey, command => {
     const deadline = Date.parse(command.expiresat ?? '');
     if (command.source !== owner) return errorBody('forbidden');
-    if ((command.dataschema !== schema('blisslights-work') && command.dataschema !== lightingWork) || !validator.validate(command).ok) return errorBody('invalid-message');
+    if ((command.dataschema !== schema('blisslights-work') && command.dataschema !== lightingWork && command.dataschema !== effectWork) || !validator.validate(command).ok) return errorBody('invalid-message');
     if (!Number.isFinite(deadline) || deadline <= now()) return errorBody('expired');
     if (active) return errorBody('unavailable');
-    const {action, requestId} = command.data;
-    if (action === 'apply' && (!observed?.settings || observed.observedAtMs !== command.data.observedAtMs ||
+    const {requestId} = command.data;
+    if ('expected' in command.data && (!observed?.settings || observed.observedAtMs !== command.data.observedAtMs ||
         !sameEffect(observed.settings, command.data.expected))) return errorBody('invalid-state');
     observed = undefined;
     active = true;
-    void writer.run(requestId, action === 'apply' ? command.data : action, deadline).then(async result => {
+    void writer.run(requestId, 'expected' in command.data ? command.data : command.data.action, deadline).then(async result => {
       await sdk.publish(resultKey, {
         kind: 'occurrence', subject: target, type: 'org.bunny.blisslights.result.reported',
         dataschema: settingsResult, data: {requestId, result: 'code' in result ? errorBody(result.code) : result},

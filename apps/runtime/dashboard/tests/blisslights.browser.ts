@@ -197,3 +197,80 @@ await runJourney('Sky Lite interrupted layer change', {blisslights: 'lost-reply'
   await expect(button('Apply')).toBeEnabled();
   expect(sent.length).toBe(3);
 });
+
+const fade = simulatedProjector();
+await runJourney('Sky Lite breathing', {blisslights: fade}, async (run, world) => {
+  const context = await run.newContext({viewport: viewport.phone});
+  const page = await run.page(context, 'controls');
+  const sent = changes(page);
+  await page.goto(world.url + '/#/module/blisslights/controls');
+  await feed(page, 'connected');
+  const panel = page.getByRole('region', {name: 'Projector controls'});
+  const button = (name: string) => panel.getByRole('button', {name, exact: true});
+  const initial = ['44', '20', '0', '7', '135', '2', '0'];
+  run.step('Start breathing without sending the unsaved draft');
+  await button('Refresh').click();
+  await button('Stars only').click();
+  await button('Start breathing').click();
+  await expect(panel.locator('dd')).toHaveText([...initial.slice(0, 6), '1']);
+  await expect(panel).toContainText('Rotation unknown');
+  await expect(button('Pause rotation')).toBeDisabled();
+  await expect(button('Apply')).toHaveCount(0);
+  expect(fade.state().writes).toBe(1);
+  await page.reload();
+  await feed(page, 'connected');
+  await expect(button('Return to steady')).toBeEnabled();
+  expect(sent.length).toBe(2);
+  run.step('Restore steady light explicitly and check all seven settings');
+  await button('Return to steady').click();
+  await expect(panel.locator('dd')).toHaveText(initial);
+  await expect(button('Pause rotation')).toBeEnabled();
+  await expect(button('Apply')).toBeDisabled();
+  expect(fade.state().writes).toBe(2);
+  run.step('Lose verification and refresh without repeating the change');
+  fade.act({device: 'sky-lite', action: 'lose-readback'});
+  await button('Start breathing').click();
+  await expect(panel.getByRole('alert')).toContainText('Projector settings may have changed');
+  await expect(button('Return to steady')).toHaveCount(0);
+  await button('Refresh').click();
+  await expect(button('Return to steady')).toBeEnabled();
+  expect(fade.state().writes).toBe(3);
+  expect(sent.length).toBe(5);
+});
+
+const interrupted = simulatedProjector();
+await runJourney('Sky Lite unconfirmed request', {blisslights: interrupted}, async (run, world) => {
+  const context = await run.newContext({viewport: viewport.phone});
+  const page = await run.page(context, 'controls');
+  const sent = changes(page);
+  await page.goto(world.url + '/#/module/blisslights/controls');
+  await feed(page, 'connected');
+  const panel = page.getByRole('region', {name: 'Projector controls'});
+  const button = (name: string) => panel.getByRole('button', {name, exact: true});
+  const locked = async () => {
+    for (const name of ['Pause rotation', 'Start breathing', 'Apply']) await expect(button(name)).toBeDisabled();
+    await expect(button('Refresh')).toBeEnabled();
+  };
+  await button('Refresh').click();
+  for (const action of ['Start breathing', 'Apply', 'Pause rotation']) {
+    run.step('Lose the HTTP response before admission for ' + action);
+    await button('Stars only').click();
+    await expect(button('Apply')).toBeEnabled();
+    await page.route('**/api/v2/commands/blisslights-control', route => route.abort(), {times: 1});
+    const before = sent.length;
+    await button(action).click();
+    await expect(panel).toContainText('Uncertain result');
+    await locked();
+    await page.reload();
+    await feed(page, 'connected');
+    await expect(panel).toContainText('Previous request has no confirmed result');
+    await locked();
+    expect(sent.length).toBe(before + 1);
+    await button('Refresh').click();
+    await expect(button('Start breathing')).toBeEnabled();
+    await expect(button('Pause rotation')).toBeEnabled();
+    await expect(panel).not.toContainText('no confirmed result');
+    expect(sent.length).toBe(before + 2);
+    expect(interrupted.state().writes).toBe(0);
+  }
+});

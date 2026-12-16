@@ -24,3 +24,6 @@
 .sky-lite-editor p { font-size: var(--type-small); color: var(--muted-dense); }
 .sky-lite-editor .sky-lite-apply { padding: .65rem 1.5rem; min-height: 44px; }
 .sky-lite-apply:enabled { background: var(--accent); color: var(--accent-ink); }
+.sky-lite-breathing { margin-block: var(--space-l); }
+.sky-lite-breathing h3 { font-size: 1.15rem; margin: 0; }
+.sky-lite-breathing p { margin-block: var(--space-s); color: var(--muted-dense); }

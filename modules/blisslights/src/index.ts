@@ -6,9 +6,9 @@ import {errorBody, type ErrorCode} from '@jimmie-potts/event-contracts/v2';
 import type {CompletedOutcome, DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import {Outbox, fullDisk, Outcome, recordLog, type BunnyModule, type Cancel, type Command, type Keyed, type ModuleContext,
   type ModuleRegistration, type Reply, type StateDraft} from '@jimmie-potts/sdk';
-import {controlKey, edited, freshMs, helper, layerState, lightingControl, lightingWork, owner, remember,
+import {controlKey, effectControl, effectWork, intended, freshMs, helper, layerState, lightingControl, lightingWork, owner, remember,
   resultKey, rotationOf, sameEffect, schema, settingsResult, settingsState, target, workKey,
-  type Control, type Reading, type Report, type State, type Work} from './contract.js';
+  type Control, type Edit, type Reading, type Report, type State, type Work} from './contract.js';
 import {registerFamilies, schemas, validatorForModule} from './families.js';
 import {serveWriter} from './link.js';
 import {Rotation, type Projector} from './rotation.js';
@@ -117,7 +117,7 @@ class Owner {
 
   async #accept(command: Command<Control>): Promise<Reply> {
     if (command.source !== 'bunny/core') return errorBody('forbidden');
-    if ((command.dataschema !== schema('blisslights-control') && command.dataschema !== lightingControl) || !this.#validator.validate(command).ok) return errorBody('invalid-message');
+    if ((command.dataschema !== schema('blisslights-control') && command.dataschema !== lightingControl && command.dataschema !== effectControl) || !this.#validator.validate(command).ok) return errorBody('invalid-message');
     const {action, requestId, expectedGeneration, expectedConfigurationRevision} = command.data;
     const {state, job} = this.#snapshot;
     const now = this.context.clock.now();
@@ -131,10 +131,10 @@ class Owner {
       const {reading} = state;
       if (!state.available || !reading || state.uncertain || now < reading.observedAtMs ||
           now - reading.observedAtMs >= freshMs) return errorBody('unavailable');
-      if (action === 'apply') {
-        const {lighting} = command.data;
-        if (!reading.settings || !edited(reading.settings, lighting)) return errorBody('invalid-state');
-        work = {action, lighting, expected: reading.settings, observedAtMs: reading.observedAtMs};
+      if (action === 'apply' || action === 'set-breathing') {
+        const edit: Edit = action === 'apply' ? {action, lighting: command.data.lighting} : {action, enabled: command.data.enabled};
+        if (!reading.settings || !intended(reading.settings, edit)) return errorBody('invalid-state');
+        work = {...edit, expected: reading.settings, observedAtMs: reading.observedAtMs};
       } else {
         if (action === 'pause' ? reading.rotation !== 'rotating' : reading.rotation !== 'paused' || !reading.resumable)
           return errorBody('invalid-state');
@@ -161,7 +161,7 @@ class Owner {
     this.#deadline = scheduler.after(timeoutMs, () => {void this.#finish(requestId, {code: 'uncertain-result'});});
     try {
       const reply = await sdk.request(workKey, {subject: target, type: 'org.bunny.blisslights.work.requested',
-        dataschema: work.action === 'apply' ? lightingWork : schema('blisslights-work'), data: work}, {requestId, timeoutMs, parent: job});
+        dataschema: work.action === 'set-breathing' ? effectWork : work.action === 'apply' ? lightingWork : schema('blisslights-work'), data: work}, {requestId, timeoutMs, parent: job});
       if (reply.status !== 'accepted') await this.#finish(requestId, {code: reply.status === 'uncertain' ? 'uncertain-result' : reply.error.error.code});
     } catch {await this.#finish(requestId, {code: 'uncertain-result'});}
   }
@@ -172,8 +172,8 @@ class Owner {
       if (this.#closed || job?.requestId !== requestId) return;
       this.#deadline?.();
       const now = this.context.clock.now();
-      if (job.action === 'apply' && !('code' in result)) {
-        const expected = edited(job.expected, job.lighting);
+      if ('expected' in job && !('code' in result)) {
+        const expected = intended(job.expected, job);
         if (!expected || !result.settings || !sameEffect(result.settings, expected)) result = {code: 'uncertain-result'};
       }
       if (now >= job.started + workMs || (!('code' in result) && (result.observedAtMs < job.started ||

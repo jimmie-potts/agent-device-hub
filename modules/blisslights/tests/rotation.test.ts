@@ -13,7 +13,7 @@ function fixture() {
   const db = new DatabaseSync(':memory:');
   const light = {
     fields: [...original], writes: [] as number[][], occupied: false, releases: 0,
-    lost: false, busy: false, expired: false, changed: false, mismatch: false, firmware: 'v001.13', reads: 0, now: 100, type: 104,
+    late: false, drift: false, lost: false, busy: false, expired: false, changed: false, mismatch: false, firmware: 'v001.13', reads: 0, now: 100, type: 104,
   };
   const device: Projector = {
     connect() {
@@ -25,6 +25,8 @@ function fixture() {
           light.reads++;
           if (light.expired && light.reads === 2) light.now = 201;
           if (light.changed && light.reads === 3) light.fields[1] = 99;
+          if (light.late && light.reads === 4) light.now = 200;
+          if (light.drift && light.reads === 4) light.fields[3] = 1;
           if (light.lost && light.writes.length > 0) throw new Error();
           if (light.mismatch && light.reads === 2) light.fields[0] = 31;
           return Promise.resolve([...light.fields]);
@@ -264,4 +266,58 @@ void test('a replacement helper with identical fields requires its own observati
   assert.equal(await request('current'), 'accepted');
   assert.equal(await request('apply', 102), 'accepted');
   assert.deepEqual(second.light.writes, [[11,23,0,0,139,2,0]]);
+});
+
+const breathe = {action: 'set-breathing' as const, enabled: true, expected: baseline, observedAtMs: 90};
+void test('breathing and steady each preserve six fields and require two complete reads on both sides', async () => {
+  const {writer, light} = fixture();
+  light.fields[5] = 2;
+  const active = {...baseline, breathing: 1};
+  assert.deepEqual(await writer.run('breathe', breathe, 200),
+    {rotation: 'unknown', settings: active, observedAtMs: 100, resumable: false});
+  assert.equal(light.reads, 4);
+  assert.deepEqual(await writer.run('steady', {...breathe, expected: active, enabled: false}, 200),
+    {rotation: 'rotating', settings: baseline, observedAtMs: 100, resumable: false});
+  assert.deepEqual(light.writes, [[11,23,0,42,139,2,1], [11,23,0,42,139,2,0]]);
+  assert.equal(light.reads, 8);
+  assert.equal(light.releases, 2);
+});
+
+void test('breathing refuses an unchanged target, unsupported layer, stale request or manual override', async () => {
+  for (const fields of [{motor: 0}, {stars: 0}, {red: 0, green: 0}, {brightness: 4}, {brightness: 0},
+    {breathing: 2}, {breathing: 1}]) {
+    const {writer, light} = fixture();
+    const expected = {...baseline, ...fields};
+    const {red, green, blue, stars, motor, brightness, breathing} = expected;
+    light.fields = [red, green, blue, stars, motor, brightness, breathing];
+    assert.deepEqual(await writer.run('refuse', {...breathe, expected}, 200), {code: 'invalid-state'});
+    assert.equal(light.writes.length, 0);
+  }
+  for (const options of [{mismatch: true}, {expired: true}, {now: 80}, {firmware: 'different'}]) {
+    const {writer, light} = fixture();
+    light.fields[5] = 2;
+    Object.assign(light, options);
+    assert.ok('code' in await writer.run('blocked', breathe, 200));
+    assert.equal(light.writes.length, 0);
+  }
+  const {writer, light} = fixture();
+  light.fields[5] = 2;
+  light.fields[1] = 24;
+  assert.deepEqual(await writer.run('different', breathe, 200), {code: 'invalid-state'});
+  assert.equal(light.writes.length, 0);
+});
+
+void test('drift, expiry or loss during breathing verification fence the next writer without replay', async () => {
+  for (const fault of ['drift', 'late', 'lost'] as const) {
+    const {writer, light, start} = fixture();
+    light.fields[5] = 2;
+    light[fault] = true;
+    assert.deepEqual(await writer.run('fade', breathe, 200), {code: 'uncertain-result'});
+    assert.equal(light.reads, fault === 'lost' ? 3 : 4);
+    const restarted = start();
+    assert.deepEqual(await restarted.run('fade', breathe, 300), {code: 'duplicate-conflict'});
+    assert.deepEqual(await restarted.run('other', breathe, 300), {code: 'invalid-state'});
+    assert.equal(light.writes.length, 1);
+    assert.equal(light.occupied, false);
+  }
 });

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {bytes, edited, freshMs, rotationOf, sameEffect, type LightingWork, type Action, type Result, type Settings} from './contract.js';
+import {bytes, intended, freshMs, rotationOf, sameEffect, type EditWork, type Action, type Result, type Settings} from './contract.js';
 
 export interface Session {
   identify(): Promise<{type: number; firmware: string}>;
@@ -46,7 +46,7 @@ export class Rotation {
     return undefined;
   }
 
-  async run(id: string, action: Action | LightingWork, deadline: number): Promise<Result> {
+  async run(id: string, action: Action | EditWork, deadline: number): Promise<Result> {
     if (this.#busy) return {code: 'unavailable'};
     this.#busy = true;
     let session: Session | undefined;
@@ -60,11 +60,12 @@ export class Rotation {
       session = await this.projector.connect(deadline);
       const model = await session.identify();
       if (model.type !== 0x68 || model.firmware !== 'v001.13') return {code: 'invalid-state'};
+      const breathingEdit = typeof action === 'object' && action.action === 'set-breathing';
       const fields = await session.read();
       let settings = settingsOf(fields);
       if (!settings || rotationOf(settings) === 'unknown') {
         this.db.exec('UPDATE rotation SET motor=NULL, fingerprint=NULL');
-        if (!settings || action !== 'refresh') return {code: 'invalid-state'};
+        if (!settings || (action !== 'refresh' && !breathingEdit)) return {code: 'invalid-state'};
       }
       const prior = this.#prior(fields);
       if (action !== 'refresh') {
@@ -75,8 +76,8 @@ export class Rotation {
         }
         const next = {...settings};
         if (typeof action === 'object') {
-          if (action.action !== 'apply' || !sameEffect(settings, action.expected)) return {code: 'invalid-state'};
-          const change = edited(settings, action.lighting);
+          if (!sameEffect(settings, action.expected)) return {code: 'invalid-state'};
+          const change = intended(settings, action);
           if (!change) return {code: 'invalid-state'};
           Object.assign(next, change);
         } else {
@@ -95,13 +96,17 @@ export class Rotation {
         } else this.db.exec('UPDATE rotation SET interrupted=1');
         if (expired() || stale()) return {code: 'expired'};
         possible = true;
-        await session.write(desired);
+        await session.write([...desired]);
         const verified = await session.read();
         if (!complete(verified) || !same(desired, verified)) {
           this.db.exec('UPDATE rotation SET motor=NULL, fingerprint=NULL');
           return {code: 'uncertain-result'};
         }
         if (expired()) return {code: 'uncertain-result'};
+        if (breathingEdit) {
+          const confirmed = await session.read();
+          if (expired() || !complete(confirmed) || !same(desired, confirmed)) return {code: 'uncertain-result'};
+        }
         // Keep the private resume speed only for a verified edit of our own paused effect.
         if (typeof action === 'object' && prior !== undefined)
           this.db.prepare('UPDATE rotation SET fingerprint=?').run(this.#digest(verified));

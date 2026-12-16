@@ -160,3 +160,62 @@ void test('Apply binds work to the observed effect and trace, remembers layers a
   assert.deepEqual(seen, ['read', 'stars', 'external', 'replacement', 'check', 'wrong']);
   assert.deepEqual(host.failures, []);
 });
+
+void test('breathing targets bind the current generation and trace and require the exact observed result', async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'bliss-breath-'));
+  const bus = new InProcessBus(), core = bus.connect('bunny/core'), mac = bus.connect(helper);
+  const host = new ModuleHarness(createModule(), {stateDir, bus, section: {configurationRevision: 1}});
+  t.after(async () => {await host.stop(); await mac.close(); await core.close(); await rm(stateDir, {recursive: true, force: true});});
+  let state: State | undefined;
+  const initial = {red: 1, green: 0, blue: 56, stars: 17, brightness: 2, motor: 8, breathing: 0};
+  const sent: string[] = [], traces: string[] = [];
+  await core.subscribe<State>('bunny.state.blisslights-state.*', message => {state = message.data;});
+  await core.subscribe('bunny.event.blisslights-control.*', message => {traces.push(message.traceparent.slice(3, 35));});
+  await mac.respond<{action: string; enabled?: boolean; expected?: object; observedAtMs?: number}>(workKey, async command => {
+    const {requestId, action, expected, enabled, observedAtMs} = command.data;
+    sent.push(requestId);
+    traces.push(command.traceparent.slice(3, 35));
+    if (action !== 'refresh') {
+      assert.match(command.dataschema, /blisslights-work\/2\.2$/);
+      assert.deepEqual(expected, state?.reading?.settings);
+      assert.equal(observedAtMs, state?.reading?.observedAtMs);
+    }
+    const settings = {...initial, breathing: enabled === true ? 1 : 0};
+    if (requestId === 'drift') settings.stars++;
+    await mac.publish('bunny.event.blisslights-result.sky-lite', {kind: 'occurrence', subject: target,
+      type: 'org.bunny.blisslights.result.reported', dataschema: settingsResult,
+      data: {requestId, result: {rotation: enabled === true ? 'unknown' : 'rotating', settings, resumable: false, observedAtMs: Date.now()}}}, {parent: command});
+    return {status: 'accepted'};
+  });
+  const send = (requestId: string, enabled?: unknown, expectedGeneration = state?.generation, version = enabled === undefined ? '2.0' : '2.2') =>
+    core.request(controlKey, {type: 'org.bunny.blisslights.control.requested', subject: target,
+      dataschema: 'https://bunny.invalid/events/blisslights-control/' + version,
+      data: {...(enabled === undefined ? {action: 'refresh'} : {action: 'set-breathing', enabled}),
+        expectedGeneration, expectedConfigurationRevision: 1}}, {requestId, timeoutMs: 2000});
+  async function settled(count: number) {
+    for (let i = 0; i < 300 && (!state || state.pending || traces.length < count * 2); i++) await wait(10);
+    assert.equal(traces.length, count * 2);
+    assert.equal(traces.at(-2), traces.at(-1));
+    assert.equal(state?.pending, false);
+  }
+  await host.start();
+  await settled(0);
+  assert.equal((await send('read')).status, 'accepted');
+  await settled(1);
+  const prior = state?.generation;
+  for (const bad of [1, false, 'yes']) assert.equal((await send('bad-' + bad, bad)).status, 'rejected');
+  assert.equal((await send('legacy', true, prior, '2.1')).status, 'rejected');
+  assert.equal((await send('start', true)).status, 'accepted');
+  await settled(2);
+  assert.deepEqual(state?.reading?.settings, {...initial, breathing: 1});
+  assert.equal((await send('old', false, prior)).status, 'rejected');
+  assert.equal((await send('steady', false)).status, 'accepted');
+  await settled(3);
+  assert.deepEqual(state?.reading?.settings, initial);
+  assert.equal((await send('drift', true)).status, 'accepted');
+  await settled(4);
+  assert.equal(state?.uncertain, true);
+  assert.equal((await send('blocked', true)).status, 'rejected');
+  assert.deepEqual(sent, ['read', 'start', 'steady', 'drift']);
+  assert.deepEqual(host.failures, []);
+});

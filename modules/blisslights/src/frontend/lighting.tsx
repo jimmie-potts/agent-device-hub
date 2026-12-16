@@ -40,7 +40,7 @@ export function LightingEditor({settings, previous, disabled, apply}: Props): Re
     </div>
     <p role="status">{!cloud && !stars ? 'Keep at least one light on.' :
       known.stars === 0 ? 'Choose a star intensity to add stars.' :
-      !hasColor(known) ? 'Choose a color to add the nebula.' : 'Star color is fixed. Only Apply changes the lighting.'}</p>
+      !hasColor(known) ? 'Choose a color to add the nebula.' : 'Star color is fixed. Choose Apply to send this draft.'}</p>
     <button className="sky-lite-apply" disabled={!edited(settings, draft)} onClick={() => apply(draft)}>Apply</button>
   </fieldset>;
 }
