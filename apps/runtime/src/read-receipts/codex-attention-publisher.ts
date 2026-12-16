@@ -23,8 +23,11 @@ async function enroll(path: string): Promise<Enrollment | undefined> {
 
 /** One bounded FIFO per connection. Only observations can repeat, with the same message, trace and semantic identity. */
 export class CodexAttentionPublisher {
+  readonly enrollment: Promise<void>;
   readonly #report: (coverage: Coverage) => void;
   readonly #queue: CodexAttention[] = [];
+  // A degraded connection can still finish its own requests. Never take over a fallback hint mid-turn.
+  readonly #admitted = new Set<string>();
   #enrollment: Enrollment | undefined;
   #ready = false;
   #lost = false;
@@ -33,26 +36,40 @@ export class CodexAttentionPublisher {
 
   constructor(path: string, report: (coverage: Coverage) => void) {
     this.#report = report;
-    void enroll(path).then(enrollment => {
-      if (this.#closed) return;
+    this.enrollment = enroll(path).then(enrollment => {
+      if (this.#closed || this.#lost) return;
       if (!enrollment) {this.gap(); return;}
       this.#enrollment = enrollment;
-      this.#start();
     }, () => {this.gap();});
   }
 
-  initialized(): void {this.#ready = true; this.#start();}
+  initialized(): void {
+    // Never wait on file access in the native path or switch owners after the handshake.
+    if (!this.#enrollment || this.#lost) {this.gap(); return;}
+    this.#ready = true;
+    this.#start();
+  }
 
   gap(): void {
+    if (this.#lost) return;
     this.#lost = true;
     if (!this.#closed) this.#report('degraded');
   }
 
-  close(): void {this.#closed = true; this.#queue.length = 0;}
+  close(): void {this.#closed = true; this.#queue.length = 0; this.#admitted.clear();}
 
   accept(fact: CodexAttention): void {
     if (this.#closed || !this.#ready) return;
-    if (this.#queue.length >= 256) {this.gap(); return;}
+    const {event} = fact;
+    if (!('attention' in event) || event.attention.status !== 'known') return;
+    if (!this.#enrollment || this.#queue.length >= 256) {this.gap(); return;}
+    const {id} = event.attention;
+    if (event.kind === 'attention-resolved') {
+      if (!this.#admitted.delete(id)) return;
+    } else {
+      if (this.#lost) return;
+      this.#admitted.add(id);
+    }
     this.#queue.push(fact);
     this.#start();
   }
@@ -88,8 +105,9 @@ export class CodexAttentionPublisher {
           if (!this.#lost) this.#report('published');
           break;
         }
-        this.#report('degraded');
         if (!result.error.error.retryable) {this.gap(); break;}
+        // Retry still owns the observation. Yielding to hooks now would duplicate the next request.
+        if (!this.#lost) this.#report('observing');
         await delay(backoff, undefined, {ref: false});
       }
     }

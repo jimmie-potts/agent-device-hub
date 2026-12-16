@@ -35,19 +35,45 @@ for (const refusal of ['unavailable', 'forbidden', 'uncertain-result'] as const)
       endpoint: `http://127.0.0.1:${address.port}/api/monitor/v1/events`}), {mode: 0o600});
     const publisher = new CodexAttentionPublisher(path, state => {states.push(state);});
     context.after(() => {publisher.close();});
+    await publisher.enrollment;
     publisher.initialized();
+    await waitFor(() => states.includes('observing'));
     publisher.accept(fact('attention-approval'));
+    await waitFor(() => messages.length > 0);
+    if (refusal === 'unavailable') {
+      assert.equal(states.includes('degraded'), false, 'retry remains a single observed publication');
+    } else {
+      await waitFor(() => states.includes('degraded'));
+      const attention = {status: 'known', id: 'fallback'} as const;
+      for (const kind of ['attention-approval', 'attention-resolved'] as const) {
+        publisher.accept({...fact(kind), event: {kind, attention}});
+      }
+    }
     publisher.accept(fact('attention-resolved'));
     await waitFor(() => messages.at(-1)?.includes('attention-resolved') === true);
     assert.equal(messages[0]?.includes('attention-approval'), true);
-    assert.ok(states.includes('degraded'));
+
     if (refusal === 'unavailable') {
       await waitFor(() => states.at(-1) === 'published');
       assert.equal(messages.length, 3);
       assert.equal(messages[1], messages[0]);
     } else {
       assert.equal(messages.length, 2);
+      assert.equal(messages.some(text => text.includes('fallback')), false);
       assert.equal(states.at(-1), 'degraded');
     }
   });
 }
+
+it('a server initialized before enrollment cannot adopt the next hook wait halfway through routing', async context => {
+  const path = join(await stateDir(context), 'producer.json');
+  const source = {provider: 'codex', client: 'local', hostId: 'test', sourceId: 'hooks'};
+  await writeFile(path, JSON.stringify({source, token: 'x'.repeat(43), qualified: true, enabled: true,
+    endpoint: 'http://127.0.0.1:1/api/monitor/v1/events'}), {mode: 0o600});
+  const states: Coverage[] = [];
+  const publisher = new CodexAttentionPublisher(path, state => {states.push(state);});
+  context.after(() => {publisher.close();});
+  publisher.initialized();
+  await publisher.enrollment;
+  assert.deepEqual(states, ['degraded']);
+});

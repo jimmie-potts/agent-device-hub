@@ -9,7 +9,7 @@ const question = 'item/tool/requestUserInput';
 const resolution = 'serverRequest/resolved';
 const canary = 'PRIVATE_SYNTHETIC_TEXT';
 
-function fixture(name = 'Codex Desktop') {
+function fixture(name = 'Codex Desktop', capabilities: unknown = null) {
   const facts: Pick<LifecycleObservation, 'turn' | 'event' | 'observedAtMs'>[] = [];
   let now = 1000;
   const options = {now: () => now, bind: () => undefined, accept: () => {},
@@ -20,7 +20,7 @@ function fixture(name = 'Codex Desktop') {
     observer.observe(direction, data.subarray(0, 3));
     observer.observe(direction, data.subarray(3));
   };
-  send('client', {id: 1, method: 'initialize', params: {clientInfo: {name, version: 'test'}}});
+  send('client', {id: 1, method: 'initialize', params: {clientInfo: {name, version: 'test'}, capabilities}});
   send('server', {id: 1, result: {userAgent: 'test'}});
   const request = (id: string | number, method = command, other = {}) => send('server', {id, method,
     params: {threadId: 'thread', turnId: 'turn', itemId: 'item', command: canary, reason: canary, ...other}});
@@ -39,7 +39,7 @@ void test('a routed Desktop decision clears only its typed request after a long 
   f.send('client', {id: 1, result: {decision: 'decline'}});
   f.resolve('1');
   f.resolve('1');
-  assert.deepEqual(f.facts.map(fact => fact.event.kind), ['attention-approval', 'attention-approval', 'question-continuing', 'attention-resolved']);
+  assert.deepEqual(f.facts.map(fact => fact.event.kind), ['attention-approval', 'attention-approval', 'attention-input', 'attention-resolved']);
   const [a, b, c, answered] = f.ids();
   assert.ok(a !== undefined && b !== undefined && c !== undefined && a !== b && a !== c && b !== c);
   assert.equal(answered, b);
@@ -50,13 +50,13 @@ void test('a routed Desktop decision clears only its typed request after a long 
   assert.deepEqual(f.ids().slice(-2), [c, a]);
 });
 
-void test('automatic review, another client, nonblocking input and a missing turn never establish a human wait', () => {
+void test('automatic review, another client, an unknown blocking flag and a missing turn never establish a human wait', () => {
   const other = fixture('codex-tui');
   other.request(1);
   assert.deepEqual(other.facts, []);
   const f = fixture();
   f.send('server', {method: 'item/autoApprovalReview/started', params: {threadId: 'thread', turnId: 'turn', reviewId: 'r'}});
-  f.request(1, question, {isBlocking: false});
+  f.request(1, question, {isBlocking: 'false'});
   f.request(2, command, {turnId: null});
   assert.deepEqual(f.facts, []);
 });
@@ -108,4 +108,50 @@ void test('a malformed notification cannot stand in for a server resolution', ()
     f.send('server', {method: resolution, params: {threadId: 'thread', requestId: 3}, ...extra});
     assert.equal(f.facts.length, 1);
   }
+});
+
+void test('a normal reply during a large client upload cannot break a separate server request', () => {
+  const f = fixture();
+  f.request(6);
+  f.observer.observe('client', Buffer.from('{"id":2,"method":"turn/start","params":{"image":"' + 'a'.repeat(1024 * 1024)));
+  f.send('server', {id: 15, result: {thread: {}}});
+  f.observer.observe('client', Buffer.from('"}}\n'));
+  f.resolve(6);
+  assert.deepEqual(f.facts.map(fact => fact.event.kind), ['attention-approval', 'attention-resolved']);
+});
+
+void test('declining resolution notifications prevents taking over permission reporting', () => {
+  for (const value of [[resolution], ['unrelated', resolution], 'malformed']) {
+    const f = fixture('Codex Desktop', {optOutNotificationMethods: value});
+    f.request('prompt');
+    assert.equal(f.facts.length, 0);
+  }
+  const f = fixture('Codex Desktop', {optOutNotificationMethods: ['other']});
+  f.request('prompt');
+  assert.equal(f.facts.length, 1);
+});
+
+void test('routed questions, blocking input and MCP tool approvals use distinct evidence', () => {
+  const f = fixture();
+  f.request(1, question, {isBlocking: false});
+  f.request(2, question, {isBlocking: true});
+  f.request(3, question);
+  const marker = {codex_approval_kind: 'mcp_tool_call', token: canary};
+  for (const [i, params] of [{mode: 'form', _meta: marker}, {mode: 'url', _meta: marker},
+    {mode: 'form', _meta: {codex_approval_kind: 'other'}}].entries()) f.request(i + 4, 'mcpServer/elicitation/request', params);
+  assert.deepEqual(f.facts.map(fact => fact.event.kind), ['question-continuing', 'attention-input', 'attention-approval', 'attention-input', 'attention-input']);
+  assert.equal(JSON.stringify(f.facts).includes(canary), false);
+});
+
+void test('overlapping initialization attempts cannot replace an already used request table', () => {
+  const events: string[] = [];
+  const observer = new CodexReadObserver({bind: () => undefined, accept: () => {}, onAttention: f => {events.push(f.event.kind);}});
+  const send = (side: 'client' | 'server', msg: object) => {observer.observe(side, Buffer.from(JSON.stringify(msg) + '\n'));};
+  for (const id of [1, 2]) send('client', {id, method: 'initialize', params: {clientInfo: {name: 'Codex Desktop'}}});
+  for (const id of [1, 2]) {
+    send('server', {id, result: {}});
+    send('server', {id: 7, method: command, params: {threadId: 'thread', turnId: 'turn-' + String(id)}});
+  }
+  send('server', {method: resolution, params: {threadId: 'thread', requestId: 7}});
+  assert.deepEqual(events, []);
 });

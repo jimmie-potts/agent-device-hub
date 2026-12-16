@@ -27,15 +27,18 @@ node /reviewed/release/apps/runtime/bin/codex-with-read.mjs /Applications/ChatGP
 Use a coordinated cold start. A running singleton can keep its old connection.
 The launcher never changes a permission policy. The read credential grants no
 lifecycle coverage. The observer checks the private loopback lifecycle producer
-at startup and requires a matching Desktop initialization. Only then can the
-server it launched yield its anonymous PermissionRequest hint. The hook checks
+before Desktop initialization finishes. If the client opts out of resolution
+notifications or enrollment finishes late, hooks keep reporting. Only a
+connection that passes both checks can yield its pre-routing hint. The hook checks
 the selected path and verifies the live observer and direct child within its
 existing deadline. A nested CLI, different producer, failed check or degraded
 observer retains the hook fallback. All other hook events continue normally.
 
 Check the public session record with two overlapping disposable requests.
-Command, file and permission approvals, blocking questions and MCP input
-requests with a thread and turn each get a distinct opaque ID. An automatic
+Command, file, permission and marked MCP tool approvals each get a distinct
+opaque ID. A blocking question or other MCP elicitation with a thread and
+turn requests input. An explicitly nonblocking question can coexist with
+ongoing work. A question without a blocking flag stays unclassified. An automatic
 review produces no human wait. After escalation, expect a wait only when the
 server routes a request. After answering one, check that only its matching
 wait disappeared, even on denial. `serverRequest/resolved` establishes that
@@ -48,7 +51,11 @@ snapshot can invalidate a read without losing a decision. An unreadable
 envelope, oversized server request, reused ID or lost connection can leave a
 wait visible. The observer queues up to 256 observations in memory and retries
 transient SDK failures in order for up to 30 seconds from observation with
-the same message and trace. It never delays native shutdown for delivery.
+the same message and trace. While retrying, it remains the only producer for
+routed waits. If delivery fails permanently, becomes uncertain or exhausts
+the retry budget, new requests return to hooks until relaunch. The observer
+can still forward matching resolutions for requests it already admitted on
+an intact stream. It never delays native shutdown for delivery.
 
 If coverage degrades, check the selected producer and runtime before a
 coordinated relaunch. A fresh connection cannot reconstruct missed decisions.

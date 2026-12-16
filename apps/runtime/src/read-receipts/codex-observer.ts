@@ -40,6 +40,7 @@ export class CodexReadObserver {
   #clientEnvelope: OversizedClientEnvelope | undefined;
   #serverEnvelope: OversizedClientEnvelope | undefined;
   #closed = false;
+  #initializing = false;
   #initialized = false;
   #requests: CodexRequests | undefined;
   #gap = false;
@@ -147,6 +148,7 @@ export class CodexReadObserver {
   }
 
   #serverRequest(raw: Record<string, unknown>, now: number): void {
+    if (!('method' in raw)) return; // An ordinary reply can overlap a large client upload.
     if (this.#requests?.observe(raw, fields(raw.params) ? raw.params : {}, now) === false) this.#lostCoverage();
   }
 
@@ -183,7 +185,12 @@ export class CodexReadObserver {
 
   #request(key: string, method: string, params: Record<string, unknown>, now: number): void {
     if (method === 'initialize') {
-      if (this.#initialized || !fields(params.clientInfo) || params.clientInfo.name !== 'Codex Desktop') {this.close(); return;}
+      if (this.#initializing || this.#initialized || !fields(params.clientInfo) || params.clientInfo.name !== 'Codex Desktop') {this.close(); return;}
+      this.#initializing = true;
+      const capabilities = params.capabilities;
+      const omitted = fields(capabilities) ? capabilities.optOutNotificationMethods : undefined;
+      if ((capabilities != null && !fields(capabilities)) || (omitted != null && (!Array.isArray(omitted) ||
+        omitted.some(method => typeof method !== 'string' || method === 'serverRequest/resolved')))) this.#lostCoverage();
       this.#track(key, {kind: 'initialize', at: now}); return;
     }
     if (!this.#initialized || !token(params.threadId)) return;
@@ -216,7 +223,7 @@ export class CodexReadObserver {
 
   #response(pending: Pending, result: Record<string, unknown>, now: number): void {
     if (pending.kind === 'initialize') {
-      this.#initialized = true;
+      this.#initializing = false; this.#initialized = true;
       if (!this.#gap && this.#options.onAttention !== undefined) {
         this.#requests = new CodexRequests(this.#options.onAttention);
         this.#options.onReady?.();

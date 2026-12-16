@@ -122,7 +122,9 @@ export async function captureMacCodex(t: CaptureContext): Promise<void> {
   await show(working, 'Synthetic turn started: observe Working');
   await t.expect('dashboard card renders the active shared local turn as Working', async () => await working.innerText() === 'Working' && await working.isVisible());
   // The selected native connection is synthetic. The publisher, gateway, owner and cards are real.
-  const publisher = new CodexAttentionPublisher(producer, () => {});
+  let observing = false;
+  const publisher = new CodexAttentionPublisher(producer, state => {observing = state === 'observing';});
+  await publisher.enrollment;
   const observer = new CodexReadObserver({bind: () => undefined, accept: () => {},
     onReady: () => {publisher.initialized();}, onAttention: fact => {publisher.accept(fact);}, onGap: () => {publisher.gap();}});
   const frame = (direction: 'client' | 'server', message: object) => {observer.observe(direction, Buffer.from(JSON.stringify(message) + '\n'));};
@@ -131,6 +133,7 @@ export async function captureMacCodex(t: CaptureContext): Promise<void> {
   try {
     frame('client', {id: 1, method: 'initialize', params: {clientInfo: {name: 'Codex Desktop'}}});
     frame('server', {id: 1, result: {userAgent: 'synthetic'}});
+    await t.expect('the synthetic Desktop and lifecycle producer are enrolled', () => until(() => Promise.resolve(observing)));
     const threadId = raw.session_id, turnId = raw.turn_id;
     await label('Demo · Two approval requests arrive together');
     for (const id of [1, '1']) frame('server', {id, method: 'item/commandExecution/requestApproval',

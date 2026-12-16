@@ -14,8 +14,14 @@ function routed(method: string, params: Record<string, unknown>) {
     case 'item/commandExecution/requestApproval':
     case 'item/fileChange/requestApproval':
     case 'item/permissions/requestApproval': return 'attention-approval';
-    case 'item/tool/requestUserInput': return params.isBlocking === true ? 'question-continuing' : undefined;
-    case 'mcpServer/elicitation/request': return 'attention-input';
+    case 'item/tool/requestUserInput':
+      return params.isBlocking === true ? 'attention-input' : params.isBlocking === false ? 'question-continuing' : undefined;
+    case 'mcpServer/elicitation/request': {
+      const meta = params._meta;
+      const approval = params.mode === 'form' && typeof meta === 'object' && meta !== null &&
+        'codex_approval_kind' in meta && meta.codex_approval_kind === 'mcp_tool_call';
+      return approval ? 'attention-approval' : 'attention-input';
+    }
     default: return undefined;
   }
 }
@@ -52,7 +58,7 @@ export class CodexRequests {
     if (kind === undefined) return true;
     const {threadId: sessionId, turnId} = params;
     // MCP may elicit outside any turn. Reserve its RPC ID but never assign it to the current turn.
-    if (kind === 'attention-input' && turnId === null) return true;
+    if (raw.method === 'mcpServer/elicitation/request' && turnId === null) return true;
     if (!identifier(sessionId) || !identifier(turnId) || this.#pending.size >= 128) return false;
     // The original RPC ID never leaves this connection. A fresh ID also protects restarted servers from late answers.
     const target: Target = {sessionId, turn: {status: 'known', id: turnId}, attention: {status: 'known', id: randomUUID()}};
