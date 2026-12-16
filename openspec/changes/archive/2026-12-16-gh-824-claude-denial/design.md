@@ -23,21 +23,31 @@ Skip enrichment on this new input even with versioned producers. No transcript
 or path lookup is needed to end a wait. Reuse the existing SDK publication,
 trace and bounded fail-open hook. No wire or storage migration is needed.
 
-Claude Stop and denial identify a closed prompt, even if a different turn
-is active. A late approval can have a different observation key, and receipt
-time cannot order the prompts. Keep up to 256 distinct closed prompt IDs in
-the same private session transaction as the interruption or stop. This list
-is independent of retry keys and superseded turns. Retiring the active turn
-instead would also suppress its legitimate SessionEnd. An older row has no
-list, so it starts empty. No public record gains this field.
+A [Stop hook can block completion](https://code.claude.com/docs/en/hooks#stop-decision-control).
+Claude can then ask for permission again on the same prompt ID. The first
+Stop clears the approval it finds. A later request stays visible even if
+its timestamp precedes the Stop. A further Stop may be a duplicate. It can
+update metadata but cannot clear that request or publish a second finish.
+A turn-ending denial still clears the matching unidentified wait.
 
-While the selected prompt works or waits, an unordered terminal event for
-another prompt can clear that prompt's unidentified wait without changing
-the active prompt's work or metadata. After a finished turn, a Stop whose
-start was lost still leaves both notices.
-Only an actual terminal event closes the prompt. A tool result can precede
-further requests on that turn. The existing rules for identified waits,
-questions, children and ordered streams still apply.
+During active work a Stop for another prompt can clear that other prompt's
+unidentified wait without changing the selected work or publishing a finish.
+If the next prompt's start was lost after work finished, a first Stop for
+that different prompt still leaves both notices.
+
+Keep up to 256 distinct root Claude prompt IDs privately with the reason
+for remembering each. Both a denial and a Stop for an unselected prompt
+protect against delayed starts and repeated Stops. Only a denial blocks
+further unidentified approvals. A denial replaces an earlier Stop marker.
+The core commits the marker with the wait change. Older rows start empty.
+
+These markers cannot establish which prompt came first. SessionEnd
+still retires the session and children unless the existing retired-turn
+or ordering evidence rejects it. Copy the remembered IDs into the bounded
+retirement guard so late starts cannot displace a resumed session's work.
+Keep the current and ending turns, held attention and notices ahead of
+the replay IDs at capacity. The rules for identified waits, generic
+questions, child work and ordered streams stay unchanged.
 
 ## Risks / Trade-offs
 

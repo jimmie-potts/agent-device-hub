@@ -13,3 +13,9 @@
 - [x] 3.1 Reproduce approval resurrection and the loss of another turn's live wait in failing store tests.
 - [x] 3.2 Guard only proven closed prompts and verify privacy, restart, bounds, other sessions, identified requests and Codex controls.
 - [x] 3.3 Run focused checks, runtime validation and a disposable denial exercise with a delayed request.
+
+## 4. Same-prompt continuation and retirement
+
+- [x] 4.1 Reproduce blocked Stop followed by another permission, delayed Stop replay and a delayed start after session reuse.
+- [x] 4.2 Restrict closed prompts to denials. Keep continued requests visible and verify that repeated Stops cannot clear them or publish another finish.
+- [x] 4.3 Exercise retirement and restart through all supported SessionEnd shapes. Verify bounds, publication and unaffected sessions.

@@ -498,7 +498,9 @@ To try the agent hooks (#926) as a client would, start the `agent-hooks` scenari
 script with the run's producer file through a session: a start, a prompt, a permission dialog and the tool that ends it,
 and the turn's end. A second session denies a permission request. The feed must clear its wait without a new
 prompt or a finished notice, keep it clear after a delayed permission request and preserve the first
-session's notice. The step also checks that the session
+session's notice. A third session emits Stop and then asks for permission on that same prompt.
+The approval must appear and clear on denial with only the original Stop notice.
+The step also checks that the session
 appears, the approval prompt is raised and cleared, the producer's
 credential may not command or read, and a hook that runs while the supervisor holds the runtime stopped exits 0 quietly
 within its budget, its observation lost, before the next hook reaches the restarted runtime.

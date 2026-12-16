@@ -162,15 +162,19 @@ normal interruption metadata. It skips transcript and title lookup, makes no
 permission decision and does not claim completion. A restart cannot supply a
 missing denial.
 
-An accepted Stop or denial closes the known prompt. A delayed hook for that
-prompt can have a different receipt time. While the core remembers the closure,
-an unordered start or approval without a request ID cannot reopen it. A tool
-result alone leaves the prompt open for another request. The rule applies
-only to root Claude prompts.
+A turn-ending denial closes the known root prompt. While the core remembers
+it, a delayed start or approval without a request ID cannot reopen the wait.
+A tool result or [Stop](https://code.claude.com/docs/en/hooks#stop-decision-control)
+can precede another request on that same prompt. In particular, another hook
+can block completion. The first Stop clears the unidentified wait it finds.
+A new request stays visible even if another Stop arrives. The second Stop
+could be a duplicate. A matching denial still clears the unidentified wait.
 
 [Hub #824](https://github.com/jimmie-potts/agent-device-hub/issues/824)
 checked the Mac executables on 2026-12-16. The CLI reported 2.1.292 and
-Desktop's bundled Code reported 2.1.345. These are version checks only. For
+Desktop's bundled Code reported 2.1.345. A [disposable SDK host](https://github.com/jimmie-potts/agent-device-hub/issues/824#issuecomment-7789076246)
+confirmed matching prompt IDs on turn-ending denials with that executable.
+The Desktop UI and installed delivery need separate verification. For
 installed qualification, check the version of each client that shares the
 settings file before enabling a single Interrupt entry. In an authorized
 throwaway session have the owner deny a card that ends the turn. Verify that

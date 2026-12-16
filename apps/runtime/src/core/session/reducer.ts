@@ -64,7 +64,14 @@ function retire(session: StoredSession, turn: KnownId): void {
 }
 
 function isClosedClaudePrompt(session: StoredSession, turn: KnownId): boolean {
-  return session.identity.provider === 'claude' && turn.status === 'known' && session.closedClaudePrompts?.includes(turn.id) === true;
+  return session.identity.provider === 'claude' && turn.status === 'known' &&
+    session.claudePromptEnds?.some(end => end.id === turn.id && end.kind === 'denial') === true;
+}
+
+/** A denial after a blocked Stop replaces the Stop marker. Neither proves an order relative to another prompt. */
+function rememberClaudeEnd(session: StoredSession, id: string, kind: 'denial' | 'unselected-stop'): void {
+  const others = (session.claudePromptEnds ?? []).filter(end => end.id !== id);
+  session.claudePromptEnds = [...others, {id, kind}].slice(-SESSION_LIMITS.retiredTurns);
 }
 
 /** A newer turn proves that an approval without a request ID on a retired turn was answered. */
@@ -255,10 +262,13 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   // Claude may run the denial hook before an earlier request or start arrives. Only a root prompt can close.
   const claudePrompt = session.identity.provider === 'claude' && order.status === 'unknown' && turn.status === 'known' &&
     observation.parent.status !== 'known' && session.parent.status !== 'known';
-  if (claudePrompt && isClosedClaudePrompt(session, turn) &&
-    (event.kind === 'turn-started' || event.kind === 'attention-approval' && event.attention.status === 'unknown')) {
+  // A Stop hook can block completion. A later permission can be real, even if the prompt ID did not change.
+  if (claudePrompt && isClosedClaudePrompt(session, turn) && event.kind === 'attention-approval' && event.attention.status === 'unknown') {
     return {outcome: 'stale', fresh: false};
   }
+  // A delayed start cannot replace live work. A repeated Stop cannot clear a continued wait or create another notice.
+  if (claudePrompt && (event.kind === 'turn-started' || event.kind === 'turn-ended') &&
+    session.claudePromptEnds?.some(end => end.id === turn.id) === true) return {outcome: 'stale', fresh: false};
   const completed = turn.status === 'known' && session.notices.some(notice => sameTurn(notice.turn, turn));
   if (order.status === 'unknown' && eventDimension === 'activity') {
     if (completed && event.kind === 'turn-ended') return sameTurn(session.turn, turn) ? repeatedActivity() : {outcome: 'duplicate', fresh: false};
@@ -273,10 +283,8 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   const floor = order.status === 'known' && watermark === undefined ? session.watermarks.find(item => item.dimension === WATERMARK_FLOOR && item.epoch === order.epoch) : undefined;
   if (order.status === 'known' && floor !== undefined && order.sequence <= floor.sequence) return {outcome: 'stale', fresh: false};
   const claudeEnd = claudePrompt && (event.kind === 'turn-ended' || event.kind === 'turn-interrupted');
-  const newlyClosed = claudeEnd && !isClosedClaudePrompt(session, turn);
-  if (newlyClosed) {
-    session.closedClaudePrompts = [...(session.closedClaudePrompts ?? []), turn.id].slice(-SESSION_LIMITS.retiredTurns);
-  }
+  const newlyClosed = claudePrompt && event.kind === 'turn-interrupted' && !isClosedClaudePrompt(session, turn);
+  if (newlyClosed) rememberClaudeEnd(session, turn.id, 'denial');
   const orderedActivity = eventDimension === 'activity' && watermark !== undefined;
   const bestEffort = order.status === 'unknown' && !session.watermarks.some(item => item.dimension === 'activity') && session.ordering.status === 'unknown';
   const selectedStart = bestEffort && event.kind === 'turn-started' && turn.status === 'known';
@@ -293,11 +301,12 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     const live = session.activity === 'active' || session.attention.some(item => sameTurn(item.turn, session.turn));
     if (claudeEnd && live || event.kind === 'turn-interrupted' && order.status === 'unknown') {
       // An unseen Stop at the notice limit is still refused (#2021). No private guard commits on refusal.
-      if (event.kind === 'turn-ended' && session.notices.length >= SESSION_LIMITS.notices) {
-        return {outcome: 'ambiguous', fresh: false, capacity: true};
+      if (event.kind === 'turn-ended') {
+        if (session.notices.length >= SESSION_LIMITS.notices) return {outcome: 'ambiguous', fresh: false, capacity: true};
+        rememberClaudeEnd(session, turn.id, 'unselected-stop');
       }
       forgetTurnApprovals(session, turn);
-      if (!newlyClosed && session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
+      if (event.kind !== 'turn-ended' && !newlyClosed && session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
       remember();
       return {session, outcome: 'applied', fresh: false, ...(claudeEnd ? {attentionOnly: true} : {})};
     }

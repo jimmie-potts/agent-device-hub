@@ -9,7 +9,8 @@ the shared session can keep asking for approval until the next prompt
 
 - Admit a Claude denial that ended a root turn when the hook identifies its session and prompt.
 - Send only the existing interruption observation. Keep approvals visible if that evidence is missing.
-- Remember the last 256 closed Claude prompts per session so a delayed request or start cannot revive them.
+- Remember denials and unselected Stops privately so delayed starts cannot displace live work.
+- Keep a possible continuation after Stop visible until stronger evidence arrives.
 - Exercise the hook, shared session owner and readers with a denial that arrives after a newer prompt.
 
 ## Capabilities

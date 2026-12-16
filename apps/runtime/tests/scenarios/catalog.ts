@@ -792,6 +792,8 @@ const hookedSession = (h: Harness): Session30Record | undefined => session(h, HO
 const denialSession = 'hook-denial';
 const denialSessionId = sessionEntityId({...HOOKED_IDENTITY, sessionId: denialSession});
 const denialTurn = {session_id: denialSession, prompt_id: 'denied-turn'};
+const continuedTurn = {session_id: 'hook-continued', prompt_id: 'same-prompt'};
+const continuedSessionId = sessionEntityId({...HOOKED_IDENTITY, sessionId: continuedTurn.session_id});
 const hookRestartSyncs = new WeakMap<Harness, number>();
 
 /**
@@ -846,6 +848,20 @@ const agentHooks: Scenario = {
         `pending ${show(row?.attention.items)}, notices ${show(row?.outcome.notices)}`;
     }),
     hooked('a delayed approval arrives for the denied prompt', claudeHook('PermissionRequest', {...denialTurn, tool_name: 'Bash'})),
+    hooked('a third prompt starts', claudeHook('UserPromptSubmit', continuedTurn)),
+    hooked('the third prompt emits Stop before a continuation', claudeHook('Stop', continuedTurn)),
+    hooked('a permission opens on that same prompt', claudeHook('PermissionRequest', {...continuedTurn, tool_name: 'Bash'})),
+    expect('the continued prompt keeps its approval visible', h => {
+      const row = session(h, continuedSessionId);
+      return (row?.attention.items.length === 1 && row.attention.items[0]?.kind === 'approval' && row.outcome.notices.length === 1) ||
+        `pending ${show(row?.attention.items)}, notices ${show(row?.outcome.notices)}`;
+    }),
+    hooked('the continued prompt ends in a denial', claudeHook('Interrupt', {...continuedTurn, reason: 'permission_denied', source: 'user'})),
+    expect('the denial clears the continued wait without another finish', h => {
+      const row = session(h, continuedSessionId);
+      return (row?.attention.items.length === 0 && row.outcome.notices.length === 1) ||
+        `pending ${show(row?.attention.items)}, notices ${show(row?.outcome.notices)}`;
+    }),
     act('remember the reader sync before stopping the runtime', h => {hookRestartSyncs.set(h, h.reader.syncs('session'));}),
     hooked('a hook while the runtime is stopped exits quietly within its budget', claudeHook('UserPromptSubmit', {prompt_id: 'prompt-2'}), {runtime: 'stopped'}),
     // The remote reader may still be in its existing backoff (up to 5 s), then needs its sync budget (5 s).

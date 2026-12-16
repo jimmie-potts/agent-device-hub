@@ -38,12 +38,15 @@ export function oldEnd(observation: LifecycleObservation, session: StoredSession
 /** The guard a retired session leaves: its turns, keys and orders, with the end's own when the end is this session's. */
 export function rememberRetirement(session: StoredSession, old: RetirementGuard | undefined, atMs: number, end?: LifecycleObservation): RetirementGuard {
   const ownEnd = end !== undefined && entityOf(end.identity) === session.id;
-  const turns = [...session.retiredTurns, ...[session.turn, ...session.notices.map(notice => notice.turn), ...session.attention.map(item => item.turn),
-    ...(ownEnd ? [end.turn] : [])].flatMap(turn => turn.status === 'known' ? [turn.id] : [])];
+  const turns = [...(old?.turns ?? []), ...session.retiredTurns, ...(session.claudePromptEnds ?? []).map(item => item.id),
+    ...[session.turn, ...session.notices.map(notice => notice.turn), ...session.attention.map(item => item.turn),
+      ...(ownEnd ? [end.turn] : [])].flatMap(turn => turn.status === 'known' ? [turn.id] : [])];
   const endOrder = ownEnd && end.ordering.status === 'known' ? [{epoch: end.ordering.epoch, sequence: end.ordering.sequence}] : [];
   return {
     id: session.id, identity: structuredClone(session.identity), atMs,
-    turns: recent([...(old?.turns ?? []), ...turns], SESSION_LIMITS.retiredTurns),
+    // A Claude prompt may also be an older replay marker. Its last position protects the current and ending turns.
+    turns: session.claudePromptEnds === undefined ? recent(turns, SESSION_LIMITS.retiredTurns) :
+      [...new Set(turns.reverse())].slice(0, SESSION_LIMITS.retiredTurns).reverse(),
     keys: recent([...(old?.keys ?? []), ...session.seen.map(entry => entry.key), ...(ownEnd ? [semanticKey(end)] : [])], SESSION_LIMITS.seen),
     ordering: orders([...(old?.ordering ?? []), ...sessionOrders(session), ...endOrder]),
   };

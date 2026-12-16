@@ -215,7 +215,7 @@ function noticeOf(before: StoredSession['notices'], after: StoredSession['notice
 }
 
 /** The occurrences one observation's change publishes: attention raised and cleared, then the turn's end. */
-function occurrencesOf(observation: LifecycleObservation, before: StoredSession | undefined, after: StoredSession, attentionOnly = false): Occurrence[] {
+function occurrencesOf(observation: LifecycleObservation, before: StoredSession | undefined, after: StoredSession, fresh: boolean): Occurrence[] {
   const base = observed(observation, after);
   const kind = observation.event.kind;
   const occurrences: Occurrence[] = [];
@@ -223,7 +223,9 @@ function occurrencesOf(observation: LifecycleObservation, before: StoredSession 
   for (const attention of attentionAdded(after.attention, before?.attention ?? [])) {
     occurrences.push({family: 'attention-cleared', data: {...base, attention, cause: causeOf(kind, attention, observation.turn)}});
   }
-  if (kind === 'turn-ended' && !attentionOnly) {
+  // A repeated Claude Stop can still update metadata. Only the original Stop can publish a finish.
+  const repeated = !fresh && observation.identity.provider === 'claude' && observation.ordering.status === 'unknown';
+  if (kind === 'turn-ended' && !repeated) {
     const noticeId = noticeOf(before?.notices ?? [], after.notices, observation.turn);
     occurrences.push({family: 'turn-ended', data: {...base, ...(noticeId === undefined ? {} : {noticeId})}});
   }
@@ -266,7 +268,7 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   if (session === undefined) return empty(state, reduced.outcome);
   const outcome = reduced.outcome === 'ambiguous' ? 'ambiguous' : 'applied';
   // A terminal hook naming an unselected Claude prompt can only change its own waits and private guard.
-  if (reduced.attentionOnly === true) return changedOne(state, session, outcome, occurrencesOf(observation, previous, session, true));
+  if (reduced.attentionOnly === true) return changedOne(state, session, outcome, occurrencesOf(observation, previous, session, reduced.fresh));
   let displaced: {removed: TransitionResult['removed']; guards: readonly RetirementGuard[]} | undefined;
   if (full) {
     // Hub #807: subagent records must not crowd a new root task out for a day. Only an observation that creates a root
@@ -283,7 +285,7 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   else session.hostSessionId = observation.hostSessionId;
   if (previous !== undefined) keepReceipt(previous, session, kind === 'read-observed');
   confirm(previous, session, observation, reduced.fresh, context.startedAtMs);
-  return changedOne(state, session, outcome, occurrencesOf(observation, previous, session), displaced ?? {});
+  return changedOne(state, session, outcome, occurrencesOf(observation, previous, session, reduced.fresh), displaced ?? {});
 }
 
 /** The producer's own instant of an observation: the earlier of when it observed the event and when the event occurred. */
