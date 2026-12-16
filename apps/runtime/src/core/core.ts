@@ -369,7 +369,22 @@ class Core {
   readonly #art: ArtPart;
   setMusicCaptureRetirement(retire: () => void): void {this.#music.setRetirement(retire);}
   get automation(): AutomationControls {return this.#automation.controls;}
-  setAutomationDevices(devices:readonly AutomationDevice[]):Promise<void> {return this.#automation.setDevices(devices);}
+  #pendingDevices: readonly AutomationDevice[] | undefined;
+  async setAutomationDevices(devices: readonly AutomationDevice[]): Promise<void> {
+    // Admission can finish while a full store is backing off. Publish the
+    // verified targets only once their transaction can commit.
+    if (!this.#store.isOpen) {
+      this.#pendingDevices = devices;
+      return;
+    }
+    try {
+      await this.#automation.setDevices(devices);
+    } catch (error) {
+      if (this.#store.takeFailure() !== 'full') throw error;
+      this.#pendingDevices = devices;
+      this.#storeFailed('capacity');
+    }
+  }
   setArtCatalog(read: ArtCatalogRead): void {this.#automation.setArtCatalog(read);}
   readonly #mode: ModePart;
   readonly #music: MusicCapturePart;
@@ -560,30 +575,33 @@ class Core {
           if (this.#store.takeFailure() !== 'full') throw error;
           this.#storeFailed('capacity');
         }
-        // A stop that came meanwhile closes the store; whatever waits on `ready` finds the core stopped.
-        if (this.#stopped) {
-          this.#opened();
-          return;
-        }
-        // The start transaction marks running work unconfirmed (#1865 step 8), and the records say so at once. If the
-        // store refuses, syncs answer `unavailable` until a later refresh succeeds.
-        await this.#refresh();
-        // What a crash kept from going out goes out now, with its stored `id` and `time`.
-        await this.#store.republish().catch(() => {
-          // Whatever was not sent stays stored, and goes out with the next commit.
-        });
-        this.#opened();
-        await this.#music.recover();
-        await this.#lighting.recover();
-        this.#schedule();
-        // Every action still pending after a restart waits for its deadline, never to be sent again.
-        this.#tracker.resume();
+        // Let handlers reach the retry path even if the first open ran out
+        // of space. Recovery needs the store, so it waits for a successful open.
+        if (this.#stopped || !this.#store.isOpen) this.#opened();
+        else await this.#recoverStore();
       } catch (error) {
         this.#failed(error);
         throw error;
       }
     })();
     return this.#starting;
+  }
+
+  /** Once per successful open, including an open after capacity backoff. */
+  async #recoverStore(): Promise<void> {
+    // The start transaction marks running work unconfirmed (#1865 step 8), and the records say so at once. If the
+    // store refuses, syncs answer `unavailable` until a later refresh succeeds.
+    await this.#refresh();
+    // What a crash kept from going out goes out now, with its stored `id` and `time`.
+    await this.#store.republish().catch(() => {
+      // Whatever was not sent stays stored, and goes out with the next commit.
+    });
+    this.#opened();
+    await this.#music.recover();
+    await this.#lighting.recover();
+    this.#schedule();
+    // Every action still pending after a restart waits for its deadline, never to be sent again.
+    this.#tracker.resume();
   }
 
   async stop(): Promise<void> {
@@ -617,30 +635,33 @@ class Core {
     this.#degraded(code);
   }
 
-  /**
-   * Why the store is not open, or undefined when it is. A store that could not open, as at a first start on a full disk,
-   * is opened again once its backoff allows; opening writes nothing unless the one-time reset applies, and if it fails,
-   * the core stays up and tries again after a capped backoff.
-   */
+  /** Retry a failed open or initial target publication after the core's capped backoff. */
   async #ensureStore(): Promise<Refusal | undefined> {
-    // An open store first commits its pending start transaction (#1865 step 8), so callers read records as they stand.
-    if (this.#store.isOpen) {
-      if (await this.#store.settle()) return undefined;
-      const code = this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable';
-      this.#degraded(code);
-      return {code, detail: code === 'capacity' ? 'the core store is full' : 'the core is not taking changes now'};
+    if (!this.#store.isOpen || this.#pendingDevices !== undefined) {
+      const refusal = (): Refusal => ({code: this.#storeDown, detail: this.#storeDown === 'capacity' ? 'the core store is full' : 'the core is not taking changes now'});
+      if (!this.#reopen.ready(this.#clock.now())) return refusal();
+      try {
+        if (!this.#store.isOpen) {
+          await this.#store.open();
+          if (this.#stopped || !this.#store.isOpen) return refusal();
+          await this.#recoverStore();
+        }
+        if (this.#pendingDevices !== undefined) {
+          await this.#automation.setDevices(this.#pendingDevices);
+          this.#pendingDevices = undefined;
+        }
+        this.#reopen.reset();
+      } catch {
+        this.#storeFailed(this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable');
+        this.#log.debug('operation.failed', {'bunny.operation': 'storage', 'bunny.outcome': 'unavailable', 'bunny.code': this.#storeDown});
+        return refusal();
+      }
     }
-    const refusal = (): Refusal => ({code: this.#storeDown, detail: this.#storeDown === 'capacity' ? 'the core store is full' : 'the core is not taking changes now'});
-    if (!this.#reopen.ready(this.#clock.now())) return refusal();
-    try {
-      await this.#store.open();
-      this.#reopen.reset();
-    } catch {
-      this.#storeFailed(this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable');
-      this.#log.debug('operation.failed', {'bunny.operation': 'storage', 'bunny.outcome': 'unavailable', 'bunny.code': this.#storeDown});
-      return refusal();
-    }
-    return this.#store.isOpen ? undefined : refusal();
+    // A failed start transaction still has to settle before the next session change.
+    if (await this.#store.settle()) return undefined;
+    const code = this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable';
+    this.#degraded(code);
+    return {code, detail: code === 'capacity' ? 'the core store is full' : 'the core is not taking changes now'};
   }
 
   /**

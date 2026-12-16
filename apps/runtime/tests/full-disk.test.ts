@@ -52,6 +52,9 @@ for (const version of ['current', 'prior']) it(`a full disk at startup with a ${
     'restarted after a clean stop on a full disk, the core opens its database, runs, refuses intake with capacity and syncs with unavailable');
   assert.deepEqual(steps.get('first-start-full-disk'), {step: 'first-start-full-disk', core: 'running', taken: ['rejected/capacity'], sync: 'unavailable'},
     'started for the first time on a full disk, the core runs, refuses intake with capacity and syncs with unavailable');
+  if (version === 'prior') {
+    assert.deepEqual(steps.get('recovered'), {step: 'recovered', action: 'uncertain', commands: 1, targets: 1});
+  }
   assert.deepEqual(steps.get('room-again'), {
     step: 'room-again',
     restarted: {core: 'running', taken: ['rejected/capacity', 'accepted'], sync: 'synced'},
