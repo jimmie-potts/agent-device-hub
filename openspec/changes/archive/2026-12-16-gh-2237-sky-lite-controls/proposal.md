@@ -18,4 +18,4 @@ The operator wants to adjust the reported Sky Lite motor level during ordinary u
 
 ## Impact
 
-#2237 and #2234 share the browser gateway, module, writer, simulator and operator page. No new device, storage table or production power command.
+#2237 and #2234 share the browser gateway, module, writer, simulator and operator page. Only the shipped simulator adds a table to retain its settings and power across restarts. Production storage and Bluetooth power support are unchanged.
