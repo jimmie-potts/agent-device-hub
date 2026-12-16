@@ -2691,7 +2691,11 @@ The core uses [history indexes](UPGRADE.md#history-read-indexes) and
 yields between batches of up to 1,024 candidate keys. An interrupted
 search or one still scanning after its four-second budget returns
 `unavailable` without a partial result. The row limit does not bound
-the size in bytes. `core_inbox` still returns the whole inbox.
+the size in bytes. `core_inbox` still returns the whole inbox. Until the
+store opens successfully, these reads return `unavailable`. Only an open
+store can report an empty inbox or history page. Notice acknowledgments,
+Dismiss and Send again also refuse with `unavailable` during this period.
+The core does not replay those requests after recovery.
 
 The answer is `{schema: 'history/2.0', rows}` and, since #1773, the optional
 `open`: for each entity with a change row in `rows`, the span its next row

@@ -75,7 +75,8 @@ export interface CoreHandle {
   readonly sdk: Sdk;
   readonly log: Logger;
   readonly clock: Clock;
-  /** Resolves once the core's store is open. */
+  /** The initial open attempt has finished. Storage may still be backing off
+   * after a capacity failure. A transaction then refuses with unavailable. */
   readonly ready: Promise<void>;
   /** How the core took a message with this `(source, id)` before: `new`, an exact `duplicate`, or a `conflict`. */
   received(message: Message<unknown>): 'new' | 'duplicate' | 'conflict';
@@ -432,7 +433,7 @@ class Core {
     this.#automation = new AutomationPart(context.scheduler, context.signal, artScheduleChoice, holdsAutomationSecret);
     this.#art = new ArtPart((authorization,target,compositionId)=>this.#automation.authorizeAmbient(authorization,target,compositionId));
     // The core's own `operation` family (Hub #922) comes first, then the parts later stories add.
-    this.#inbox = new InboxRecords((action, handle) => this.#tracker.dispatchFromInbox(action, handle));
+    this.#inbox = new InboxRecords((action, handle) => this.#tracker.dispatchFromInbox(action, handle), () => this.#storeAvailable);
     this.#mode = new ModePart({
       admit: command => this.#tracker.admitOperator(command),
       complete: (tx, command, result) => this.#tracker.completeCore(tx, command, result),
@@ -851,19 +852,22 @@ class Core {
   async #acknowledge(command: Command<NoticeAcknowledgeRequest>): Promise<Reply> {
     await this.#ready;
     if (this.#stopped) return errorBody('unavailable', {detail: 'the core is stopping'});
+    // Check authorization before availability, and refuse before joining a
+    // queue that may be waiting for a long store migration.
+    const {requestId, consumerId, noticeId} = command.data;
+    const fields: LogFields = {'bunny.participant': command.source, 'bunny.operation': 'status', ...requestField(requestId)};
+    const refuse = (code: ErrorCode, detail: string): ErrorBody => {
+      // A correct consumer never sends one for another; the store's own condition is recorded by `#degraded`.
+      recordLog(this.#log, 'command.rejected', {...fields, ...refused(code)}, command);
+      return errorBody(code, {detail});
+    };
+    const checked = this.#validator.validate(command);
+    if (!checked.ok) return refuse(checked.error.code, 'the acknowledgment is not a valid notice-acknowledge command');
+    if (!this.#consumers.some(consumer => consumer.id === consumerId)) return refuse('invalid-request', 'no such consumer');
+    if (consumerOf(command.source) !== consumerId) return refuse('forbidden', 'a consumer acknowledges notices for itself only');
+    if (!this.#storeAvailable) return refuse('unavailable', 'the core store is unavailable');
     return this.#run(async () => {
-      const {requestId, consumerId, noticeId} = command.data;
-      const fields: LogFields = {'bunny.participant': command.source, 'bunny.operation': 'status', ...requestField(requestId)};
-      const refuse = (code: ErrorCode, detail: string): ErrorBody => {
-        // A correct consumer never sends one for another; the store's own condition is recorded by `#degraded`.
-        if (code === 'forbidden') recordLog(this.#log, 'command.rejected', {...fields, ...refused(code)}, command);
-        else recordLog(this.#log, 'command.rejected', {...fields, ...refused(code)}, command);
-        return errorBody(code, {detail});
-      };
-      const checked = this.#validator.validate(command);
-      if (!checked.ok) return refuse(checked.error.code, 'the acknowledgment is not a valid notice-acknowledge command');
-      if (!this.#consumers.some(consumer => consumer.id === consumerId)) return refuse('invalid-request', 'no such consumer');
-      if (consumerOf(command.source) !== consumerId) return refuse('forbidden', 'a consumer acknowledges notices for itself only');
+      if (!this.#storeAvailable) return refuse('unavailable', 'the core store is unavailable');
       const record: Session30Record | undefined = this.#store.records().find(item => item.id === command.subject);
       if (record === undefined) return refuse('not-found', 'no such session');
       if (!record.outcome.notices.some(notice => notice.id === noticeId)) return refuse('not-found', 'no such notice');
@@ -883,23 +887,31 @@ class Core {
     this.#lighting.setParticipants(participants);
   }
 
-  inbox(): ReturnType<InboxRecords['records']> { return this.#inbox.records(); }
+  /** Only a fully opened store can distinguish missing records from unloaded
+   * ones. Inspecting availability never initiates recovery or queues a command. */
+  get #storeAvailable(): boolean {
+    return !this.#stopped && this.#store.isOpen;
+  }
+
+  inbox(): ReturnType<InboxRecords['records']> | undefined {
+    return this.#storeAvailable ? this.#inbox.records() : undefined;
+  }
   /** In-process history rows without span lookups. */
   history(filter: HistoryFilter): HistoryRow[] | ErrorBody {
-    return this.#store.isOpen ? this.#store.history.read(filter) : errorBody('unavailable', {detail: 'the core history is unavailable'});
+    return this.#storeAvailable ? this.#store.history.read(filter) : errorBody('unavailable', {detail: 'the core history is unavailable'});
   }
   devicePowerHistory(query: DeviceHistoryQuery): DeviceHistorySnapshot | ErrorBody {
-    return this.#store.isOpen ? this.#store.history.devicePower(query) : errorBody('unavailable');
+    return this.#storeAvailable ? this.#store.history.devicePower(query) : errorBody('unavailable');
   }
   /** History's rows with the open spans of the entities that have a change row among them (#1773): the gateway's read. */
   async historyPage(filter: HistoryFilter): Promise<HistoryPage | ErrorBody> {
-    if (!this.#store.isOpen) return errorBody('unavailable', {detail: 'the core history is unavailable'});
+    if (!this.#storeAvailable) return errorBody('unavailable', {detail: 'the core history is unavailable'});
     const window = this.#store.history.pages(filter);
     const start = performance.now();
     let result = window.next();
     while (result.done !== true) {
       await new Promise<void>(resolve => setImmediate(resolve));
-      if (this.#stopped || !this.#store.isOpen || performance.now() - start > 4000) {
+      if (!this.#storeAvailable || performance.now() - start > 4000) {
         return errorBody('unavailable', {detail: 'history read interrupted'});
       }
       result = window.next();
@@ -1027,9 +1039,9 @@ class Core {
    * start transaction commits first (#1865 step 8), so the records read are the ones the core serves.
    */
   async sessions(): Promise<{revision: number; sessions: readonly Session30Record[]} | undefined> {
-    if (!this.#store.isOpen || this.#stopped) return undefined;
+    if (!this.#storeAvailable) return undefined;
     return this.#run(async () => {
-      if (this.#stopped || await this.#ensureStore() !== undefined) return undefined;
+      if (!this.#storeAvailable || await this.#ensureStore() !== undefined) return undefined;
       return {revision: this.#store.revision, sessions: this.#store.records()};
     });
   }

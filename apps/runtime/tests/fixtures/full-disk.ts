@@ -106,7 +106,14 @@ if (prior) {
 mkdirSync(fresh, {mode: 0o700});
 fill();
 const restarted = await host(kept, prior);
-if (prior) await assert.rejects(takeExistingLock(join(kept, 'modules', 'core.sqlite')), {name: 'AbortError'});
+if (prior) {
+  await assert.rejects(takeExistingLock(join(kept, 'modules', 'core.sqlite')), {name: 'AbortError'});
+  const inbox = restarted.core.manifest.tools?.find(tool => tool.name === 'inbox');
+  assert.ok(inbox);
+  const result = await inbox.read({});
+  assert.ok('error' in result);
+  assert.deepEqual(result.error, {code: 'unavailable', retryable: true, detail: 'the core inbox is unavailable'});
+}
 await observe(restarted);
 print({step: 'restart-full-disk', core: coreState(restarted), taken: taken(restarted), sync: await synced(restarted)});
 const started = await host(fresh);
