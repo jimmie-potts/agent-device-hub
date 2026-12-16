@@ -973,8 +973,10 @@ JSON on stdin. For each hook it:
    or 1.2, which adds the title (`src/hook/title.ts`), the project and, at 1.2,
    the host session. The adapter checks the producer's source against the
    supported-source definition (`@jimmie-potts/event-contracts/v2/sources`).
-   Its output is byte-identical to that of agent-state's normalizers followed
-   by the earlier mapping, which `tests/hook-golden.test.ts` checks;
+   For unchanged 1.x mappings, `tests/hook-golden.test.ts` checks byte identity
+   with the retained normalizers and mapping. A
+   [Claude denial interrupt](../../docs/provider-qualification.md#claude-denial-interrupts)
+   is a runtime extension that skips title, project and host session lookup.
 3. publishes it as `org.bunny.lifecycle.observed` on
    `bunny.event.lifecycle.<session ID>` in one call to the gateway's SDK edge,
    with no stream, through the SDK's

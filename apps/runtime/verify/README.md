@@ -496,7 +496,9 @@ npm run -s verify:runtime -- stop <run-id>
 
 To try the agent hooks (#926) as a client would, start the `agent-hooks` scenario. Its capture step runs the 2.0 hook
 script with the run's producer file through a session: a start, a prompt, a permission dialog and the tool that ends it,
-and the turn's end. It checks that the session appears, the approval prompt is raised and cleared, the producer's
+and the turn's end. A second session denies a permission request. The feed must clear its wait without a new
+prompt or a finished notice and preserve the first session's notice. The step also checks that the session
+appears, the approval prompt is raised and cleared, the producer's
 credential may not command or read, and a hook that runs while the supervisor holds the runtime stopped exits 0 quietly
 within its budget, its observation lost, before the next hook reaches the restarted runtime.
 The scenario waits for a newer session sync before judging the restarted state,

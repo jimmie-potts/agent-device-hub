@@ -18,7 +18,7 @@ export const SUPPORTED_SOURCES = Object.freeze({
   }),
   claude: Object.freeze({
     clients: freeze(['code'] as const),
-    hooks: freeze(['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SessionEnd',
+    hooks: freeze(['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'Interrupt', 'SessionEnd',
       'SubagentStart', 'SubagentStop'] as const),
   }),
   // The native B.U.N.N.Y. assistant (Hub #505): an in-process source with no hooks, so the hook adapter never maps it.

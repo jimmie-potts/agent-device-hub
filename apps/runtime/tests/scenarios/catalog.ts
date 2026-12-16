@@ -789,6 +789,9 @@ const hooked = (name: string, payload: HookPayload, options: {runtime?: 'running
   if (problem !== undefined) throw new StepFailure(problem);
 });
 const hookedSession = (h: Harness): Session30Record | undefined => session(h, HOOKED_ID);
+const denialSession = 'hook-denial';
+const denialSessionId = sessionEntityId({...HOOKED_IDENTITY, sessionId: denialSession});
+const denialTurn = {session_id: denialSession, prompt_id: 'denied-turn'};
 const hookRestartSyncs = new WeakMap<Harness, number>();
 
 /**
@@ -830,6 +833,18 @@ const agentHooks: Scenario = {
     expect('nor read the sessions', answers({as: 'producer', method: 'GET', path: '/api/v2/families/session'}, answer => refusedWith(answer, 403, 'forbidden'))),
     expect('the gateway confirms it holds ingest', answers({as: 'producer', method: 'GET', path: '/api/v2/authority?scope=ingest'}, answer =>
       (answer.status === 200 && bodyOf<{scope?: string}>(answer)?.scope === 'ingest') || `${answer.status} ${answer.text.slice(0, 200)}`)),
+    hooked('a second Claude session starts a turn', claudeHook('UserPromptSubmit', denialTurn)),
+    hooked('the second session asks for approval', claudeHook('PermissionRequest', {...denialTurn, tool_name: 'Bash'})),
+    expect('the second session holds an approval on its prompt', h => {
+      const items = session(h, denialSessionId)?.attention.items;
+      return (items?.length === 1 && items[0]?.kind === 'approval' && items[0].turn.status === 'known' && items[0].turn.id === denialTurn.prompt_id) || show(items);
+    }),
+    hooked('a denial ends the second turn', claudeHook('Interrupt', {...denialTurn, reason: 'permission_denied', source: 'user', via: DROPPED})),
+    expect('the denied prompt clears without completion or changing the first session', h => {
+      const row = session(h, denialSessionId);
+      return (row?.attention.items.length === 0 && row.outcome.notices.length === 0 && hookedSession(h)?.outcome.notices.length === 1) ||
+        `pending ${show(row?.attention.items)}, notices ${show(row?.outcome.notices)}`;
+    }),
     act('remember the reader sync before stopping the runtime', h => {hookRestartSyncs.set(h, h.reader.syncs('session'));}),
     hooked('a hook while the runtime is stopped exits quietly within its budget', claudeHook('UserPromptSubmit', {prompt_id: 'prompt-2'}), {runtime: 'stopped'}),
     // The remote reader may still be in its existing backoff (up to 5 s), then needs its sync budget (5 s).
