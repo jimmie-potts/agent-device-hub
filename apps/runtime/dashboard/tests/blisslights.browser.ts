@@ -355,8 +355,9 @@ await runJourney('Sky Lite presets and saved effects', {blisslights: looks}, asy
   await button('Preview Ember').click();
   await name.fill('reading');
   await button('Replace effect').click();
-  await expect(panel).toContainText('#5A18C8');
-  await expect(panel).toContainText('#E63008');
+  await expect(panel.locator('.sky-confirm .sky-comparison > div')).toHaveText([
+    'Saved#5A18C8 · Stars 140 · Level 2', 'New#E63008 · Stars 0 · Level 1',
+  ]);
   await button('Cancel').click();
   expect(sent.length).toBe(2);
   await button('Replace effect').click();

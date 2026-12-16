@@ -331,7 +331,7 @@ void test('named effects persist without a writer, reject stale replacements and
 void test('an effect save preserves observation expiry and stays in its simulator library', async t => {
   const clock = manualClock(Date.now());
   const stateDir = await mkdtemp(join(tmpdir(), 'sky-expiry-'));
-  const bus = new InProcessBus(), core = bus.connect('bunny/core');
+  const bus = new InProcessBus({now: () => clock.now()}), core = bus.connect('bunny/core');
   const start = (simulated: boolean) => new ModuleHarness(createModule(simulated ? 'shipped' : undefined),
     {stateDir, bus, section: {configurationRevision: 1}, clock, scheduler: clock.scheduler});
   let host = start(true), state: State | undefined;
@@ -354,9 +354,17 @@ void test('an effect save preserves observation expiry and stays in its simulato
   const saved = await observe(s => s.effects?.length === 1);
   assert.equal(saved.observationRevision, first.observationRevision);
   assert.deepEqual(saved.reading, first.reading);
+  const db = host.moduleDatabase();
+  assert.ok(db);
+  db.exec("CREATE TRIGGER transient BEFORE INSERT ON lighting_library BEGIN SELECT RAISE(FAIL,'database or disk is full'); END");
+  assert.equal((await send('full', libraryControl, {action: 'delete-effect', name: look.name})).status, 'rejected');
+  db.exec('DROP TRIGGER transient');
+  assert.equal(db.prepare("SELECT id FROM requests WHERE id='full'").get(), undefined);
   clock.advance(freshMs);
   const stale = await observe(s => !s.available);
   assert.deepEqual(stale.effects, [look]);
+  assert.equal((await send('recover', schema('blisslights-control'), {action: 'refresh'})).status, 'accepted');
+  await observe(s => s.available);
   await host.stop();
   host = start(false);
   await host.start();

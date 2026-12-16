@@ -26,6 +26,13 @@ void test('only named, lit drafts fit the private library and replacement keeps 
   assert.equal(effects[2]?.lighting.blue, 100);
 });
 
+void test('case variants collide with preset and saved names across scripts', () => {
+  assert.equal(validName('ſtarlight'), false);
+  for (const [stored, name] of [['Σ', 'ς'], ['Straße', 'STRASSE'], ['STRAẞE', 'Straße']] as const) {
+    assert.equal(changeLibrary([{name: stored, lighting}], {action: 'save-effect', name, lighting}), undefined);
+  }
+});
+
 void test('every preset uses the existing Apply path without changing rotation or breathing', () => {
   const steady: Settings = {...lighting, motor: 35, breathing: 0};
   for (const look of presets) {

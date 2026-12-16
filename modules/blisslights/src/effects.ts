@@ -24,7 +24,10 @@ export function validName(name: string): boolean {
 }
 
 export function findLook(looks: readonly Look[], name: string): Look | undefined {
-  return looks.find(look => look.name.toLowerCase() === name.toLowerCase());
+  // Include multi-letter case mappings (ß/SS) and positional forms (σ/ς).
+  const key = (value: string) => value.toLowerCase().toUpperCase().normalize('NFC');
+  const wanted = key(name);
+  return looks.find(look => key(look.name) === wanted);
 }
 
 export function changeLibrary(looks: Look[], edit: LibraryEdit): Look[] | undefined {

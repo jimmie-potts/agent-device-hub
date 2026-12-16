@@ -142,7 +142,15 @@ class Owner {
       const next = structuredClone(this.#snapshot);
       next.state.effects = effects;
       // Storage and its outcome commit together. No device job, new reading or change to last transmission.
-      await this.#save(next, command, {requestId, result: Outcome.succeeded, evidence: Outcome.observed}, effects);
+      try {
+        await this.#save(next, command, {requestId, result: Outcome.succeeded, evidence: Outcome.observed}, effects);
+      } catch (error) {
+        // Outbox rejects only before commit. A clean rollback leaves the reading and expiry timer intact.
+        if (!this.#db.isOpen || this.#db.isTransaction) throw error;
+        const code = fullDisk(error) ? 'capacity' : 'internal';
+        recordLog(this.context.log, 'operation.failed', {'bunny.operation': 'storage', 'bunny.code': code}, command);
+        return errorBody(code);
+      }
       recordLog(this.context.log, 'command.completed', {'bunny.device.id': target, 'bunny.request.id': requestId, 'bunny.outcome': Outcome.succeeded}, command);
       return {status: 'accepted'};
     }
