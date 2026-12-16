@@ -19,6 +19,7 @@ import {
 import {recordLog, Outcome as OutcomeWord, type BunnyModule, type Cancel, type Clock, type Command, type LogFields, type Logger, type ModuleContext, type ModuleScheduler, type ModuleTool,
   type Reply, type Sdk, type Snapshot, type StateDraft, type SyncRequest,
 } from '@jimmie-potts/sdk';
+import {prepareHistoryIndexes, type PendingHistory} from './history-migration.js';
 import {DEFAULT_HISTORY_RULES, type HistoryFilter, type HistoryPage, type HistoryRow, type HistoryRules} from './history.js';
 import type {HistoryDevice} from './history-alarm.js';
 import {inboxTool, historyTool, devicePowerHistoryTool} from './read-tools.js';
@@ -74,7 +75,8 @@ export interface CoreHandle {
   readonly sdk: Sdk;
   readonly log: Logger;
   readonly clock: Clock;
-  /** Resolves once the core's store is open. */
+  /** The initial open attempt has finished. Storage may still be backing off
+   * after a capacity failure. A transaction then refuses with unavailable. */
   readonly ready: Promise<void>;
   /** How the core took a message with this `(source, id)` before: `new`, an exact `duplicate`, or a `conflict`. */
   received(message: Message<unknown>): 'new' | 'duplicate' | 'conflict';
@@ -207,7 +209,7 @@ export interface CoreModule extends BunnyModule {
    * members and the polled families, as the core was built with them, so an entry point's tests can show which (#1795).
    * `page` is the gateway's read: the rows with the open spans of the entities that have a change row among them (#1773).
    */
-  readonly history: {read: (filter: HistoryFilter) => HistoryRow[] | ErrorBody; page: (filter: HistoryFilter) => HistoryPage | ErrorBody; devicePower: (query: DeviceHistoryQuery) => DeviceHistorySnapshot | ErrorBody; readonly rules: HistoryRules};
+  readonly history: {read: (filter: HistoryFilter) => HistoryRow[] | ErrorBody; page: (filter: HistoryFilter) => Promise<HistoryPage | ErrorBody> | ErrorBody; devicePower: (query: DeviceHistoryQuery) => DeviceHistorySnapshot | ErrorBody; readonly rules: HistoryRules};
 }
 
 /** Whether a hosted module is the core, whose dispatcher the gateway's action routes call. */
@@ -217,6 +219,7 @@ export const isCoreModule = (module: BunnyModule): module is CoreModule => modul
 const factoryStarts = new WeakMap<object, CoreModule>();
 const factoryCores = new WeakMap<CoreModule, {
   bind(token: RuntimeOwnership): void; ownership(): CoreOwnership | undefined;
+  prepare(root: string): Promise<void>;
 }>();
 
 /** Internal future entrypoint bridge. The core must be the original, not a structural copy. */
@@ -240,11 +243,21 @@ export async function admitBoundCoreOwnership(modules: readonly BunnyModule[], s
   await Promise.all(admissions);
 }
 
+/** Called only for the admitted core, before any module can open its database. */
+export async function prepareCoreHistory(module: BunnyModule, stateDir: string): Promise<void> {
+  if (!isCoreModule(module)) return;
+  const start: unknown = Reflect.get(module, 'start');
+  const original = typeof start === 'function' ? factoryStarts.get(start) : undefined;
+  const factory = factoryCores.get(original ?? module);
+  await factory?.prepare(stateDir);
+}
+
 /** The core as a module of the runtime's fixed list. Its `create` and `simulate` are the same: it reaches no device. */
 export function createCoreModule(options: CoreOptions = {}): CoreModule {
   let core: Core | undefined;
   let contentContext: ModuleContext | undefined;
   let ownership: CoreOwnership | undefined;
+  let pendingHistory: PendingHistory | undefined;
   let started = false;
   let redactions: Redactions | undefined;
   const containsAutomationSecret: HoldsAutomationSecret = data => redactions !== undefined && holdsAutomationSecret(redactions, data);
@@ -278,7 +291,7 @@ export function createCoreModule(options: CoreOptions = {}): CoreModule {
       }
       started = true;
       contentContext = context;
-      core = new Core(context, options, historyDevices, ownership, containsAutomationSecret);
+      core = new Core(context, options, historyDevices, ownership, containsAutomationSecret, pendingHistory);
       return core.start();
     },
     stop: () => core?.stop(),
@@ -328,6 +341,7 @@ export function createCoreModule(options: CoreOptions = {}): CoreModule {
       ownership = {token, core: module};
     },
     ownership: () => ownership,
+    prepare: async root => { pendingHistory = await prepareHistoryIndexes(root, ownership); },
   });
   return module;
 }
@@ -356,7 +370,22 @@ class Core {
   readonly #art: ArtPart;
   setMusicCaptureRetirement(retire: () => void): void {this.#music.setRetirement(retire);}
   get automation(): AutomationControls {return this.#automation.controls;}
-  setAutomationDevices(devices:readonly AutomationDevice[]):Promise<void> {return this.#automation.setDevices(devices);}
+  #pendingDevices: readonly AutomationDevice[] | undefined;
+  async setAutomationDevices(devices: readonly AutomationDevice[]): Promise<void> {
+    // Admission can finish while a full store is backing off. Publish the
+    // verified targets only once their transaction can commit.
+    if (!this.#store.isOpen) {
+      this.#pendingDevices = devices;
+      return;
+    }
+    try {
+      await this.#automation.setDevices(devices);
+    } catch (error) {
+      if (this.#store.takeFailure() !== 'full') throw error;
+      this.#pendingDevices = devices;
+      this.#storeFailed('capacity');
+    }
+  }
   setArtCatalog(read: ArtCatalogRead): void {this.#automation.setArtCatalog(read);}
   readonly #mode: ModePart;
   readonly #music: MusicCapturePart;
@@ -396,7 +425,7 @@ class Core {
   #starting: Promise<void> | undefined;
 
   constructor(context: ModuleContext, {parts: added = [], consumers = DEFAULT_CONSUMERS, beforePublish, operationLimit, artScheduleChoice, monotonic, history}: CoreOptions, historyDevices: readonly HistoryDevice[], ownership: CoreOwnership | undefined,
-    private readonly holdsAutomationSecret: HoldsAutomationSecret) {
+    private readonly holdsAutomationSecret: HoldsAutomationSecret, pendingHistory?: PendingHistory) {
     this.#sdk = context.sdk;
     this.#log = context.log;
     this.#clock = context.clock;
@@ -404,7 +433,7 @@ class Core {
     this.#automation = new AutomationPart(context.scheduler, context.signal, artScheduleChoice, holdsAutomationSecret);
     this.#art = new ArtPart((authorization,target,compositionId)=>this.#automation.authorizeAmbient(authorization,target,compositionId));
     // The core's own `operation` family (Hub #922) comes first, then the parts later stories add.
-    this.#inbox = new InboxRecords((action, handle) => this.#tracker.dispatchFromInbox(action, handle));
+    this.#inbox = new InboxRecords((action, handle) => this.#tracker.dispatchFromInbox(action, handle), () => this.#storeAvailable);
     this.#mode = new ModePart({
       admit: command => this.#tracker.admitOperator(command),
       complete: (tx, command, result) => this.#tracker.completeCore(tx, command, result),
@@ -464,7 +493,8 @@ class Core {
     // A start that fails leaves the handlers waiting on `ready` to fail with it, not an unhandled rejection.
     this.#ready.catch(() => {});
     this.#store = new CoreStore({
-      database: context.database(), clock: context.clock, consumers,
+      get database() { return context.database(); }, clock: context.clock, consumers,
+      ...(pendingHistory === undefined ? {} : {pendingHistory}),
       // Archive admission evidence stays specific to Codex Desktop conversations, and lapses when the module stops confirming it.
       archived: (identity, ancestors) => [identity, ...ancestors].some(item => {
         const key = sessionEntityId(item), evidence = this.#archived.get(key);
@@ -546,30 +576,33 @@ class Core {
           if (this.#store.takeFailure() !== 'full') throw error;
           this.#storeFailed('capacity');
         }
-        // A stop that came meanwhile closes the store; whatever waits on `ready` finds the core stopped.
-        if (this.#stopped) {
-          this.#opened();
-          return;
-        }
-        // The start transaction marks running work unconfirmed (#1865 step 8), and the records say so at once. If the
-        // store refuses, syncs answer `unavailable` until a later refresh succeeds.
-        await this.#refresh();
-        // What a crash kept from going out goes out now, with its stored `id` and `time`.
-        await this.#store.republish().catch(() => {
-          // Whatever was not sent stays stored, and goes out with the next commit.
-        });
-        this.#opened();
-        await this.#music.recover();
-        await this.#lighting.recover();
-        this.#schedule();
-        // Every action still pending after a restart waits for its deadline, never to be sent again.
-        this.#tracker.resume();
+        // Let handlers reach the retry path even if the first open ran out
+        // of space. Recovery needs the store, so it waits for a successful open.
+        if (this.#stopped || !this.#store.isOpen) this.#opened();
+        else await this.#recoverStore();
       } catch (error) {
         this.#failed(error);
         throw error;
       }
     })();
     return this.#starting;
+  }
+
+  /** Once per successful open, including an open after capacity backoff. */
+  async #recoverStore(): Promise<void> {
+    // The start transaction marks running work unconfirmed (#1865 step 8), and the records say so at once. If the
+    // store refuses, syncs answer `unavailable` until a later refresh succeeds.
+    await this.#refresh();
+    // What a crash kept from going out goes out now, with its stored `id` and `time`.
+    await this.#store.republish().catch(() => {
+      // Whatever was not sent stays stored, and goes out with the next commit.
+    });
+    this.#opened();
+    await this.#music.recover();
+    await this.#lighting.recover();
+    this.#schedule();
+    // Every action still pending after a restart waits for its deadline, never to be sent again.
+    this.#tracker.resume();
   }
 
   async stop(): Promise<void> {
@@ -603,30 +636,33 @@ class Core {
     this.#degraded(code);
   }
 
-  /**
-   * Why the store is not open, or undefined when it is. A store that could not open, as at a first start on a full disk,
-   * is opened again once its backoff allows; opening writes nothing unless the one-time reset applies, and if it fails,
-   * the core stays up and tries again after a capped backoff.
-   */
+  /** Retry a failed open or initial target publication after the core's capped backoff. */
   async #ensureStore(): Promise<Refusal | undefined> {
-    // An open store first commits its pending start transaction (#1865 step 8), so callers read records as they stand.
-    if (this.#store.isOpen) {
-      if (await this.#store.settle()) return undefined;
-      const code = this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable';
-      this.#degraded(code);
-      return {code, detail: code === 'capacity' ? 'the core store is full' : 'the core is not taking changes now'};
+    if (!this.#store.isOpen || this.#pendingDevices !== undefined) {
+      const refusal = (): Refusal => ({code: this.#storeDown, detail: this.#storeDown === 'capacity' ? 'the core store is full' : 'the core is not taking changes now'});
+      if (!this.#reopen.ready(this.#clock.now())) return refusal();
+      try {
+        if (!this.#store.isOpen) {
+          await this.#store.open();
+          if (this.#stopped || !this.#store.isOpen) return refusal();
+          await this.#recoverStore();
+        }
+        if (this.#pendingDevices !== undefined) {
+          await this.#automation.setDevices(this.#pendingDevices);
+          this.#pendingDevices = undefined;
+        }
+        this.#reopen.reset();
+      } catch {
+        this.#storeFailed(this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable');
+        this.#log.debug('operation.failed', {'bunny.operation': 'storage', 'bunny.outcome': 'unavailable', 'bunny.code': this.#storeDown});
+        return refusal();
+      }
     }
-    const refusal = (): Refusal => ({code: this.#storeDown, detail: this.#storeDown === 'capacity' ? 'the core store is full' : 'the core is not taking changes now'});
-    if (!this.#reopen.ready(this.#clock.now())) return refusal();
-    try {
-      await this.#store.open();
-      this.#reopen.reset();
-    } catch {
-      this.#storeFailed(this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable');
-      this.#log.debug('operation.failed', {'bunny.operation': 'storage', 'bunny.outcome': 'unavailable', 'bunny.code': this.#storeDown});
-      return refusal();
-    }
-    return this.#store.isOpen ? undefined : refusal();
+    // A failed start transaction still has to settle before the next session change.
+    if (await this.#store.settle()) return undefined;
+    const code = this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable';
+    this.#degraded(code);
+    return {code, detail: code === 'capacity' ? 'the core store is full' : 'the core is not taking changes now'};
   }
 
   /**
@@ -816,19 +852,22 @@ class Core {
   async #acknowledge(command: Command<NoticeAcknowledgeRequest>): Promise<Reply> {
     await this.#ready;
     if (this.#stopped) return errorBody('unavailable', {detail: 'the core is stopping'});
+    // Check authorization before availability, and refuse before joining a
+    // queue that may be waiting for a long store migration.
+    const {requestId, consumerId, noticeId} = command.data;
+    const fields: LogFields = {'bunny.participant': command.source, 'bunny.operation': 'status', ...requestField(requestId)};
+    const refuse = (code: ErrorCode, detail: string): ErrorBody => {
+      // A correct consumer never sends one for another; the store's own condition is recorded by `#degraded`.
+      recordLog(this.#log, 'command.rejected', {...fields, ...refused(code)}, command);
+      return errorBody(code, {detail});
+    };
+    const checked = this.#validator.validate(command);
+    if (!checked.ok) return refuse(checked.error.code, 'the acknowledgment is not a valid notice-acknowledge command');
+    if (!this.#consumers.some(consumer => consumer.id === consumerId)) return refuse('invalid-request', 'no such consumer');
+    if (consumerOf(command.source) !== consumerId) return refuse('forbidden', 'a consumer acknowledges notices for itself only');
+    if (!this.#storeAvailable) return refuse('unavailable', 'the core store is unavailable');
     return this.#run(async () => {
-      const {requestId, consumerId, noticeId} = command.data;
-      const fields: LogFields = {'bunny.participant': command.source, 'bunny.operation': 'status', ...requestField(requestId)};
-      const refuse = (code: ErrorCode, detail: string): ErrorBody => {
-        // A correct consumer never sends one for another; the store's own condition is recorded by `#degraded`.
-        if (code === 'forbidden') recordLog(this.#log, 'command.rejected', {...fields, ...refused(code)}, command);
-        else recordLog(this.#log, 'command.rejected', {...fields, ...refused(code)}, command);
-        return errorBody(code, {detail});
-      };
-      const checked = this.#validator.validate(command);
-      if (!checked.ok) return refuse(checked.error.code, 'the acknowledgment is not a valid notice-acknowledge command');
-      if (!this.#consumers.some(consumer => consumer.id === consumerId)) return refuse('invalid-request', 'no such consumer');
-      if (consumerOf(command.source) !== consumerId) return refuse('forbidden', 'a consumer acknowledges notices for itself only');
+      if (!this.#storeAvailable) return refuse('unavailable', 'the core store is unavailable');
       const record: Session30Record | undefined = this.#store.records().find(item => item.id === command.subject);
       if (record === undefined) return refuse('not-found', 'no such session');
       if (!record.outcome.notices.some(notice => notice.id === noticeId)) return refuse('not-found', 'no such notice');
@@ -848,18 +887,36 @@ class Core {
     this.#lighting.setParticipants(participants);
   }
 
-  inbox(): ReturnType<InboxRecords['records']> { return this.#inbox.records(); }
+  /** Only a fully opened store can distinguish missing records from unloaded
+   * ones. Inspecting availability never initiates recovery or queues a command. */
+  get #storeAvailable(): boolean {
+    return !this.#stopped && this.#store.isOpen;
+  }
+
+  inbox(): ReturnType<InboxRecords['records']> | undefined {
+    return this.#storeAvailable ? this.#inbox.records() : undefined;
+  }
   /** In-process history rows without span lookups. */
   history(filter: HistoryFilter): HistoryRow[] | ErrorBody {
-    return this.#store.isOpen ? this.#store.history.read(filter) : errorBody('unavailable', {detail: 'the core history is unavailable'});
+    return this.#storeAvailable ? this.#store.history.read(filter) : errorBody('unavailable', {detail: 'the core history is unavailable'});
   }
   devicePowerHistory(query: DeviceHistoryQuery): DeviceHistorySnapshot | ErrorBody {
-    return this.#store.isOpen ? this.#store.history.devicePower(query) : errorBody('unavailable');
+    return this.#storeAvailable ? this.#store.history.devicePower(query) : errorBody('unavailable');
   }
   /** History's rows with the open spans of the entities that have a change row among them (#1773): the gateway's read. */
-  historyPage(filter: HistoryFilter): HistoryPage | ErrorBody {
-    if (!this.#store.isOpen) return errorBody('unavailable', {detail: 'the core history is unavailable'});
-    const page = this.#store.history.page(filter);
+  async historyPage(filter: HistoryFilter): Promise<HistoryPage | ErrorBody> {
+    if (!this.#storeAvailable) return errorBody('unavailable', {detail: 'the core history is unavailable'});
+    const window = this.#store.history.pages(filter);
+    const start = performance.now();
+    let result = window.next();
+    while (result.done !== true) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (!this.#storeAvailable || performance.now() - start > 4000) {
+        return errorBody('unavailable', {detail: 'history read interrupted'});
+      }
+      result = window.next();
+    }
+    const page = result.value;
     if (page.rows.some(row => row.source === this.#sdk.source &&
       isAutomationDefinitionType(row.type) && this.holdsAutomationSecret(row.record))) {
       return errorBody('internal', {detail: 'history holds a secret, which the gateway never serves'});
@@ -982,9 +1039,9 @@ class Core {
    * start transaction commits first (#1865 step 8), so the records read are the ones the core serves.
    */
   async sessions(): Promise<{revision: number; sessions: readonly Session30Record[]} | undefined> {
-    if (!this.#store.isOpen || this.#stopped) return undefined;
+    if (!this.#storeAvailable) return undefined;
     return this.#run(async () => {
-      if (this.#stopped || await this.#ensureStore() !== undefined) return undefined;
+      if (!this.#storeAvailable || await this.#ensureStore() !== undefined) return undefined;
       return {revision: this.#store.revision, sessions: this.#store.records()};
     });
   }
@@ -1037,6 +1094,11 @@ class Core {
       return errorBody('unavailable', {detail: 'the core could not open its store'});
     }
     if (this.#stopped) return errorBody('unavailable', {detail: 'the core is stopping'});
+    // The gateway also syncs the inbox to check a saved command before Send again.
+    // An inbox lookup must refuse before queueing, even after the reopen backoff.
+    if (!this.#storeAvailable && request.data.families.every(family => family === 'inbox-item')) {
+      return errorBody('unavailable', {detail: 'the core inbox is unavailable'});
+    }
     // Resolve optional content outside the transaction queue. A later sync can recover a failed read.
     if (request.data.families.includes('apartment-zones')) await this.#apartmentZones.prepare();
     return this.#run(async () => {

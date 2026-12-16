@@ -14,7 +14,7 @@ import {fileURLToPath} from 'node:url';
 import {it} from './support.js';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/full-disk.js', import.meta.url));
-const MOUNT = 'mount -t tmpfs -o size=2m,mode=700 tmpfs "$1" && exec "$2" "$3" "$1"';
+const MOUNT = 'mount -t tmpfs -o size=2m,mode=700 tmpfs "$1" && exec "$2" "$3" "$1" "$4"';
 
 /** Why this host cannot run the test, or undefined when it can mount a private tmpfs in a user namespace. */
 function unavailable(): string | undefined {
@@ -27,7 +27,7 @@ function unavailable(): string | undefined {
 type Run = {core: string; taken: string[]; sync: string};
 type Step = Partial<Run> & {step: string; restarted?: Run; started?: Run};
 
-it('a full disk at the start never fails the core: restarted or started for the first time, it refuses intake with capacity and takes it once there is room', async context => {
+for (const version of ['current', 'prior']) it(`a full disk at startup with a ${version} store refuses intake until there is room and recovers without restart`, async context => {
   const reason = unavailable();
   if (reason !== undefined) {
     context.skip(reason);
@@ -35,7 +35,7 @@ it('a full disk at the start never fails the core: restarted or started for the 
   }
   const mount = await mkdtemp(join(tmpdir(), 'bunny-full-'));
   context.after(() => rm(mount, {recursive: true, force: true}));
-  const child = spawn('unshare', ['-rm', 'sh', '-c', MOUNT, 'sh', mount, process.execPath, FIXTURE], {stdio: ['ignore', 'pipe', 'pipe']});
+  const child = spawn('unshare', ['-rm', 'sh', '-c', MOUNT, 'sh', mount, process.execPath, FIXTURE, version], {stdio: ['ignore', 'pipe', 'pipe']});
   context.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
   let stdout = '';
   let stderr = '';
@@ -52,6 +52,9 @@ it('a full disk at the start never fails the core: restarted or started for the 
     'restarted after a clean stop on a full disk, the core opens its database, runs, refuses intake with capacity and syncs with unavailable');
   assert.deepEqual(steps.get('first-start-full-disk'), {step: 'first-start-full-disk', core: 'running', taken: ['rejected/capacity'], sync: 'unavailable'},
     'started for the first time on a full disk, the core runs, refuses intake with capacity and syncs with unavailable');
+  if (version === 'prior') {
+    assert.deepEqual(steps.get('recovered'), {step: 'recovered', action: 'uncertain', commands: 1, targets: 1});
+  }
   assert.deepEqual(steps.get('room-again'), {
     step: 'room-again',
     restarted: {core: 'running', taken: ['rejected/capacity', 'accepted'], sync: 'synced'},

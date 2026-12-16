@@ -76,7 +76,7 @@ export class InboxRecords {
   readonly #resend: Resend;
   readonly #publications = new WeakMap<CoreTransaction, Map<string, InboxItem>>();
   readonly #validator = coreValidator();
-  constructor(resend: Resend) { this.#resend = resend; }
+  constructor(resend: Resend, private readonly storeAvailable: () => boolean) { this.#resend = resend; }
   readonly open = (database: DatabaseSync): void => {
     database.exec(`CREATE TABLE IF NOT EXISTS inbox_records (id TEXT PRIMARY KEY, record TEXT NOT NULL,
       handled_by TEXT, handled_at_ms INTEGER, removal_revision INTEGER) STRICT`);
@@ -143,6 +143,7 @@ export class InboxRecords {
   async handle(core: CoreHandle, handling: Handling): Promise<Reply> {
     const {input, parent, resendId, source, target} = handling;
     await core.ready;
+    if (!this.storeAvailable()) return errorBody('unavailable', {detail: 'the core inbox is unavailable'});
     try {
       if (input.action === 'dismiss') {
         const refused = await core.transaction(tx => this.#handle(handling, tx));

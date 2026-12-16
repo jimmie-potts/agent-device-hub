@@ -298,9 +298,17 @@ export class ModuleHost {
    * Admits each module whose manifest was accepted, in list order, so that the first module to name a device keeps it.
    * Then starts every admitted module at once, and resolves when each start has finished, failed or timed out.
    */
-  async start(admitted?: (modules: readonly HostedModule[]) => void): Promise<void> {
+  async start(admitted?: (modules: readonly HostedModule[]) => void, prepareCore?: (module: BunnyModule) => Promise<void>): Promise<void> {
     const devices = new Set<string>();
     for (const slot of this.#slots) if (slot.state === 'starting') await this.#admit(slot, devices);
+    const core = this.#slots.find(slot => slot.name === CORE_MODULE && slot.state === 'starting');
+    if (core && prepareCore) {
+      try {
+        await prepareCore(core.module);
+      } catch (error) {
+        this.#refuse(core, {code: 'unavailable', detail: 'core history migration failed'}, error, 'start');
+      }
+    }
     admitted?.(this.modules());
     await Promise.all(this.#slots.filter(slot => slot.state === 'starting').map(slot => this.#start(slot)));
   }
@@ -378,10 +386,10 @@ export class ModuleHost {
   }
 
   /** Refuses the module: it never starts, and health and its record name the reason. */
-  #refuse(slot: Slot, reason: Reason, error?: unknown): void {
+  #refuse(slot: Slot, reason: Reason, error?: unknown, phase: 'manifest' | 'start' = 'manifest'): void {
     slot.state = 'refused';
     slot.reason = reason;
-    recordLog(this.#log, 'runtime.module.refused', {...named(slot.name), ...reasonFields({...reason, phase: 'manifest'}), ...(error === undefined ? {} : this.#errorFields(error))});
+    recordLog(this.#log, 'runtime.module.refused', {...named(slot.name), ...reasonFields({...reason, phase}), ...(error === undefined ? {} : this.#errorFields(error))});
     // The runtime cannot continue without the one owner of agent sessions (Hub #831), whether it failed or was refused,
     // as by a malformed `core` section of the configuration file.
     if (slot.name === CORE_MODULE) this.#options.onCoreFailure?.(error);

@@ -1,18 +1,41 @@
 import assert from 'node:assert/strict';
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
-import type {BunnyModule} from '@jimmie-potts/sdk';
-import {createCoreModule, type CoreHandle} from '../src/index.js';
+import type {InboxItem, Session30Record} from '@jimmie-potts/event-contracts/v2/families';
+import {observation, SESSION_ID, turnEnded, turnStarted} from './fixtures/agents.js';
+import type {BunnyModule, Sdk} from '@jimmie-potts/sdk';
+import {createCoreModule, type CoreHandle, type Runtime} from '../src/index.js';
 import {Redactions} from '../src/log.js';
 import {deviceRecord, deviceState} from './fixtures/device.js';
 import {Gadget, gadgetSchemas, setGadget} from './fixtures/gadget.js';
-import {contextOf, edgeConfig, fixture, flush, it, manualClock, run, waitFor} from './support.js';
+import {contextOf, edgeConfig, fixture, flush, it, manualClock, run, stateDir, waitFor} from './support.js';
 const operator = {source: 'bunny/parts/operator', token: 'synthetic-inbox-control', scopes: ['read', 'control'] as const};
 const reader = {source: 'bunny/parts/reader', token: 'synthetic-inbox-read', scopes: ['read'] as const};
 const ingest = {source: 'bunny/parts/ingest', token: 'synthetic-inbox-ingest', scopes: ['ingest'] as const};
 
+async function gatewayReader(runtime: Runtime) {
+  const call = async (path: string, token: string, body?: object, headers: Record<string, string> = {}) => {
+    const response = await fetch(new URL(path, runtime.url), {method: body === undefined ? 'GET' : 'POST',
+      headers: {authorization: `Bearer ${token}`, 'content-type': 'application/json', ...headers}, ...(body === undefined ? {} : {body: JSON.stringify(body)})});
+    const text = await response.text(); return {status: response.status, headers: response.headers, body: text === '' ? {} : JSON.parse(text) as Record<string, unknown>};
+  };
+  const accept = {accept: 'application/json, text/event-stream'};
+  const init = await call('/mcp', operator.token, {jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: {name: 'inbox-test', version: '1.0.0'},
+  }}, accept);
+  assert.equal(init.status, 200);
+  const mcpHeaders = {...accept, 'mcp-session-id': init.headers.get('mcp-session-id') ?? '', 'mcp-protocol-version': '2025-11-25'};
+  await call('/mcp', operator.token, {jsonrpc: '2.0', method: 'notifications/initialized'}, mcpHeaders);
+  const tool = async (name: string, args: object) => (await call('/mcp', operator.token, {jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name, arguments: args}}, mcpHeaders)).body.result as {isError: boolean; structuredContent: {data: {result: {items?: unknown[]; rows?: unknown[]}}}};
+  return {call, tool, mcpHeaders};
+}
+
 it('gateway and MCP readers see the whole inbox/history; handling needs control and records its actor', async context => {
   let handle: CoreHandle | undefined;
-  const core = createCoreModule({parts: [{start: given => { handle = given; return Promise.resolve(); }}]});
+  const core = createCoreModule({parts: [{open: database => {
+    database.exec(`WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i<205)
+      INSERT INTO core_history (at_ms, revision, kind, source, type, subject, record)
+      SELECT 1000-i, 1, 'occurrence', 'bunny/parts/paging', 'synthetic.event', 'demo', '{}' FROM n`);
+  }, start: given => { handle = given; return Promise.resolve(); }}]});
   const gadget = new Gadget(), files = await edgeConfig(context, [operator, reader, ingest], {mcp: true});
   const publisher = fixture('synthetic-history-device');
   const clock = manualClock(1_800_000_000_000), redactions = new Redactions();
@@ -25,11 +48,7 @@ it('gateway and MCP readers see the whole inbox/history; handling needs control 
   }]}};
   const {runtime} = await run(context, {modules: [coreWithFixture, gadget.module(), publisher, genericReader],
     configFile: files.config, edge: {schemas: gadgetSchemas}, clock, scheduler: clock.scheduler, redactions});
-  const call = async (path: string, token: string, body?: object, headers: Record<string, string> = {}) => {
-    const response = await fetch(new URL(path, runtime.url), {method: body === undefined ? 'GET' : 'POST',
-      headers: {authorization: `Bearer ${token}`, 'content-type': 'application/json', ...headers}, ...(body === undefined ? {} : {body: JSON.stringify(body)})});
-    const text = await response.text(); return {status: response.status, headers: response.headers, body: text === '' ? {} : JSON.parse(text) as Record<string, unknown>};
-  };
+  const {call, tool, mcpHeaders} = await gatewayReader(runtime);
   gadget.script({reply: 'unavailable'}, {reply: 'expired'});
   for (const id of ['first', 'second']) await core.actions.dispatch({...setGadget(21, id), requestedBy: operator.source, requestId: id});
   const items = async () => ((await call('/api/v2/families/inbox-item', reader.token)).body.records as {id: string; revision: number}[]);
@@ -52,18 +71,26 @@ it('gateway and MCP readers see the whole inbox/history; handling needs control 
   const action = {target: item.id, data: {action: 'dismiss', expectedRevision: item.revision}, requestId: 'http-handle'};
   assert.equal((await call('/api/v2/commands/inbox-handle', reader.token, action)).status, 403);
   assert.equal((await call('/api/v2/commands/inbox-handle', operator.token, {...action, data: {...action.data, actor: 'forged'}})).status, 400);
-  const accept = {accept: 'application/json, text/event-stream'};
-  const init = await call('/mcp', operator.token, {jsonrpc: '2.0', id: 1, method: 'initialize', params: {
-    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: {name: 'inbox-test', version: '1.0.0'},
-  }}, accept);
-  assert.equal(init.status, 200);
-  const mcpHeaders = {...accept, 'mcp-session-id': init.headers.get('mcp-session-id') ?? '', 'mcp-protocol-version': '2025-11-25'};
-  await call('/mcp', operator.token, {jsonrpc: '2.0', method: 'notifications/initialized'}, mcpHeaders);
-  const tool = async (name: string, args: object) => (await call('/mcp', operator.token, {jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name, arguments: args}}, mcpHeaders)).body.result as {isError: boolean; structuredContent: {data: {result: {items?: unknown[]; rows?: unknown[]}}}};
   assert.equal((await tool('core_inbox', {})).structuredContent.data.result.items?.length, 2);
   const operationPage = (await tool('core_history', {kind: 'operation'})).structuredContent.data.result;
   assert.deepEqual(operationPage, {rows: history});
 
+  const source = 'bunny/parts/paging';
+  const page = async (suffix = '') => (await call('/api/v2/history?source=' + source + suffix, reader.token)).body.rows as {seq: number}[];
+  const latest = await page();
+  assert.equal(latest.length, 200);
+  assert.deepEqual((await tool('core_history', {source})).structuredContent.data.result.rows, latest);
+  const beforeSeq = latest[0]?.seq;
+  assert.ok(beforeSeq !== undefined);
+  const older = await page('&beforeSeq=' + String(beforeSeq));
+  assert.equal(older.length, 5);
+  assert.deepEqual((await tool('core_history', {source, beforeSeq})).structuredContent.data.result.rows, older);
+  assert.deepEqual([...older, ...latest], await page('&limit=500'));
+  for (const value of [0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, 'bad']) {
+    assert.equal((await call('/api/v2/history?beforeSeq=' + String(value), reader.token)).status, 400);
+    assert.match(JSON.stringify(await tool('core_history', {beforeSeq: value})), /invalid-request/);
+  }
+  assert.equal((await call('/api/v2/history?beforeSeq=1&beforeSeq=2', reader.token)).status, 400);
   const {sdk} = contextOf(publisher);
   const device = deviceRecord('synthetic-lamp', 1, 'wemo', 'available');
   const filter = {kind: 'change', source: sdk.source, limit: 1};
@@ -230,4 +257,99 @@ it('HTTP send-again accepts committed handling when the fresh device command ref
   assert.equal(current.length, 1);
   assert.equal(current[0]?.item.result, 'failed');
   assert.ok(current.every(item => item.id !== original.id), 'the handled original is removed');
+});
+
+it('retained inbox and notice stay unavailable until the whole store opens, then recover without a resend', async context => {
+  const dir = await stateDir(context);
+  const clock = manualClock(1_800_000_000_000);
+  const files = await edgeConfig(context, [operator, reader], {mcp: true});
+  const options = {clock, scheduler: clock.scheduler, stateDir: dir, configFile: files.config, edge: {schemas: gadgetSchemas}};
+  const gadget = new Gadget(), hook = fixture('hook'), first = createCoreModule();
+  const seed = await run(context, {...options, modules: [first, gadget.module(), hook]});
+  const source = contextOf(hook).sdk;
+  const notices = async (sdk: Sdk) => {
+    const sync = await sdk.sync<Session30Record>(['session'], () => {}, {timeoutMs: 2000});
+    assert.equal(sync.status, 'synced');
+    if (sync.status !== 'synced') throw new Error('session unavailable');
+    try {return sync.copy.states().find(state => state.subject === SESSION_ID)?.data.outcome.notices;}
+    finally {await sync.copy.close();}
+  };
+  for (const event of [turnStarted, turnEnded]) {
+    clock.advance(10);
+    const {key, draft} = observation(event, clock.now());
+    await source.publish(key, draft);
+  }
+  await waitFor(async () => (await notices(source))?.length === 1);
+  const notice = (await notices(source))?.[0]; assert.ok(notice);
+  gadget.script({reply: 'unavailable'});
+  await first.actions.dispatch({...setGadget(21), requestedBy: operator.source, requestId: 'kept-request'});
+  const before = await gatewayReader(seed.runtime);
+  const items = (await before.tool('core_inbox', {})).structuredContent.data.result.items as InboxItem[];
+  assert.equal(items.length, 1);
+  const item = items[0]; assert.ok(item);
+  await seed.runtime.stop();
+
+  // The inbox part has prepared statements, but the store has not finished loading.
+  let full = true, attempts = 0;
+  const core = createCoreModule({parts: [{open: () => {
+    attempts++;
+    if (full) throw Object.assign(new Error('synthetic full disk'), {code: 'ENOSPC'});
+  }}]});
+  const pixoo = fixture('pixoo'), other = fixture('other');
+  const second = await run(context, {...options, modules: [core, gadget.module(), pixoo, other]});
+  const {call, tool} = await gatewayReader(second.runtime);
+  const consumer = contextOf(pixoo).sdk;
+  const ack = async (sdk: Sdk) => {
+    const reply = await sdk.request(`bunny.cmd.notice-acknowledge.${SESSION_ID}`, {
+      type: 'org.bunny.notice.acknowledge.requested', subject: SESSION_ID, dataschema: 'https://bunny.invalid/events/notice-acknowledge/2.0',
+      data: {consumerId: 'pixoo', noticeId: notice.id},
+    }, {timeoutMs: 2000});
+    return reply.status === 'accepted' ? reply.status : reply.error.error.code;
+  };
+  const handle = async (action: 'dismiss' | 'send-again') => {
+    const reply = await consumer.request(`bunny.cmd.inbox-handle.${item.id}`, {
+      type: 'org.bunny.inbox.handle.requested', subject: item.id, dataschema: 'https://bunny.invalid/events/inbox-handle/2.0',
+      data: {expectedRevision: item.revision, action},
+    }, {timeoutMs: 2000});
+    return reply.status === 'accepted' ? reply.status : reply.error.error.code;
+  };
+  assert.equal(await ack(contextOf(other).sdk), 'forbidden');
+  full = false;
+  clock.advance(1000);
+  const inbox = await tool('core_inbox', {});
+  assert.deepEqual([inbox.isError, await ack(consumer), await handle('dismiss'), await handle('send-again')],
+    [true, 'unavailable', 'unavailable', 'unavailable']);
+  assert.match(JSON.stringify(inbox.structuredContent), /"code":"unavailable"/);
+  const history = await tool('core_history', {});
+  assert.equal(history.isError, true);
+  assert.match(JSON.stringify(history.structuredContent), /"code":"unavailable"/);
+  // Send again checks the saved device command via an inbox sync on a fresh gateway.
+  const data = {expectedRevision: item.revision, action: 'send-again'};
+  const resend = await tool('core_handle_inbox', {id: item.id, ...data});
+  const generic = await tool('core_send_command', {family: 'inbox-handle', target: item.id, data});
+  const family = await call('/api/v2/families/inbox-item', reader.token);
+  assert.deepEqual({refused: resend.isError, status: family.status, attempts, commands: gadget.commands.length},
+    {refused: true, status: 503, attempts: 1, commands: 1}, 'inbox sync and handling do not reopen storage or send');
+  for (const answer of [resend, generic]) {
+    assert.equal(answer.isError, true);
+    assert.match(JSON.stringify(answer.structuredContent), /"code":"unavailable"/);
+  }
+  assert.equal((family.body.error as {code: string}).code, 'unavailable');
+
+  const combined = await consumer.sync(['session', 'inbox-item'], () => {}, {timeoutMs: 2000});
+  assert.equal(combined.status, 'synced', 'a session sync can still recover storage with the inbox included');
+  try {
+    assert.equal(attempts, 2, 'sync retries after backoff');
+    assert.deepEqual(combined.copy.get({family: 'inbox-item', id: item.id})?.data, item);
+  } finally {await combined.copy.close();}
+  assert.deepEqual((await notices(consumer))?.[0], notice);
+  const recovered = await call('/api/v2/families/inbox-item', reader.token);
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(recovered.body.records, items);
+  assert.deepEqual((await tool('core_inbox', {})).structuredContent.data.result.items, items);
+  assert.equal(await ack(consumer), 'accepted');
+  assert.deepEqual((await notices(consumer))?.[0]?.acknowledgedBy, ['pixoo']);
+  assert.equal(await handle('dismiss'), 'accepted');
+  assert.deepEqual((await tool('core_inbox', {})).structuredContent.data.result.items, []);
+  assert.equal(gadget.commands.length, 1, 'no command is replayed by recovery');
 });
