@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {connectRemote} from '@jimmie-potts/sdk';
-import {FAMILY, SOURCE, createPresenceModule, presenceSchemas, type PresenceObservation} from '@jimmie-potts/presence-pro';
+import {FAMILY, SOURCE, SIGNAL_TYPE, type SignalBatch, createPresenceModule, presenceSchemas, type PresenceObservation} from '@jimmie-potts/presence-pro';
 import {SimulatedPresence, SYNTHETIC_SECTION} from '@jimmie-potts/presence-pro/testing';
 import {createCoreModule} from './fixtures/core.js';
 import {edgeConfig, it, run, waitFor} from './support.js';
@@ -10,7 +10,7 @@ it('Presence Pro disposable runtime exposes authenticated state, SDK sync and pr
   const section = structuredClone(SYNTHETIC_SECTION);
   const first = section.sensors[0]; assert.ok(first?.calibration);
   first.calibration = {...first.calibration, revision: 2, local: {x: [2, 3, 5, 6], z: [0, 1, 3, 4], dx: .25, dz: -.5}};
-  const files = await edgeConfig(context, [reader], {modules: {'presence-pro': section}});
+  const files = await edgeConfig(context, [reader], {launcher: false, modules: {'presence-pro': section}});
   const device = new SimulatedPresence();
   const {runtime, logs} = await run(context, {modules: [createCoreModule(), createPresenceModule({native: device.native})], configFile: files.config, edge: {schemas: presenceSchemas}});
   const read = async (path: string, authorized = true) => fetch(new URL(path, runtime.url), {headers: authorized ? {authorization: `Bearer ${reader.token}`} : {}});
@@ -39,6 +39,39 @@ it('Presence Pro disposable runtime exposes authenticated state, SDK sync and pr
   assert.equal(synced.copy.states().length, 2);
   positions(synced.copy.states().map(state => state.data));
   await synced.copy.close();
+  const path = `/api/v2/history?kind=occurrence&source=${encodeURIComponent(SOURCE)}`;
+  assert.equal((await read(path, false)).status, 401);
+  const signals = async () => {
+    const response = await read(path);
+    assert.equal(response.status, 200);
+    const page = await response.json() as {rows: {type: string; record: {data: SignalBatch}}[]};
+    return page.rows.filter(row => row.type === SIGNAL_TYPE).map(row => row.record);
+  };
+  for (const value of [true, false, true, true]) device.act({device: 'presence-pro', action: 'report', id: 'presence-a', key: 13, value});
+  await waitFor(async () => (await signals()).some(({data}) => data.readings.some(item => item.channel === 'pir')));
+  const records = await signals();
+  const bursts = records.filter(({data}) => data.readings.some(item => item.channel === 'pir'));
+  assert.deepEqual(bursts.flatMap(({data}) => data.readings.filter(item => item.channel === 'pir')
+    .map(item => item.status === 'reported' && item.value)), [true, false, true, true]);
+  const burst = bursts[0]?.data;
+  assert.ok(burst);
+  assert.equal(burst.sensorId, first.id);
+  assert.deepEqual(burst.calibrationRevision, {status: 'known', value: 2});
+  assert.ok(records.some(({data}) => data.sensorId === 'presence-b' && !data.configured.includes('pir')));
+  assert.ok(records.some(({data}) => data.readings.some(item => item.channel === 'occupancy' && item.possiblyCached)));
+  context.diagnostic(`Four PIR receipts, ${bursts.length} occurrence(s), ${bursts.reduce((sum, row) => sum + Buffer.byteLength(JSON.stringify(row)), 0)} bytes of serialized history records`);
+  const axes = Array.from({length: 40}, (_, index) => 2000 + index);
+  for (const value of axes) device.act({device: 'presence-pro', action: 'report', id: 'presence-a', key: 2, value});
+  const axisReports = async () => (await signals()).filter(({data}) => data.sensorId === first.id && data.sequence > burst.sequence)
+    .flatMap(({data}) => data.readings.filter(item => item.channel === 'target-1-x').map(item => item.status === 'reported' && item.value));
+  await waitFor(async () => (await axisReports()).length >= axes.length);
+  assert.deepEqual(await axisReports(), axes);
+  device.act({device: 'presence-pro', action: 'report', id: 'presence-a', key: 2, value: 1000});
+  await waitFor(async () => {
+    const x = (await states()).find(state => state.id === first.id)?.targets[0]?.rawMm.x;
+    return x?.status === 'known' && x.value === 1000 && (await axisReports()).at(-1) === 1000;
+  });
+  positions(await states());
   device.act({device: 'presence-pro', action: 'offline', id: 'presence-a'});
   await waitFor(async () => (await states()).find(state => state.id === 'presence-a')?.connection === 'disconnected');
   const disconnected = (await states()).find(state => state.id === 'presence-a'); assert.equal(disconnected?.occupancy.value, 'unknown');
@@ -48,6 +81,7 @@ it('Presence Pro disposable runtime exposes authenticated state, SDK sync and pr
     const page = await response.json() as {rows: {record: {changed?: {connection?: string; occupancy?: {value: string}}}}[]};
     return page.rows.some(row => row.record.changed?.connection === 'disconnected' && row.record.changed.occupancy?.value === 'unknown');
   });
+  await waitFor(async () => (await signals()).some(({data}) => data.sensorId === first.id && data.event === 'disconnected'));
   await remote.close(); await runtime.stop();
   assert.ok(!JSON.stringify(logs).includes(reader.token));
 });

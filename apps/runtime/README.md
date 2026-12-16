@@ -75,7 +75,10 @@ configured location from the National Weather Service and publishes synced
 
 The [Presence Pro module](../../modules/presence-pro/README.md) subscribes to one
 or two explicitly configured stock ESPHome sensors and publishes reported
-occupancy/zones and approximate anonymous positions. Cached/held reports and
+occupancy/zones and approximate anonymous positions. Its
+[private signal history](../../modules/presence-pro/README.md#independent-signal-history)
+preserves separate readings, including equal repeats, as SDK occurrences.
+Cached/held reports and
 receipt times retain their limitations; no device setting is written.
 
 ## Hosting profiles

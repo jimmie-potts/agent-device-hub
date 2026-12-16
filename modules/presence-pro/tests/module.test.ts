@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {InProcessBus, type BunnyModule} from '@jimmie-potts/sdk';
 import {ModuleHarness} from '@jimmie-potts/sdk/testing';
-import {FAMILY, type PresenceObservation} from '../src/contracts.js';
+import {FAMILY, type PresenceObservation, type SignalBatch, type SignalReading} from '../src/contracts.js';
 import {CONNECT_LIMIT_MS, createPresenceModule} from '../src/module.js';
 import {NativeFault, type NativeCallbacks, type NativeFactory} from '../src/native.js';
 import {SYNTHETIC_SECTION, reports} from '../src/simulated.js';
@@ -13,7 +13,13 @@ import {presenceValidator} from '../src/families.js';
 import type {ScalarReport} from '../src/projection.js';
 
 const flush = async (): Promise<void> => { for (let index = 0; index < 8; index++) await new Promise(resolve => { setImmediate(resolve); }); };
+function publicationGate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(release => { resolve = release; });
+  return {promise, resolve};
+}
 class World {
+  beforePublish?: (key: string) => Promise<void>;
   now = 1_800_000_000_000;
   timers: {at: number; run: () => unknown; cancelled: boolean}[] = [];
   sessions: {id: string; callback: NativeCallbacks; closed: boolean}[] = [];
@@ -51,8 +57,16 @@ async function hosted(t: TestContext, world: World, directory?: string, section:
   const stateDir = directory ?? await mkdtemp(join(tmpdir(), 'presence-module-'));
   const bus = new InProcessBus({now: world.clock.now});
   const reader = bus.connect('bunny/parts/presence-reader');
-  await reader.subscribe<PresenceObservation>('bunny.state.presence-observation.*', message => { assert.equal(presenceValidator().validate(message, {nowMs: world.now}).ok, true); world.states.set(message.data.id, message.data); });
-  const host = new ModuleHarness(createPresenceModule({native: world.native}), {bus, clock: world.clock, scheduler: world.scheduler, stateDir, section});
+  const validator = presenceValidator();
+  await reader.subscribe<PresenceObservation>('bunny.state.presence-observation.*', message => { assert.equal(validator.validate(message, {nowMs: world.now}).ok, true); world.states.set(message.data.id, message.data); });
+  const original = createPresenceModule({native: world.native});
+  const module: typeof original = {...original, start: context => original.start({...context, sdk: {...context.sdk,
+    publish: async (key, draft, options) => {
+      if (world.beforePublish) await world.beforePublish(key);
+      return context.sdk.publish(key, draft, options);
+    },
+  }})};
+  const host = new ModuleHarness(module, {bus, clock: world.clock, scheduler: world.scheduler, stateDir, section});
   let stopped = false;
   const stop = async (): Promise<void> => { if (stopped) return; stopped = true; await host.stop(); await reader.close(); };
   t.after(async () => { await stop(); if (directory === undefined) await rm(stateDir, {recursive: true, force: true}); });
@@ -142,4 +156,113 @@ void test('a delayed secret read is inside the attempt bound; late resolution ca
   resolveSecret?.(Buffer.alloc(32).toString('base64')); await flush();
   assert.equal(world.sessions.filter(session => session.id === 'presence-a').length, 0);
   assert.equal(world.current('presence-b').connection, 'connected');
+});
+
+void test('each received signal survives a burst while the map publishes only the latest state', async t => {
+  const world = new World();
+  const {reader} = await hosted(t, world);
+  const seen: SignalReading[] = [];
+  await reader.subscribe<SignalBatch>('bunny.event.presence-signals.presence-a', message => {
+    seen.push(...message.data.readings);
+  });
+  await world.advance(0);
+  const session = world.sessions.find(item => item.id === 'presence-a');
+  assert.ok(session);
+  seen.length = 0;
+  const gate = publicationGate();
+  world.beforePublish = key => key.endsWith('presence-a') ? gate.promise : Promise.resolve();
+  session.callback.report({key: 5, value: true});
+  await flush();
+  for (const value of [true, false, true, true]) {
+    world.now++;
+    session.callback.report({key: 1, value});
+  }
+  session.callback.report({key: 2, value: 1250});
+  world.now++;
+  session.callback.report({key: 3, value: 2500});
+  await flush();
+  gate.resolve();
+  await flush();
+  assert.equal(world.current().occupancy.value, 'occupied');
+  assert.deepEqual(seen.slice(1).map(item => [item.channel, item.status === 'reported' && item.value, item.receivedAtMs - world.now]), [
+    ['occupancy', true, -4], ['occupancy', false, -3], ['occupancy', true, -2], ['occupancy', true, -1],
+    ['target-1-x', 1250, -1], ['target-1-y', 2500, 0],
+  ]);
+});
+
+void test('optional typed reports distinguish missing, invalid and false, with a fresh cache boundary after reconnect', async t => {
+  const world = new World(), section = structuredClone(SYNTHETIC_SECTION);
+  const sensor = section.sensors[0], target = sensor?.targets[0];
+  assert.ok(sensor && target);
+  Object.assign(sensor, {pir: {key: 13}, static: {key: 14}, tracking: {key: 15}, mmwave: {key: 16}});
+  Object.assign(target, {speed: {key: 17}, angle: {key: 18}, distance: {key: 19}, resolution: {key: 20}});
+  const {reader} = await hosted(t, world, undefined, section);
+  const batches: SignalBatch[] = [];
+  const validator = presenceValidator();
+  await reader.subscribe<SignalBatch>('bunny.event.presence-signals.*', message => {
+    assert.equal(validator.validate(message).ok, true);
+    batches.push(message.data);
+  });
+  await world.advance(0);
+  const a = world.sessions.find(item => item.id === sensor.id);
+  assert.ok(a);
+  const mapRevision = world.current().revision;
+  for (const value of [false, 'invalid']) a.callback.report({key: 13, value});
+  a.callback.report({key: 13, value: false, missing: true});
+  a.callback.report({key: 17, value: -3, unit: 'cm/s'});
+  a.callback.report({key: 19, value: NaN});
+  await flush();
+  assert.equal(world.current().revision, mapRevision, 'history-only readings must not refresh the map');
+  a.callback.disconnected('unavailable');
+  a.callback.report({key: 13, value: true});
+  await world.advance(1000);
+  const own = batches.filter(item => item.sensorId === sensor.id);
+  assert.ok(batches.some(item => item.sensorId !== sensor.id && !item.configured.includes('pir')));
+  assert.deepEqual(own[0]?.configured.filter(name => !['occupancy', 'held', 'zone-zone-one', 'target-1-active', 'target-1-x', 'target-1-y'].includes(name)),
+    ['pir', 'static', 'tracking', 'mmwave', 'target-1-speed', 'target-1-distance', 'target-1-angle', 'target-1-resolution']);
+  const all = own.flatMap(item => item.readings);
+  const pir = all.filter(item => item.channel === 'pir');
+  assert.deepEqual(pir.map(item => [item.status, item.possiblyCached]), [['reported', true], ['invalid', false], ['missing', false]]);
+  assert.ok(pir[0]?.status === 'reported' && pir[0].value === false);
+  assert.equal(all.find(item => item.channel === 'target-1-speed')?.unit, 'cm/s');
+  assert.equal(all.find(item => item.channel === 'target-1-distance')?.status, 'invalid');
+  assert.deepEqual(own.filter(item => item.event !== 'readings').map(item => [item.event, item.connection]),
+    [['connected', 1], ['disconnected', 1], ['connected', 2]]);
+  assert.equal(all.filter(item => item.channel === 'occupancy' && item.possiblyCached).length, 2);
+});
+
+void test('a blocked and then rejected publish exposes a gap, bounds backlog and isolates the other Pro', async t => {
+  const world = new World();
+  const {reader} = await hosted(t, world);
+  const batches: SignalBatch[] = [];
+  await reader.subscribe<SignalBatch>('bunny.event.presence-signals.*', message => { batches.push(message.data); });
+  await world.advance(0);
+  const [a, b] = world.sessions;
+  assert.ok(a && b);
+  const gate = publicationGate();
+  let waiting = true;
+  world.beforePublish = async key => {
+    if (key === 'bunny.event.presence-signals.presence-a' && waiting) {
+      waiting = false;
+      await gate.promise;
+      throw new Error('synthetic refusal');
+    }
+  };
+  a.callback.report({key: 1, value: false});
+  await flush();
+  for (let i = 0; i < 300; i++) a.callback.report({key: 2, value: i});
+  b.callback.report({key: 1, value: false});
+  await flush();
+  const other = batches.at(-1);
+  gate.resolve();
+  await flush();
+  assert.equal(other?.sensorId, b.id);
+  assert.equal(other?.dropped, 0);
+  const own = batches.filter(item => item.sensorId === a.id);
+  const recovered = own.slice(2);
+  assert.ok(recovered.length <= 8);
+  assert.equal(recovered[0]?.sequence, 6);
+  assert.equal(recovered[0]?.dropped, 65);
+  assert.equal(recovered.flatMap(batch => batch.readings).length, 236);
+  assert.equal(world.current().targets[0]?.rawMm.x.status, 'known');
 });

@@ -26,7 +26,11 @@ also runs that focused suite through `test:runtime:built`. It covers the two
 independent sources, unknown/reset behavior, calibration, actual loopback Native
 API packets and authenticated state/history reads. Run `npm run typecheck`,
 `npm run lint:js`, `npm run check:workflow` and `npm run test:workflow` too.
-Synthetic reports do not qualify physical devices; #1842 owns that pilot.
+Check independent receipt ordering and size with
+`node --test apps/runtime/dist/tests/presence-pro.test.js` and the existing
+[Furnished apartment checks](../apps/runtime/DEVELOPMENT.md#furnished-apartment-checks).
+Use private test storage outside every checkout. Synthetic reports cannot
+qualify physical devices. The initial pilot and later channel checks are separate.
 
 Use Node 24 from `.nvmrc` and run `npm ci` at the repository root. Read the
 [delivery workflow](sdlc.md) before implementation. For current product work,

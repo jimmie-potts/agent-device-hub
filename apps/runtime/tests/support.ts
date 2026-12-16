@@ -65,7 +65,7 @@ async function writePrivate(file: string, text: string, mode = 0o600): Promise<v
  */
 export async function edgeConfig(context: TestContext, parts: readonly EdgePart[], options: {
   modules?: Record<string, unknown>; browserAccess?: 'trusted-loopback'; editorLinks?: Record<string, string>; placeLinks?: Record<string, string>;
-  credentials?: string; mode?: number; mcp?: boolean;
+  credentials?: string; mode?: number; mcp?: boolean; launcher?: boolean;
 } = {}): Promise<{config: string; credentials: string; dir: string}> {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'bunny-config-')));
   await chmod(dir, 0o700);
@@ -77,7 +77,8 @@ export async function edgeConfig(context: TestContext, parts: readonly EdgePart[
   await writePrivate(credentials, options.credentials ?? JSON.stringify({schema: CREDENTIALS_SCHEMA, credentials: listed}), options.mode);
   const config = join(dir, 'runtime-config.json');
   const edge = {
-    credentials, ...(options.browserAccess === undefined ? {} : {browserAccess: options.browserAccess}), ...(options.mcp === undefined ? {} : {mcp: options.mcp}),
+    credentials, ...(options.launcher === undefined ? {} : {launcher: options.launcher}),
+    ...(options.browserAccess === undefined ? {} : {browserAccess: options.browserAccess}), ...(options.mcp === undefined ? {} : {mcp: options.mcp}),
     ...(options.editorLinks === undefined ? {} : {editorLinks: options.editorLinks}), ...(options.placeLinks === undefined ? {} : {placeLinks: options.placeLinks}),
   };
   await writePrivate(config, JSON.stringify({schema: CONFIG_SCHEMA, modules: options.modules ?? {}, edge}));

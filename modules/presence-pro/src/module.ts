@@ -2,6 +2,7 @@ import {DeviceAvailability, Outcome, recordLog, type BunnyModule, type Cancel, t
 import {configurePresence, type PresenceConfig, type SensorConfig} from './configuration.js';
 import {FAMILY, SCHEMA, TYPE, keyOf, type PresenceObservation} from './contracts.js';
 import {NativeFault, nativeFactory, type NativeFactory, type NativeSession} from './native.js';
+import {SignalWriter} from './signals.js';
 import {Projection} from './projection.js';
 
 export const CONNECT_LIMIT_MS = 5000;
@@ -11,7 +12,7 @@ export function createPresenceModule(options: {native?: NativeFactory} = {}): Bu
   return {manifest: {name: 'presence-pro', apiVersion: '1.3', configure: configurePresence},
     start: async context => { owner = new Owner(context, options.native ?? nativeFactory); await owner.start(); }, stop: () => owner?.stop()};
 }
-type Sensor = {config: SensorConfig; projection: Projection; generation: number; session: NativeSession | undefined; timer: Cancel | undefined;
+type Sensor = {config: SensorConfig; signals: SignalWriter; projection: Projection; generation: number; session: NativeSession | undefined; timer: Cancel | undefined;
   abort: AbortController | undefined; failures: number; starting: boolean; staged: Projection | undefined};
 class Owner {
   readonly #context: ModuleContext<PresenceConfig>;
@@ -29,7 +30,7 @@ class Owner {
     const database = context.database();
     database.exec('CREATE TABLE IF NOT EXISTS presence_revision (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL) STRICT; INSERT OR IGNORE INTO presence_revision VALUES(1,0)');
     this.#revision = (database.prepare('SELECT revision FROM presence_revision WHERE id=1').get() as {revision: number}).revision;
-    this.#sensors = (context.config?.sensors ?? []).map(config => ({config, projection: new Projection(config), generation: 0, session: undefined, timer: undefined,
+    this.#sensors = (context.config?.sensors ?? []).map(config => ({config, signals: new SignalWriter(context, config), projection: new Projection(config), generation: 0, session: undefined, timer: undefined,
       abort: undefined, failures: 0, starting: false, staged: undefined}));
     for (const sensor of this.#sensors) sensor.projection.current.revision = ++this.#revision;
     database.prepare('UPDATE presence_revision SET revision=? WHERE id=1').run(this.#revision);
@@ -43,7 +44,7 @@ class Owner {
   async stop(): Promise<void> {
     this.#stopped = true;
     for (const sensor of this.#sensors) this.#retire(sensor);
-    await this.#write;
+    await Promise.all([this.#write, ...this.#sensors.map(sensor => sensor.signals.flush())]);
   }
   #retire(sensor: Sensor): void {
     sensor.generation += 1;
@@ -58,6 +59,7 @@ class Owner {
   }
   async #connect(sensor: Sensor): Promise<void> {
     this.#retire(sensor);
+    sensor.signals.begin();
     const generation = sensor.generation;
     const current = (): boolean => !this.#stopped && sensor.generation === generation;
     const abort = new AbortController(); sensor.abort = abort; sensor.starting = true;
@@ -76,6 +78,7 @@ class Owner {
         report: report => {
           if (!current()) return;
           const at = this.#context.clock.now();
+          if (sensor.signals.report(report, at) === 'history-only') return;
           if (sensor.starting) {
             sensor.staged?.report(report, at);
             return;
@@ -90,6 +93,7 @@ class Owner {
       cancel(); sensor.starting = false; sensor.failures = 0;
       if (sensor.staged !== undefined) sensor.projection = sensor.staged;
       sensor.staged = undefined;
+      sensor.signals.boundary('connected');
       this.#availability.reached(sensor.config.id); this.#mark(sensor);
     };
     try { await Promise.race([work(), aborted]); } catch (error) {
@@ -98,6 +102,7 @@ class Owner {
   }
   #failed(sensor: Sensor, code: NativeFault['code']): void {
     this.#retire(sensor);
+    sensor.signals.boundary('disconnected');
     sensor.projection.disconnected(code);
     this.#availability.unreachable(sensor.config.id, code); this.#mark(sensor);
     sensor.failures = Math.min(sensor.failures + 1, 16);

@@ -114,6 +114,65 @@ The module ships in the configured Mac production profile with device control
 explicitly enabled. Its simulation declaration preserves refusal by restricted
 browser profiles. `--simulate` uses fictional reports and contacts no device.
 
+## Independent signal history
+
+The same subscription sends sensor receipts to private core history before
+the live map combines updates. Existing configurations need no migration.
+Select additional stock bindings on each unit using discovered numeric keys.
+For example, these fictional entries extend the sensor above.
+
+| Location | Optional bindings | Native type |
+| --- | --- | --- |
+| Sensor | `"pir":{"key":13}`, `"static":{"key":14}`, `"tracking":{"key":15}`, `"mmwave":{"key":16}` | BinarySensor |
+| Each target | `"speed":{"key":17}`, `"distance":{"key":18}`, `"angle":{"key":19}`, `"resolution":{"key":20}` | Sensor |
+
+Here `static` and `tracking` are the two independent radar presence flags.
+The optional `mmwave` aggregate combines radar inputs. Keep it and overall
+occupancy distinct from the individual detectors. Leave an unavailable
+binding out. A configured key that fails discovery refuses that connection.
+Target angle measures a target. The separate angle setting describes mounting.
+
+Read `GET /api/v2/history?kind=occurrence&source=bunny%2Fmodules%2Fpresence-pro`
+with existing read access. Follow [history pagination](../../apps/runtime/README.md)
+and select `record.dataschema` ending in `/presence-signals/2.0`.
+The SDK publishes `org.bunny.presence-signals.observed` on
+`bunny.event.presence-signals.<sensorId>`. Import `SignalBatch` from the
+contracts entry point. State sync continues to return the current map only.
+
+- Group by `sensorId` and `runId` (a fresh epoch per unit on module start).
+  Read batches by `sequence` starting at one, then use array order. Equal
+  values and equal timestamps are separate receipts. Core deduplicates
+  retransmission of the same message. Ordinary state spans are unchanged.
+- `connection` counts attempts within that epoch. A new attempt, disconnect
+  or restart breaks continuity. Early subscription receipts can precede
+  the connected marker. The first report per channel per attempt carries
+  `possiblyCached`. No report proves sample freshness.
+- Batch `receivedAtMs` marks the first reading or connection boundary. Each
+  reading has its own receipt time. Keep mapping and calibration revisions
+  with the evidence. Never use queue publication time as the sensor clock.
+- `configured` lists selected sensor channels, including `zone-<id>` and
+  `target-<slot>-<field>`. An omitted input is unavailable. A selected
+  input may be silent. A `reported` value can be false or zero. A missing
+  state or invalid value carries its own status without a fabricated value.
+  Numeric units come from discovery. Unrecognized or absent units are
+  `unknown`. Settings and exclusion text stay in the projection path.
+- Raw readings precede validity checks. Never treat axes alone as a usable
+  point. The live projection still applies activation, masks, detail and
+  calibration. A slot cannot identify a person.
+
+Each sensor buffers eight pending batches of up to 32 readings plus one
+publication in flight. On overflow the oldest pending batch is lost.
+`dropped` reports the number of readings discarded locally since the last
+successful publish, including rejected publications. A sequence hole also
+reveals missing intermediate batches downstream. A publish cannot prove a
+core commit. Loss at the end of a stream may remain invisible. Do not fill
+gaps or infer vacancy. There is no replay queue.
+
+History size depends on the unit's reporting rate and how many callbacks
+arrive together. The disposable runtime test measures the serialized bytes
+for four synthetic PIR receipts, excluding SQLite indexes and diagnostics.
+Check actual rates and available storage during [installed verification](https://github.com/jimmie-potts/agent-device-hub/issues/2284).
+
 ## Consumer record
 
 Import browser-safe types and constants from
@@ -146,12 +205,12 @@ The library's reconnect is disabled. A failed sensor leaves the other usable.
 Heartbeats observe transport health, not physical sample age or sensor accuracy.
 
 Only the SDK owner revision is stored in `presence-pro.sqlite`. Live reports
-are never restored. Publications coalesce to one pending current state per
-sensor; dropped observations and history gaps are accepted. Core history keeps
+are never restored. Map publications coalesce to one pending current state per
+sensor. Independent receipts use the separate occurrence path above. Core history keeps
 normal change rows and SDK duplicate handling. Its existing bookkeeping accepts
 the occupancy receipt's numeric leaf; zone/target/held receipt changes can remain
 ordinary change rows because current bookkeeping does not admit array positions
-or hold members. No raw archive, replay queue or new recovery store is added.
+or hold members. No second archive or recovery store is added.
 
 Endpoints, key material, room geometry, occupancy, coordinates and receipt times
 stay private. Authenticated existing read-scoped clients can read reports and

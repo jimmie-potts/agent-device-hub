@@ -1,7 +1,8 @@
-import {FAMILY, SOURCE, type PresenceObservation} from '@jimmie-potts/presence-pro/contracts';
+import {FAMILY, SOURCE, SIGNAL_TYPE, type SignalBatch, type PresenceObservation} from '@jimmie-potts/presence-pro/contracts';
 import {SYNTHETIC_SECTION} from '@jimmie-potts/presence-pro/testing';
-import {act, answers, bodyOf, expect, holds, running, type Harness, type Scenario} from '../framework.js';
+import {act, answers, bodyOf, expect, holds, refusedWith, running, type Harness, type Scenario} from '../framework.js';
 
+const history = `/api/v2/history?kind=occurrence&source=${encodeURIComponent(SOURCE)}`;
 const state = (h: Harness, id: string) => h.reader.states<PresenceObservation>(FAMILY, SOURCE).find(message => message.data.id === id)?.data;
 export const scenarios: readonly Scenario[] = [{
   id: 'presence-pro-reports', title: 'two stock sensor reports preserve anonymous approximate points and disconnect uncertainty',
@@ -13,6 +14,19 @@ export const scenarios: readonly Scenario[] = [{
       const records = bodyOf<{records: PresenceObservation[]}>(answer)?.records;
       return answer.status === 200 && records?.length === 2 && records.every(record => record.targets[0]?.apartmentMeters.status === 'known' && record.occupancy.receivedAtMs.status === 'known') || 'authenticated calibrated records missing';
     })),
+    expect('anonymous history reads are refused', answers({as: 'anonymous', method: 'GET', path: history},
+      answer => refusedWith(answer, 401, 'unauthenticated'))),
+    act('one PIR changes and repeats while occupancy stays true', async h => {
+      for (const value of [true, false, true, true]) await h.simulate({device: 'presence-pro', action: 'report', id: 'presence-a', key: 13, value});
+    }),
+    expect('the authenticated reader sees all four motion receipts in order', answers({as: 'reader', method: 'GET', path: history}, answer => {
+      const rows = bodyOf<{rows: {type: string; record: {data: SignalBatch}}[]}>(answer)?.rows ?? [];
+      const motion = rows.filter(row => row.type === SIGNAL_TYPE && row.record.data.sensorId === 'presence-a')
+        .flatMap(row => row.record.data.readings.filter(item => item.channel === 'pir'));
+      return answer.status === 200 && motion.length === 4 && motion.every((item, index) =>
+        item.status === 'reported' && item.value === (index !== 1) && Number.isSafeInteger(item.receivedAtMs)) || 'missing independent PIR history';
+    })),
+    expect('PIR history leaves map occupancy intact', h => state(h, 'presence-a')?.occupancy.value === 'occupied' || 'occupancy changed'),
     act('one sensor disconnects', h => h.simulate({device: 'presence-pro', action: 'offline', id: 'presence-a'})),
     expect('the disconnected sensor is unknown and the second is usable', h => state(h, 'presence-a')?.occupancy.value === 'unknown' && state(h, 'presence-a')?.connection === 'disconnected'
       && state(h, 'presence-b')?.occupancy.value === 'occupied' || 'disconnect claimed absence or affected the second sensor'),
