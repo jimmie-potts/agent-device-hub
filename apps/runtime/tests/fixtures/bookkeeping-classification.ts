@@ -55,6 +55,7 @@ export const STATE_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'blisslights-state/2.1': [],
   'blisslights-state/2.2': [],
   'blisslights-state/2.3': [],
+  'blisslights-state/2.4': [],
   'microduck-state/2.0': [],
   'reachy-state/2.0': [],
   'nanoleaf-wall/2.0': [],
@@ -69,7 +70,7 @@ export const STATE_FAMILIES: Readonly<Record<string, readonly string[]>> = {
 /** Each module's own families that are not state: commands and occurrences, so that a new one is classified too. */
 export const OTHER_MODULE_FAMILIES: readonly string[] = [
   'lifx-pattern-control/2.0', 'lifx-color-set/2.0', 'lifx-temperature-set/2.0',
-  'blisslights-control/2.0', 'blisslights-control/2.1', 'blisslights-control/2.2', 'blisslights-control/2.3', 'blisslights-result/2.0', 'blisslights-result/2.1', 'blisslights-result/2.3',
+  'blisslights-control/2.0', 'blisslights-control/2.1', 'blisslights-control/2.2', 'blisslights-control/2.3', 'blisslights-control/2.4', 'blisslights-result/2.0', 'blisslights-result/2.1', 'blisslights-result/2.3',
   'blisslights-work/2.0', 'blisslights-work/2.1', 'blisslights-work/2.2', 'blisslights-work/2.3',
   'microduck-gesture/2.0', 'microduck-stop/2.0', 'microduck-control/2.0', 'microduck-auto/2.0',
   'nanoleaf-reactive-preset-save/2.0', 'nanoleaf-show-save/2.0', 'nanoleaf-show-generate/2.0', 'nanoleaf-show-generate-cancel/2.0',

@@ -1,3 +1,4 @@
+import type {LibraryEdit, Look} from './effects.js';
 export const target = 'sky-lite';
 export const helper = 'bunny/parts/blisslights-mac';
 export const owner = 'bunny/modules/blisslights';
@@ -10,6 +11,8 @@ export const lightingControl = 'https://bunny.invalid/events/blisslights-control
 export const lightingWork = 'https://bunny.invalid/events/blisslights-work/2.1';
 export const effectControl = 'https://bunny.invalid/events/blisslights-control/2.2';
 export const effectWork = 'https://bunny.invalid/events/blisslights-work/2.2';
+export const libraryControl = 'https://bunny.invalid/events/blisslights-control/2.4';
+export const libraryState = 'https://bunny.invalid/events/blisslights-state/2.4';
 export const levelControl = 'https://bunny.invalid/events/blisslights-control/2.3';
 export const levelWork = 'https://bunny.invalid/events/blisslights-work/2.3';
 export const simulatedResult = 'https://bunny.invalid/events/blisslights-result/2.3';
@@ -32,10 +35,11 @@ export type Reading = {powered?: boolean; rotation: ReturnType<typeof rotationOf
 export type Result = Reading | {code: typeof failures[number]};
 export type Work = {action: Action} | EditWork;
 export type Report = {requestId: string; result: Reading | {error: {code: typeof failures[number]; retryable: boolean}}};
-export type Control = ({action: Action} | Edit) & {expectedConfigurationRevision: number; expectedGeneration: {epoch: string; sequence: number}};
+export type Control = ({action: Action} | Edit | LibraryEdit) & {expectedConfigurationRevision: number; expectedGeneration: {epoch: string; sequence: number}};
 export const freshMs = 120_000;
 export type State = {
   id: string; revision: number; configurationRevision: number; generation: Control['expectedGeneration'];
+  effects?: Look[];
   previous?: Layers;
   observationRevision: number; reading: Reading | null; available: boolean; pending: boolean; uncertain: boolean; simulated: boolean;
 };

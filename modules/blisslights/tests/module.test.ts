@@ -6,8 +6,8 @@ import {join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import {InProcessBus} from '@jimmie-potts/sdk';
-import {ModuleHarness} from '@jimmie-potts/sdk/testing';
-import {controlKey, helper, schema, settingsResult, settingsState, target, workKey, type Action, type State} from '../src/contract.js';
+import {manualClock, ModuleHarness} from '@jimmie-potts/sdk/testing';
+import {controlKey, freshMs, helper, libraryControl, schema, settingsResult, settingsState, target, workKey, type Action, type State} from '../src/contract.js';
 import {createModule} from '../src/index.js';
 
 void test('only the assigned writer can report a result and restart never replays unfinished changes', async t => {
@@ -269,4 +269,108 @@ void test('shipped simulator keeps standby and the exact effect across restart u
   const awake = await send('wake', {action: 'set-power', enabled: true});
   assert.equal(awake?.powered, true);
   assert.deepEqual(awake?.settings, edited?.settings);
+});
+
+void test('named effects persist without a writer, reject stale replacements and never replay', async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'sky-library-'));
+  const bus = new InProcessBus(), core = bus.connect('bunny/core'), mac = bus.connect(helper);
+  const start = () => new ModuleHarness(createModule(), {stateDir, bus, section: {configurationRevision: 1}});
+  let host = start(), work = 0;
+  let state: State;
+  t.after(async () => {await host.stop(); await mac.close(); await core.close(); await rm(stateDir, {recursive: true, force: true});});
+  await mac.respond(workKey, () => {work++; return Promise.resolve(errorBody('unavailable'));});
+  await core.subscribe<State>('bunny.state.blisslights-state.*', message => {state = message.data;});
+  const outcomes: string[] = [];
+  await core.subscribe<{requestId: string}>('bunny.event.blisslights-control.*', m => {outcomes.push(m.data.requestId);});
+  async function until(ok: () => boolean) {
+    for (let i = 0; i < 300 && !ok(); i++) await wait(10);
+    assert.ok(ok());
+  }
+  await host.start();
+  await until(() => Boolean(state));
+  const lighting = {red: 10, green: 5, blue: 0, stars: 128, brightness: 2};
+  const effect = {name: 'Copper', lighting};
+  const create = {action: 'save-effect', ...effect};
+  const send = (requestId: string, change: object, expectedGeneration = state.generation) =>
+    core.request(controlKey, {type: 'org.bunny.blisslights.control.requested', subject: target,
+      dataschema: libraryControl,
+      data: {expectedGeneration, expectedConfigurationRevision: 1, ...change}}, {requestId, timeoutMs: 2000});
+  const generation = () => state.generation;
+  const before = generation();
+  for (const bad of [{...create, name: ' '}, {...create, name: 'TWILIGHT'}, {...create, lighting: {...lighting, brightness: 0}},
+    {...create, lighting: {...lighting, motor: 27}}, {...create, lighting: {...lighting, blue: 256}},
+    {...create, expectedConfigurationRevision: 2}]) {
+    assert.equal((await send('bad', bad)).status, 'rejected');
+  }
+  assert.equal((await send('save', create)).status, 'accepted');
+  await until(() => outcomes.includes('save'));
+  const effects = () => state.effects;
+  assert.deepEqual(effects(), [effect]);
+  const replace = {...create, action: 'replace-effect', lighting: {...lighting, red: 30}};
+  assert.equal((await send('stale', replace, before)).status, 'rejected');
+  assert.equal((await send('same', {...create, name: 'copper'})).status, 'rejected');
+  assert.equal((await send('update', replace)).status, 'accepted');
+  await until(() => outcomes.includes('update'));
+  const epoch = generation().epoch;
+  await host.stop();
+  host = start();
+  await host.start();
+  await until(() => generation().epoch !== epoch);
+  assert.deepEqual(effects(), [{name: effect.name, lighting: replace.lighting}]);
+  assert.equal((await send('save', {...create, name: 'Another'})).status, 'rejected');
+  assert.equal((await send('remove', {action: 'delete-effect', name: effect.name})).status, 'accepted');
+  await until(() => outcomes.includes('remove'));
+  assert.deepEqual(effects() ?? [], []);
+  host.moduleDatabase()?.exec("CREATE TRIGGER refuse BEFORE INSERT ON lighting_library BEGIN SELECT RAISE(FAIL,'database or disk is full'); END");
+  assert.equal((await send('full', create)).status, 'rejected');
+  assert.equal(host.moduleDatabase()?.prepare("SELECT id FROM requests WHERE id='full'").get(), undefined);
+  assert.deepEqual(effects() ?? [], []);
+  assert.equal(work, 0);
+});
+
+void test('an effect save preserves observation expiry and stays in its simulator library', async t => {
+  const clock = manualClock(Date.now());
+  const stateDir = await mkdtemp(join(tmpdir(), 'sky-expiry-'));
+  const bus = new InProcessBus({now: () => clock.now()}), core = bus.connect('bunny/core');
+  const start = (simulated: boolean) => new ModuleHarness(createModule(simulated ? 'shipped' : undefined),
+    {stateDir, bus, section: {configurationRevision: 1}, clock, scheduler: clock.scheduler});
+  let host = start(true), state: State | undefined;
+  t.after(async () => {await host.stop(); await core.close(); await rm(stateDir, {recursive: true, force: true});});
+  await core.subscribe<State>('bunny.state.blisslights-state.*', message => {state = message.data;});
+  async function observe(check: (s: State) => boolean) {
+    for (let i = 0; i < 300 && (!state || !check(state)); i++) await wait(10);
+    assert.ok(state && check(state));
+    return state;
+  }
+  const send = (requestId: string, dataschema: string, data: object) =>
+    core.request(controlKey, {type: 'org.bunny.blisslights.control.requested', subject: target, dataschema,
+      data: {...data, expectedGeneration: state?.generation, expectedConfigurationRevision: 1}}, {requestId, timeoutMs: 2000});
+  await host.start();
+  await observe(s => s.simulated);
+  assert.equal((await send('refresh', schema('blisslights-control'), {action: 'refresh'})).status, 'accepted');
+  const first = await observe(s => s.available);
+  const look = {name: 'Dusk', lighting: {red: 5, green: 0, blue: 25, stars: 1, brightness: 1}};
+  assert.equal((await send('save', libraryControl, {action: 'save-effect', ...look})).status, 'accepted');
+  const saved = await observe(s => s.effects?.length === 1);
+  assert.equal(saved.observationRevision, first.observationRevision);
+  assert.deepEqual(saved.reading, first.reading);
+  const db = host.moduleDatabase();
+  assert.ok(db);
+  db.exec("CREATE TRIGGER transient BEFORE INSERT ON lighting_library BEGIN SELECT RAISE(FAIL,'database or disk is full'); END");
+  assert.equal((await send('full', libraryControl, {action: 'delete-effect', name: look.name})).status, 'rejected');
+  db.exec('DROP TRIGGER transient');
+  assert.equal(db.prepare("SELECT id FROM requests WHERE id='full'").get(), undefined);
+  clock.advance(freshMs);
+  const stale = await observe(s => !s.available);
+  assert.deepEqual(stale.effects, [look]);
+  assert.equal((await send('recover', schema('blisslights-control'), {action: 'refresh'})).status, 'accepted');
+  await observe(s => s.available);
+  await host.stop();
+  host = start(false);
+  await host.start();
+  assert.equal((await observe(s => !s.simulated)).effects, undefined);
+  await host.stop();
+  host = start(true);
+  await host.start();
+  assert.deepEqual((await observe(s => s.simulated)).effects, [look]);
 });

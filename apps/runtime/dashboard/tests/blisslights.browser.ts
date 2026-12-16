@@ -327,3 +327,66 @@ await runJourney('Sky Lite motor and simulated standby', {blisslights: levels}, 
   expect(levels.state().writes).toBe(4);
   expect(sent.length).toBe(6);
 });
+
+const looks = simulatedProjector();
+await runJourney('Sky Lite presets and saved effects', {blisslights: looks}, async (run, world) => {
+  const context = await run.newContext({viewport: viewport.smallPhone});
+  const page = await run.page(context, 'controls');
+  const sent = changes(page);
+  await page.goto(world.url + '/#/module/blisslights/controls');
+  await feed(page, 'connected');
+  const panel = page.getByRole('region', {name: 'Projector controls'});
+  const button = (name: string) => panel.getByRole('button', {name, exact: true});
+  const name = panel.getByLabel('Effect name');
+  await button('Refresh').click();
+  run.step('Preview a preset and store the draft without sending it');
+  await button('Preview Twilight').click();
+  await expect(panel.getByLabel('Nebula color')).toHaveValue('#5a18c8');
+  await expect(panel.locator('dd')).toHaveText(['44', '20', '0', '7', '135', '2', '0']);
+  expect(sent.length).toBe(1);
+  await name.fill('  Reading  ');
+  await button('Save effect').click();
+  await expect(button('Preview Reading')).toBeVisible();
+  run.step('Keep both the name and lighting readable when hovering a preset or saved effect');
+  for (const label of ['Preview Twilight', 'Preview Reading']) {
+    const card = button(label);
+    const palette = () => card.evaluate(element => [
+      getComputedStyle(element).backgroundColor,
+      ...Array.from(element.querySelectorAll('strong, .sky-sample'), node => getComputedStyle(node).color),
+    ]);
+    await name.hover();
+    const resting = await palette();
+    expect(resting).toHaveLength(3);
+    await card.hover();
+    expect(await palette()).toEqual(resting);
+  }
+  await page.reload();
+  await feed(page, 'connected');
+  await button('Preview Reading').click();
+  await expect(panel.getByLabel('Nebula color')).toHaveValue('#5a18c8');
+  run.step('Inspect, cancel and confirm a replacement');
+  await button('Preview Ember').click();
+  await name.fill('reading');
+  await button('Replace effect').click();
+  await expect(panel.locator('.sky-confirm .sky-comparison > div')).toHaveText([
+    'Saved#5A18C8 · Stars 140 · Level 2', 'New#E63008 · Stars 0 · Level 1',
+  ]);
+  await button('Cancel').click();
+  expect(sent.length).toBe(2);
+  await button('Replace effect').click();
+  await button('Confirm replacement').click();
+  await expect(button('Replace effect')).toHaveCount(0);
+  await button('Preview Twilight').click();
+  await button('Preview Reading').click();
+  await expect(panel.getByLabel('Nebula color')).toHaveValue('#e63008');
+  expect(looks.state().writes).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  run.step('Apply once, retaining the motor level, then remove the saved copy');
+  await button('Apply').click();
+  await expect(panel.locator('dd')).toHaveText(['230', '48', '8', '0', '135', '1', '0']);
+  await button('Delete Reading').click();
+  await button('Confirm deletion').click();
+  await expect(button('Preview Reading')).toHaveCount(0);
+  expect(looks.state().writes).toBe(1);
+  expect(sent.length).toBe(5);
+});

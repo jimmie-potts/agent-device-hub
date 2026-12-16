@@ -1,3 +1,4 @@
+import {changeLibrary, type Look} from './effects.js';
 import {shippedProjector, simulation, simulatedProjector} from './simulation.js';
 export {simulatedProjector};
 import {randomUUID} from 'node:crypto';
@@ -6,7 +7,7 @@ import {errorBody, type ErrorCode} from '@jimmie-potts/event-contracts/v2';
 import type {CompletedOutcome, DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import {Outbox, fullDisk, Outcome, recordLog, type BunnyModule, type Cancel, type Command, type Keyed, type ModuleContext,
   type ModuleRegistration, type Reply, type StateDraft} from '@jimmie-potts/sdk';
-import {controlKey, effectControl, effectWork, intended, freshMs, helper, layerState, levelControl, levelWork, lightingControl, lightingWork, owner, remember,
+import {controlKey, effectControl, effectWork, intended, freshMs, helper, layerState, libraryControl, libraryState, levelControl, levelWork, lightingControl, lightingWork, owner, remember,
   resultKey, rotationOf, sameEffect, schema, settingsResult, settingsState, simulatedResult, simulatedState, target, workKey,
   type Control, type Edit, type Reading, type Report, type State, type Work} from './contract.js';
 import {registerFamilies, schemas, validatorForModule} from './families.js';
@@ -31,7 +32,7 @@ function drafts({state, last}: Snapshot): StateDraft<Keyed>[] {
     lastOutcome: last ? {status: 'known', outcome: last} : unknown, lastTransmission: unknown};
   return [
     {type: 'org.bunny.device.updated', subject: id, dataschema: 'https://bunny.invalid/events/device/2.1', data: device},
-    {type: 'org.bunny.blisslights-state.updated', subject: id, dataschema: state.reading?.powered !== undefined ? simulatedState : state.previous ? layerState : state.reading?.settings ? settingsState : schema('blisslights-state'), data: state},
+    {type: 'org.bunny.blisslights-state.updated', subject: id, dataschema: state.effects ? libraryState : state.reading?.powered !== undefined ? simulatedState : state.previous ? layerState : state.reading?.settings ? settingsState : schema('blisslights-state'), data: state},
   ];
 }
 
@@ -50,12 +51,15 @@ class Owner {
     const db = this.#db = context.database();
     this.simulation = simulation === 'shipped' ? shippedProjector(db) : simulation;
     db.exec(`CREATE TABLE IF NOT EXISTS current_rotation(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS lighting_library(simulated INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY) STRICT`);
+    const library = db.prepare('SELECT body FROM lighting_library WHERE simulated=?').get(Number(simulation !== undefined));
     const row = db.prepare('SELECT body FROM current_rotation').get();
     const old: Snapshot | undefined = row ? JSON.parse(String(row.body)) as Snapshot : undefined;
     if (!context.config) throw new Error('Missing Sky Lite configuration');
     const configurationRevision = context.config.configurationRevision;
     this.#snapshot = {job: old?.job ?? null, last: old?.last ?? null, state: {
+      ...(library ? {effects: JSON.parse(String(library.body)) as Look[]} : {}),
       id: target, revision: old?.state.revision ?? 0, generation: {epoch: randomUUID(), sequence: 0},
       configurationRevision, observationRevision: 0, simulated: simulation !== undefined, available: false, uncertain: old?.state.uncertain ?? false,
       pending: Boolean(old?.job), reading: old?.state.configurationRevision === configurationRevision &&
@@ -73,11 +77,15 @@ class Owner {
     return task;
   }
 
-  async #save(next: Snapshot, parent?: Job, outcome?: CompletedOutcome): Promise<void> {
+  async #save(next: Snapshot, parent?: Pick<Job, 'traceparent'>, outcome?: CompletedOutcome, library?: Look[]): Promise<void> {
     next.state.revision++;
     next.state.generation.sequence++;
     const options = parent ? {parent} : {};
     await this.#outbox.transaction(add => {
+      if (library && outcome) {
+        this.#db.prepare('INSERT INTO requests VALUES(?)').run(outcome.requestId);
+        this.#db.prepare('INSERT OR REPLACE INTO lighting_library VALUES(?,?)').run(Number(next.state.simulated), JSON.stringify(library));
+      }
       if (next.job && !this.#snapshot.job) this.#db.prepare('INSERT INTO requests VALUES(?)').run(next.job.requestId);
       this.#db.prepare('INSERT OR REPLACE INTO current_rotation VALUES(1,?)').run(JSON.stringify(next));
       for (const draft of drafts(next)) {
@@ -119,7 +127,7 @@ class Owner {
 
   async #accept(command: Command<Control>): Promise<Reply> {
     if (command.source !== 'bunny/core') return errorBody('forbidden');
-    if ((command.dataschema !== schema('blisslights-control') && command.dataschema !== lightingControl && command.dataschema !== effectControl && command.dataschema !== levelControl) || !this.#validator.validate(command).ok) return errorBody('invalid-message');
+    if ((command.dataschema !== schema('blisslights-control') && command.dataschema !== lightingControl && command.dataschema !== effectControl && command.dataschema !== levelControl && command.dataschema !== libraryControl) || !this.#validator.validate(command).ok) return errorBody('invalid-message');
     const {action, requestId, expectedGeneration, expectedConfigurationRevision} = command.data;
     const {state, job} = this.#snapshot;
     const now = this.context.clock.now();
@@ -128,6 +136,24 @@ class Owner {
     if (this.#db.prepare('SELECT id FROM requests WHERE id=?').get(requestId)) return errorBody('duplicate-conflict');
     if (expectedConfigurationRevision !== state.configurationRevision || expectedGeneration.epoch !== state.generation.epoch ||
         expectedGeneration.sequence !== state.generation.sequence) return errorBody('revision-conflict');
+    if (action === 'save-effect' || action === 'replace-effect' || action === 'delete-effect') {
+      const effects = changeLibrary(state.effects ?? [], command.data);
+      if (!effects) return errorBody('invalid-request');
+      const next = structuredClone(this.#snapshot);
+      next.state.effects = effects;
+      // Storage and its outcome commit together. No device job, new reading or change to last transmission.
+      try {
+        await this.#save(next, command, {requestId, result: Outcome.succeeded, evidence: Outcome.observed}, effects);
+      } catch (error) {
+        // Outbox rejects only before commit. A clean rollback leaves the reading and expiry timer intact.
+        if (!this.#db.isOpen || this.#db.isTransaction) throw error;
+        const code = fullDisk(error) ? 'capacity' : 'internal';
+        recordLog(this.context.log, 'operation.failed', {'bunny.operation': 'storage', 'bunny.code': code}, command);
+        return errorBody(code);
+      }
+      recordLog(this.context.log, 'command.completed', {'bunny.device.id': target, 'bunny.request.id': requestId, 'bunny.outcome': Outcome.succeeded}, command);
+      return {status: 'accepted'};
+    }
     let work: Work;
     if (action !== 'refresh') {
       const {reading} = state;
@@ -221,8 +247,9 @@ class Owner {
         const remaining = next.state.reading.observedAtMs + freshMs - this.context.clock.now();
         this.#age = this.context.scheduler.after(Math.max(0, remaining), () => {
           void this.#exclusive(async () => {
-            if (this.#closed || this.#snapshot !== next) return;
-            const stale = structuredClone(next);
+            const snapshot = this.#snapshot;
+            if (this.#closed || snapshot.job || snapshot.state.observationRevision !== next.state.observationRevision) return;
+            const stale = structuredClone(snapshot);
             stale.state.available = false;
             await this.#save(stale);
           });
