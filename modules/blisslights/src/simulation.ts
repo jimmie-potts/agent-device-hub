@@ -4,6 +4,16 @@ import type {Projector} from './rotation.js';
 class SimulatedProjector implements Projector {
   #effect = [44, 20, 0, 7, 135, 2, 0];
   #writes = 0;
+  #powered = true;
+  readonly simulatedPower = {
+    read: () => Promise.resolve(this.#powered),
+    set: (enabled: boolean) => {
+      this.#powered = enabled;
+      this.#writes++;
+      this.#pending = true;
+      return Promise.resolve();
+    },
+  };
   #pending = false;
   constructor(private loseNext = false, dark = false) {
     if (dark) this.#effect.fill(0, 0, 4);
@@ -13,7 +23,7 @@ class SimulatedProjector implements Projector {
     if (action.action === 'lose-readback') this.loseNext = true;
     if (action.action === 'manual-change') this.#effect[0] = this.#effect[0] === 44 ? 12 : 44;
   }
-  state() {return {rotating: this.#effect[4] !== 0, writes: this.#writes};}
+  state() {return {rotating: this.#powered && this.#effect[4] !== 0, writes: this.#writes};}
   read(): number[] {
     if (this.#pending && this.loseNext) {
       this.loseNext = false;
@@ -23,6 +33,7 @@ class SimulatedProjector implements Projector {
     return [...this.#effect];
   }
   write(fields: readonly number[]): void {
+    if (!this.#powered) throw new Error('Simulated standby');
     this.#effect = [...fields];
     this.#writes++;
     this.#pending = true;
@@ -48,7 +59,14 @@ function remote(link: DeviceLink): Projector {
     if (answer.status !== 'answered') throw new Error('Synthetic link unavailable');
     return answer.value;
   };
-  return {connect: () => Promise.resolve({...session,
+  return {simulatedPower: {
+    async read() {
+      const power = await call('power');
+      if (typeof power !== 'boolean') throw new Error('Invalid simulated power');
+      return power;
+    },
+    async set(enabled) {await call('set-power', enabled);},
+  }, connect: () => Promise.resolve({...session,
     async read() {
       const fields = await call('read');
       if (!Array.isArray(fields) || !fields.every(Number.isInteger)) throw new Error('Invalid simulated effect');
@@ -70,6 +88,8 @@ export function simulation(build: (device: Projector) => BunnyModule): DeviceSim
     memory: {...device, build},
     run: {...device,
       serve(light, {method, args}) {
+        if (method === 'power') return light.simulatedPower.read();
+        if (method === 'set-power' && typeof args === 'boolean') return light.simulatedPower.set(args).then(() => true);
         if (method === 'read') return light.read();
         if (method !== 'write' || !Array.isArray(args) || args.length !== 7 || !args.every(Number.isInteger))
           throw new Error('Invalid simulated operation');

@@ -248,15 +248,17 @@ await runJourney('Sky Lite unconfirmed request', {blisslights: interrupted}, asy
   const panel = page.getByRole('region', {name: 'Projector controls'});
   const button = (name: string) => panel.getByRole('button', {name, exact: true});
   const locked = async () => {
-    for (const name of ['Pause rotation', 'Start breathing', 'Apply']) await expect(button(name)).toBeDisabled();
+    for (const name of ['Pause rotation', 'Start breathing', 'Apply', 'Turn off', 'Set level']) await expect(button(name)).toBeDisabled();
     await expect(button('Refresh')).toBeEnabled();
   };
   await button('Refresh').click();
-  for (const action of ['Start breathing', 'Apply', 'Pause rotation']) {
+  for (const action of ['Start breathing', 'Apply', 'Pause rotation', 'Set level', 'Turn off']) {
     run.step('Lose the HTTP response before admission for ' + action);
     await button('Stars only').click();
     await expect(button('Apply')).toBeEnabled();
     await page.route('**/api/v2/commands/blisslights-control', route => route.abort(), {times: 1});
+    await panel.getByRole('spinbutton', {name: 'Motor level'}).fill('81');
+    await expect(button('Set level')).toBeEnabled();
     const before = sent.length;
     await button(action).click();
     await expect(panel).toContainText('Uncertain result');
@@ -273,4 +275,55 @@ await runJourney('Sky Lite unconfirmed request', {blisslights: interrupted}, asy
     expect(sent.length).toBe(before + 2);
     expect(interrupted.state().writes).toBe(0);
   }
+});
+
+const levels = simulatedProjector();
+await runJourney('Sky Lite motor and simulated standby', {blisslights: levels}, async (run, world) => {
+  const context = await run.newContext({viewport: {width: 320, height: 740}});
+  const page = await run.page(context, 'controls');
+  const sent = changes(page);
+  await page.goto(world.url + '/#/module/blisslights/controls');
+  await feed(page, 'connected');
+  const panel = page.getByRole('region', {name: 'Projector controls'});
+  const button = (name: string) => panel.getByRole('button', {name, exact: true});
+  const motor = panel.getByRole('spinbutton', {name: 'Motor level'});
+  run.step('Set an explicit motor level with no write while editing');
+  await button('Refresh').click();
+  await expect(motor).toHaveValue('135');
+  for (const value of ['0', '256', '1.5', '', '135']) {
+    await motor.fill(value);
+    await expect(button('Set level')).toBeDisabled();
+  }
+  await motor.fill('81');
+  expect(sent.length).toBe(1);
+  await button('Set level').click();
+  const readings = ['44', '20', '0', '7', '81', '2', '0'];
+  await expect(panel.locator('dd')).toHaveText(readings);
+  await expect(button('Set level')).toBeDisabled();
+  await expect(panel).toContainText('Simulator power');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  run.step('Power off only the simulated device and retain all settings');
+  await button('Turn off').click();
+  await expect(button('Turn on')).toBeEnabled();
+  await expect(panel).toContainText('Standby');
+  await expect(button('Pause rotation')).toBeDisabled();
+  await expect(button('Start breathing')).toHaveCount(0);
+  await expect(button('Apply')).toHaveCount(0);
+  await expect(motor).toHaveCount(0);
+  await page.reload();
+  await feed(page, 'connected');
+  await expect(button('Turn on')).toBeEnabled();
+  expect(levels.state().writes).toBe(2);
+  await button('Turn on').click();
+  await expect(button('Pause rotation')).toBeEnabled();
+  await expect(panel.locator('dd')).toHaveText(readings);
+  run.step('A lost power reply requires Refresh and never repeats the write');
+  levels.act({device: 'sky-lite', action: 'lose-readback'});
+  await button('Turn off').click();
+  await expect(panel.getByRole('alert')).toContainText('Projector settings may have changed');
+  await expect(button('Turn on')).toHaveCount(0);
+  await button('Refresh').click();
+  await expect(button('Turn on')).toBeEnabled();
+  expect(levels.state().writes).toBe(4);
+  expect(sent.length).toBe(6);
 });

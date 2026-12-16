@@ -203,6 +203,14 @@ void test('breathing targets bind the current generation and trace and require t
   assert.equal((await send('read')).status, 'accepted');
   await settled(1);
   const prior = state?.generation;
+  for (const data of [{action: 'set-power', enabled: false}, {action: 'set-power', enabled: true},
+    {action: 'set-motor', motor: 0}, {action: 'set-motor', motor: 256}, {action: 'set-motor', motor: 8}]) {
+    const refused = await core.request(controlKey, {type: 'org.bunny.blisslights.control.requested', subject: target,
+      dataschema: 'https://bunny.invalid/events/blisslights-control/2.3',
+      data: {...data, expectedGeneration: prior, expectedConfigurationRevision: 1}}, {requestId: 'refused', timeoutMs: 2000});
+    assert.equal(refused.status, 'rejected');
+  }
+  assert.deepEqual(sent, ['read']);
   for (const bad of [1, false, 'yes']) assert.equal((await send('bad-' + bad, bad)).status, 'rejected');
   assert.equal((await send('legacy', true, prior, '2.1')).status, 'rejected');
   assert.equal((await send('start', true)).status, 'accepted');

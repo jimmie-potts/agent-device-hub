@@ -31,6 +31,22 @@ function restriction(settings: Settings): string {
   return 'No light channels are active.';
 }
 
+function MotorLevel({current, disabled, submit}: {
+  current: number; disabled: boolean; submit: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(current));
+  const level = Number(draft);
+  const valid = Number.isInteger(level) && level >= 1 && level <= 255 && level !== current;
+  return <div className="sky-lite-motor">
+    <div className="sky-lite-actions">
+      <label>Motor level<input type="number" min={1} max={255} step={1} inputMode="numeric"
+        value={draft} disabled={disabled} aria-describedby="motor-help" onChange={e => setDraft(e.currentTarget.value)}/></label>
+      <button disabled={disabled || !valid} onClick={() => submit(level)}>Set level</button>
+    </div>
+    <p id="motor-help">Choose 1–255. The level is a device setting. Actual speed may vary. Setting a level discards unsent lighting edits.</p>
+  </div>;
+}
+
 function Page({context}: {context: FrontendContext}): React.JSX.Element {
   const {api, connected, ui: {Command}} = context;
   const [view, setView] = useState<{api: FrontendContext['api']; state: State}>();
@@ -63,13 +79,15 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
   const stale = age >= freshMs || age < 0;
   const ready = Boolean(state && context.control && context.operationsLive && !state.pending);
   const current = !stale && state?.available === true && !state.uncertain;
-  const canBreathe = current && settings !== undefined && supportsBreathing(settings);
-  const fresh = ready && current && reading?.rotation !== 'unknown';
-  const label = reading?.rotation === 'rotating' ? 'Rotating' : reading?.rotation === 'paused' ? 'Paused' : 'Rotation unknown';
+  const standby = state?.simulated === true && reading?.powered === false;
+  const canPower = current && state?.simulated === true && reading?.powered !== undefined;
+  const canBreathe = current && !standby && settings !== undefined && supportsBreathing(settings);
+  const fresh = ready && current && !standby && reading?.rotation !== 'unknown';
+  const label = standby ? 'Standby' : reading?.rotation === 'rotating' ? 'Rotating' : reading?.rotation === 'paused' ? 'Paused' : 'Rotation unknown';
   function send(command: FrontendCommand, request: Action | Edit) {
     const action = typeof request === 'string' ? request : request.action;
     if (!ready || !state || command.locked) return;
-    if (action === 'set-breathing' ? !canBreathe : action !== 'refresh' && !fresh) return;
+    if (action === 'set-power' ? !canPower : action === 'set-breathing' ? !canBreathe : action !== 'refresh' && !fresh) return;
     setLastChange(action === 'refresh' ? undefined : changeKey);
     const attempt = command.run({family: 'blisslights-control', target, requestId: crypto.randomUUID(),
       data: {...(typeof request === 'string' ? {action} : request), expectedConfigurationRevision: state.configurationRevision, expectedGeneration: state.generation}});
@@ -89,7 +107,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
     {state?.uncertain === true && <p role="alert">Projector settings may have changed. Refresh to check before making another change.</p>}
     {reading?.settings ? <Readings settings={reading.settings} current={current}/> :
       reading && <p>This reading includes rotation only.</p>}
-    {current && !canBreathe && reading?.rotation === 'unknown' && reading.settings &&
+    {current && !standby && !canBreathe && reading?.rotation === 'unknown' && reading.settings &&
       <p>{restriction(reading.settings)} Rotation controls require a steady effect with a light channel and brightness above zero.</p>}
     {current && reading?.rotation === 'paused' && !reading.resumable &&
       <p>The previous speed is unknown. Use the projector or the BlissLights app to resume.</p>}
@@ -107,6 +125,18 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
         {command.requestId !== undefined && <span role="status">{command.text}</span>}
       </>}</Command>
     </div>
+    {canPower && <div className="sky-lite-actions sky-lite-power">
+      <strong>Simulator power · {standby ? 'Off' : 'On'}</strong>
+      <Command context={context} target={target} attemptKey={changeKey}>{command =>
+        <button disabled={!ready || command.locked}
+          onClick={() => send(command, {action: 'set-power', enabled: standby})}>{standby ? 'Turn on' : 'Turn off'}</button>
+      }</Command>
+    </div>}
+    {current && !standby && settings && editable(settings) && settings.motor > 0 &&
+      <Command context={context} target={target} attemptKey={changeKey}>{command =>
+        <MotorLevel key={changeKey} current={settings.motor} disabled={!fresh || command.locked}
+          submit={motor => send(command, {action: 'set-motor', motor})}/>
+      }</Command>}
     {canBreathe && <div className="sky-lite-breathing">
       <h3>Breathing</h3>
       <p>{settings.breathing === 1 ? 'Clouds and stars fade together. Return to steady to edit lighting or rotation.' :
@@ -119,7 +149,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
         }</Command>
       </div>
     </div>}
-    {state && settings && editable(settings) && current &&
+    {state && settings && !standby && editable(settings) && current &&
       <Command context={context} target={target} attemptKey={changeKey}>{command =>
         <LightingEditor key={changeKey} settings={settings} previous={state.previous} disabled={!fresh || command.locked}
           apply={lighting => send(command, {action: 'apply', lighting})}/>
