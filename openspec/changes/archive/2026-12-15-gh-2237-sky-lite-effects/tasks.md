@@ -6,4 +6,4 @@
 ## 2. Operator experience
 
 - [x] 2.1 Exercise explicit breathing and steady choices in the disposable dashboard, including unavailable controls and lost verification.
-- [ ] 2.2 Document physical limits and run the affected source, contract and workflow checks.
+- [x] 2.2 Document physical limits and run the affected source, contract and workflow checks.
