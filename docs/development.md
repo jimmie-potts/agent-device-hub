@@ -1584,9 +1584,9 @@ has no Python mirror; `test:events:python` checks profile 1.0 only. Its
 sources follow the [strict profile](#strict-profile-for-new-code).
 
 For Claude denial hooks, run `npm run test:events:built` and
-`node --test --test-concurrency=2 apps/runtime/dist/tests/{core-claude-denial,hook,core-session-logic}.test.js`
+`node --test --test-concurrency=2 apps/runtime/dist/tests/{core-claude-denial,hook,core-session-logic,core-session-retention}.test.js`
 after the build and typecheck. The event and runtime CI suites discover the
-source list, denial controls, restart and loopback session checks.
+source list, denial, late delivery, restart, retention and loopback session checks.
 
 `test:events:built` discovers `read-receipts.test.mjs` for opt-in lifecycle/2.1.
 It checks Codex and Claude identity preservation, closed receipt metadata,

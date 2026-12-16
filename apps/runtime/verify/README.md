@@ -497,14 +497,15 @@ npm run -s verify:runtime -- stop <run-id>
 To try the agent hooks (#926) as a client would, start the `agent-hooks` scenario. Its capture step runs the 2.0 hook
 script with the run's producer file through a session: a start, a prompt, a permission dialog and the tool that ends it,
 and the turn's end. A second session denies a permission request. The feed must clear its wait without a new
-prompt or a finished notice and preserve the first session's notice. The step also checks that the session
+prompt or a finished notice, keep it clear after a delayed permission request and preserve the first
+session's notice. The step also checks that the session
 appears, the approval prompt is raised and cleared, the producer's
 credential may not command or read, and a hook that runs while the supervisor holds the runtime stopped exits 0 quietly
 within its budget, its observation lost, before the next hook reaches the restarted runtime.
 The scenario waits for a newer session sync before judging the restarted state,
 with a ten-second bound for the reader's existing reconnect backoff and sync.
-It still requires the old turn and restart uncertainty before sending the next
-live hook. Focused checks after the root build, using an outside-checkout `TMPDIR`:
+Before sending the next live hook, it checks that the finished turn still has
+its notice and that the denied session has neither an approval nor a notice. Focused checks after the root build, using an outside-checkout `TMPDIR`:
 
 ```bash
 node --test --test-concurrency=1 --test-name-pattern='agent-hooks over' apps/runtime/dist/tests/scenarios/catalog.test.js

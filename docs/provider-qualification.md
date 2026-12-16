@@ -162,6 +162,12 @@ normal interruption metadata. It skips transcript and title lookup, makes no
 permission decision and does not claim completion. A restart cannot supply a
 missing denial.
 
+An accepted Stop or denial closes the known prompt. A delayed hook for that
+prompt can have a different receipt time. While the core remembers the closure,
+an unordered start or approval without a request ID cannot reopen it. A tool
+result alone leaves the prompt open for another request. The rule applies
+only to root Claude prompts.
+
 [Hub #824](https://github.com/jimmie-potts/agent-device-hub/issues/824)
 checked the Mac executables on 2026-12-16. The CLI reported 2.1.292 and
 Desktop's bundled Code reported 2.1.345. These are version checks only. For

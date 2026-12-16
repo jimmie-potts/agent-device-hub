@@ -88,6 +88,8 @@ export type StoredSession = {
   restartUnconfirmed?: true;
   /** Turns a newer turn retired: their late activity is stale. */
   retiredTurns: string[];
+  /** Root Claude prompts closed by Stop or Interrupt. Absent on older rows. Kept separately so SessionEnd still applies. */
+  closedClaudePrompts?: string[];
   /** Semantic duplicate keys: the observation's key and its content's, and collision markers. */
   seen: {key: string; content: string}[];
   /** Per-dimension ordering watermarks. */

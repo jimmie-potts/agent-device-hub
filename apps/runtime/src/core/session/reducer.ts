@@ -16,7 +16,7 @@ import {noticeCounts} from '@jimmie-potts/event-contracts/v2/session-view';
 import {SESSION_LIMITS, entityOf, sameId, sameTurn, type Consumer, type StoredSession} from './model.js';
 
 /** What one observation did to a session: its outcome, the session after it when it changed, and whether it was fresh evidence. */
-export type Reduction = {outcome: 'applied' | 'duplicate' | 'stale' | 'ambiguous'; session?: StoredSession; fresh: boolean; capacity?: boolean};
+export type Reduction = {outcome: 'applied' | 'duplicate' | 'stale' | 'ambiguous'; session?: StoredSession; fresh: boolean; capacity?: boolean; attentionOnly?: true};
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -61,6 +61,10 @@ function retire(session: StoredSession, turn: KnownId): void {
     session.retiredTurns.push(turn.id);
     session.retiredTurns = session.retiredTurns.slice(-SESSION_LIMITS.retiredTurns);
   }
+}
+
+function isClosedClaudePrompt(session: StoredSession, turn: KnownId): boolean {
+  return session.identity.provider === 'claude' && turn.status === 'known' && session.closedClaudePrompts?.includes(turn.id) === true;
 }
 
 /** A newer turn proves that an approval without a request ID on a retired turn was answered. */
@@ -248,6 +252,13 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   const turn = observation.turn;
   const retired = turn.status === 'known' && session.retiredTurns.includes(turn.id);
   if (retired && eventDimension === 'activity') return {outcome: 'stale', fresh: false};
+  // Claude may run the denial hook before an earlier request or start arrives. Only a root prompt can close.
+  const claudePrompt = session.identity.provider === 'claude' && order.status === 'unknown' && turn.status === 'known' &&
+    observation.parent.status !== 'known' && session.parent.status !== 'known';
+  if (claudePrompt && isClosedClaudePrompt(session, turn) &&
+    (event.kind === 'turn-started' || event.kind === 'attention-approval' && event.attention.status === 'unknown')) {
+    return {outcome: 'stale', fresh: false};
+  }
   const completed = turn.status === 'known' && session.notices.some(notice => sameTurn(notice.turn, turn));
   if (order.status === 'unknown' && eventDimension === 'activity') {
     if (completed && event.kind === 'turn-ended') return sameTurn(session.turn, turn) ? repeatedActivity() : {outcome: 'duplicate', fresh: false};
@@ -261,6 +272,11 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   if (order.status === 'known' && watermark !== undefined && order.sequence <= watermark.sequence) return {outcome: 'stale', fresh: false};
   const floor = order.status === 'known' && watermark === undefined ? session.watermarks.find(item => item.dimension === WATERMARK_FLOOR && item.epoch === order.epoch) : undefined;
   if (order.status === 'known' && floor !== undefined && order.sequence <= floor.sequence) return {outcome: 'stale', fresh: false};
+  const claudeEnd = claudePrompt && (event.kind === 'turn-ended' || event.kind === 'turn-interrupted');
+  const newlyClosed = claudeEnd && !isClosedClaudePrompt(session, turn);
+  if (newlyClosed) {
+    session.closedClaudePrompts = [...(session.closedClaudePrompts ?? []), turn.id].slice(-SESSION_LIMITS.retiredTurns);
+  }
   const orderedActivity = eventDimension === 'activity' && watermark !== undefined;
   const bestEffort = order.status === 'unknown' && !session.watermarks.some(item => item.dimension === 'activity') && session.ordering.status === 'unknown';
   const selectedStart = bestEffort && event.kind === 'turn-started' && turn.status === 'known';
@@ -273,12 +289,17 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     const prior = previous.ordering;
     const comparable = order.status === 'known' && prior.status === 'known' && order.epoch === prior.epoch;
     if (comparable && prior.status === 'known' && order.sequence <= prior.sequence) return {outcome: 'stale', fresh: false};
-    // An unordered interrupt proves nothing about the selected turn. It can still clear its own prompt.
-    if (event.kind === 'turn-interrupted' && order.status === 'unknown') {
+    // Another prompt's Stop cannot displace live work. After a finished turn a lost start still leaves both notices.
+    const live = session.activity === 'active' || session.attention.some(item => sameTurn(item.turn, session.turn));
+    if (claudeEnd && live || event.kind === 'turn-interrupted' && order.status === 'unknown') {
+      // An unseen Stop at the notice limit is still refused (#2021). No private guard commits on refusal.
+      if (event.kind === 'turn-ended' && session.notices.length >= SESSION_LIMITS.notices) {
+        return {outcome: 'ambiguous', fresh: false, capacity: true};
+      }
       forgetTurnApprovals(session, turn);
-      if (session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
+      if (!newlyClosed && session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
       remember();
-      return {session, outcome: 'applied', fresh: false};
+      return {session, outcome: 'applied', fresh: false, ...(claudeEnd ? {attentionOnly: true} : {})};
     }
     if (comparable) {
       // An ordered, newer start is as good evidence of the new turn as a best-effort one (Hub #505). No producer sent

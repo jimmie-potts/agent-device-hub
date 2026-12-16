@@ -34,6 +34,12 @@ with valid `session_id` and `prompt_id`, a source of `user`, `session` or
 prompt content, reason or tool data. The interruption SHALL clear the
 matching turn's approval without a request ID and preserve all other approvals.
 
+The core SHALL privately remember up to 256 distinct known prompts closed by
+accepted unordered root Claude Stop or denial per session. Refusal at the
+notice limit SHALL leave the guard unchanged. A delayed unordered start or
+unidentified approval for a guarded prompt SHALL NOT revive that prompt or
+alter another turn, even after restart.
+
 #### Scenario: Denial ends the prompt
 
 - **WHEN** a prompt has an unidentified approval and Claude reports a qualifying denial interrupt for it
@@ -48,6 +54,16 @@ matching turn's approval without a request ID and preserve all other approvals.
 
 - **WHEN** the hook receives no prompt ID, an invalid ID, a child event, an unknown source, a different reason or only an automatic denial event
 - **THEN** the hook sends no interruption and cannot dismiss the pending approval
+
+#### Scenario: The request arrives after the turn closes
+
+- **WHEN** Claude Stop or a denial interrupt arrives before a distinct approval request on the same prompt
+- **THEN** the request cannot reopen the approval, including after restart, and an identified request is still admitted
+
+#### Scenario: Another turn is active
+
+- **WHEN** the selected prompt works or waits and a terminal event for a different Claude prompt arrives, followed by its delayed start and request
+- **THEN** the active turn, work, notice and approval remain unchanged and no private guard appears in a record
 
 ### Requirement: The producer file, unchanged
 

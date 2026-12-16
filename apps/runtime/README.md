@@ -189,6 +189,14 @@ and exits 1, and the service manager restarts it whole.
   later of the commit and the observation's own `observedAtMs`, as long as
   the session logic still admits it, so a duplicate after a restart, or from a hook
   whose clock runs ahead, is still dropped. A duplicate is logged at DEBUG.
+- **Closed Claude prompts.** Each session keeps the last 256 distinct prompt
+  IDs closed by an accepted root Stop or denial in the private session row.
+  Older rows start with no entries. A restart preserves the list. Late hook
+  starts and unidentified approvals for these prompts cannot replace the
+  current turn or reopen a wait. While the selected prompt works or waits,
+  an end on another prompt affects only that other prompt's unidentified
+  approval. If work has finished and the next start is lost, a second Stop
+  still leaves both notices. The notice limit below and SessionEnd still apply.
 - **Root starts and capacity.** A root start (a `session-started` observation
   without a known parent, such as a hook's SessionStart) claims no work (#397):
   a new root starts idle with no work turn, whatever turn the start carries,

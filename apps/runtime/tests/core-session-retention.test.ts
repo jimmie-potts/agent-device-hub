@@ -126,10 +126,13 @@ it('at the notice limit a Stop for a prompt whose start was never seen is refuse
   const before = record(), revision = world.store.revision;
   // The end would make the session's own turn ambiguous, so every notice would count again.
   assert.equal(await take(hook('prompt-unseen', {kind: 'turn-ended'}, at())), 'capacity');
+  assert.equal(world.store.sessions()[0]?.closedClaudePrompts?.includes('prompt-unseen'), false);
   assert.equal(world.store.revision, revision, 'the refusal changes nothing');
   assert.deepEqual(record(), before);
   const next = `prompt-${String(SESSION_LIMITS.notices)}`;
   assert.equal(await take(hook(next, {kind: 'turn-started'}, at())), 'applied');
+  assert.equal(await take(hook('also-unseen', {kind: 'turn-ended'}, at())), 'capacity');
+  assert.equal(world.store.sessions()[0]?.closedClaudePrompts?.includes('also-unseen'), false);
   assert.equal(await take(hook(next, {kind: 'turn-ended'}, at())), 'applied');
   assert.deepEqual(record().status, {class: 'finished', detail: 'turn-ended'});
   assert.deepEqual(noticeTurns(record()), range(1, SESSION_LIMITS.notices + 1, 'prompt'));

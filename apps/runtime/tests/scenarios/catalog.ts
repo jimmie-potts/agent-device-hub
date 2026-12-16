@@ -845,6 +845,7 @@ const agentHooks: Scenario = {
       return (row?.attention.items.length === 0 && row.outcome.notices.length === 0 && hookedSession(h)?.outcome.notices.length === 1) ||
         `pending ${show(row?.attention.items)}, notices ${show(row?.outcome.notices)}`;
     }),
+    hooked('a delayed approval arrives for the denied prompt', claudeHook('PermissionRequest', {...denialTurn, tool_name: 'Bash'})),
     act('remember the reader sync before stopping the runtime', h => {hookRestartSyncs.set(h, h.reader.syncs('session'));}),
     hooked('a hook while the runtime is stopped exits quietly within its budget', claudeHook('UserPromptSubmit', {prompt_id: 'prompt-2'}), {runtime: 'stopped'}),
     // The remote reader may still be in its existing backoff (up to 5 s), then needs its sync budget (5 s).
@@ -858,6 +859,11 @@ const agentHooks: Scenario = {
       return (h.generation() === 2 && show(record?.turn) === show({status: 'known', id: 'prompt-1'}) && record?.work.state === 'idle' &&
         record.outcome.notices.length === 1 && record.work.confidence === 'confirmed') ||
         `generation ${h.generation()}, turn ${show(record?.turn)}, work ${show(record?.work)}`;
+    }),
+    expect('the delayed request left the denied session clear after restart', h => {
+      const row = session(h, denialSessionId);
+      return (row?.attention.items.length === 0 && row.outcome.notices.length === 0) ||
+        `pending ${show(row?.attention.items)}, notices ${show(row?.outcome.notices)}`;
     }),
     hooked('the next hook reaches the restarted runtime', claudeHook('UserPromptSubmit', {prompt_id: 'prompt-2'})),
     expect('the next prompt starts a new turn, with its work confirmed', h => {

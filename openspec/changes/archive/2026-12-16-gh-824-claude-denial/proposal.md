@@ -9,6 +9,7 @@ the shared session can keep asking for approval until the next prompt
 
 - Admit a Claude denial that ended a root turn when the hook identifies its session and prompt.
 - Send only the existing interruption observation. Keep approvals visible if that evidence is missing.
+- Remember the last 256 closed Claude prompts per session so a delayed request or start cannot revive them.
 - Exercise the hook, shared session owner and readers with a denial that arrives after a newer prompt.
 
 ## Capabilities
@@ -21,7 +22,7 @@ the shared session can keep asking for approval until the next prompt
 
 ## Impact
 
-The runtime adapter and the shared supported-source list change. The SDK,
-lifecycle wire format, core store, device consumers and retained Hub stay
-compatible. Selection of an installed hook and proof on a real client are
+The runtime adapter, private session bookkeeping and shared supported-source
+list change. The SDK, lifecycle wire format, core store, device consumers
+and retained Hub stay compatible. Selection of an installed hook and proof on a real client are
 separate from this source change.
