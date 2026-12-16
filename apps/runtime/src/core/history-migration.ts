@@ -32,7 +32,7 @@ export class PreparationCapacity extends Error {
   constructor() {super('Insufficient disk, temporary space or memory for history preparation.');}
 }
 
-function prepare(db: DatabaseSync, folder: string) {
+function prepare(db: DatabaseSync, folder: string, memoryBytes: number) {
   if (!hasHistory(db)) return {built: 0, history: false};
   const missing = missingHistoryIndexes(db);
   if (missing.length === 0) return {built: 0, history: true};
@@ -42,7 +42,7 @@ function prepare(db: DatabaseSync, folder: string) {
   // Leave a separate reserve for the private temporary directory.
   if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(budget.diskBytes)
     || free(folder) < budget.diskBytes || free(tmpdir()) < budget.scratchBytes
-    || process.availableMemory() < budget.memoryBytes) throw new PreparationCapacity();
+    || !Number.isFinite(memoryBytes) || memoryBytes < budget.memoryBytes) throw new PreparationCapacity();
   db.exec('PRAGMA temp_store = MEMORY; BEGIN IMMEDIATE');
   try {
     for (const sql of missing) db.exec(sql);
@@ -67,7 +67,9 @@ function validFiles(file: string): void {
 
 /** Container maintenance has already acquired and checked the stopped backup
  * under its early lease. Standalone callers acquire the same lock directly. */
-export async function prepareHistoryIndexes(root: string, owner?: RuntimeOwnership) {
+export async function prepareHistoryIndexes(root: string, maintenance?: {owner: RuntimeOwnership; memoryBytes: number}) {
+  const owner = maintenance?.owner;
+  const memoryBytes = maintenance?.memoryBytes ?? process.availableMemory();
   const folder = join(root, 'modules'), file = join(folder, 'core.sqlite');
   if (await checkStateDirectory(root) !== root || await freshModule(root, 'core')) throw new HistoryPreparationRequired();
   const lock = owner === undefined ? await takeLock(file, AbortSignal.abort()) : undefined;
@@ -78,7 +80,7 @@ export async function prepareHistoryIndexes(root: string, owner?: RuntimeOwnersh
     const identity = lstatSync(file);
     const db = openModuleDatabase(root, 'core');
     let result;
-    try {result = prepare(db, folder);} finally {db.close();}
+    try {result = prepare(db, folder, memoryBytes);} finally {db.close();}
     validFiles(file);
     const current = lstatSync(file);
     if (identity.dev !== current.dev || identity.ino !== current.ino) throw new HistoryPreparationRequired();

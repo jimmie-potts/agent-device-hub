@@ -188,6 +188,8 @@ test('stopped preparation binds the backup, releases the real lease and refuses 
   const owner = await acquireRuntimeOwnership(f.state);
   try {await assert.rejects(prepareStoppedHistory(plan));} finally {owner.releaseBeforeStartup();}
   await assert.rejects(prepareStoppedHistory({...plan, expectedManifest: '0'.repeat(64)}));
+  const memory = t.mock.method(process, 'availableMemory', () => 1);
+  try {await assert.rejects(prepareStoppedHistory(plan));} finally {memory.mock.restore();}
   assert.equal((await prepareStoppedHistory(plan)).built, 5);
   await assert.rejects(prepareStoppedHistory(plan));
   (await acquireRuntimeOwnership(f.state)).releaseBeforeStartup();

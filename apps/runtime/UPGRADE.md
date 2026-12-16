@@ -141,7 +141,9 @@ Account for the existing store and WAL and a separate verified stopped
 backup, including its own validation scratch. The preparation process
 checks remaining state space after backup. Allow 16 MiB plus 2 KiB per
 history row for new indexes and WAL. Allow 128 MiB plus 384 bytes per row
-of available memory for the process and SQLite's in-memory sort. Leave
+of available memory for the process and SQLite's in-memory sort. The
+dedicated worker samples memory before comparing the backup, since Linux
+charges the file cache from that read to the container. Leave
 8 MiB free in the worker's temporary directory. The container gives it a
 64 MiB temporary mount. These are planning reserves for measured shapes.
 Use the current row count or an upper estimate in the forward assessment.

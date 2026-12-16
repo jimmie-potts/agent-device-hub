@@ -13,9 +13,13 @@ export async function prepareStoppedHistory({state, archive, revision, image, ca
   const started = performance.now();
   const owner = await acquireRuntimeOwnership(state).catch(() => {throw operatorRefusal('ownership', 'unavailable');});
   try {
+    // This process owns its container. Charge the sort against its starting
+    // budget, before reading the archive fills the cgroup's reclaimable file
+    // cache. The estimate already reserves 128 MiB for the process.
+    const memoryBytes = process.availableMemory();
     const manifestSha256 = await checkHistoryBackup(state, archive, revision);
     if (expectedManifest !== undefined && expectedManifest !== manifestSha256) throw refused();
-    const result = await prepareHistoryIndexes(state, owner);
+    const result = await prepareHistoryIndexes(state, {owner, memoryBytes});
     return {operation: 'prepare-history', status: 'complete', image, candidate, manifestSha256,
       ...result, durationMs: Math.ceil(performance.now() - started)};
   } catch (error) {
