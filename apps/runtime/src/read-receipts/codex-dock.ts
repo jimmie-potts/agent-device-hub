@@ -1,5 +1,5 @@
 import {spawnSync} from 'node:child_process';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 
 type Coverage = 'observing' | 'published' | 'degraded';
@@ -24,8 +24,11 @@ export function desktopCoverage(table: string, application: string, native: stri
   const [observer] = observers;
   if (!observer || !observer.active || observers.length !== 1) return 'degraded';
   // The bundled bin/codex shim execs CodexCLI.app. A direct native server can also indicate a bypass.
-  const binary = join(native, '../../CodexCLI.app/Contents/MacOS/codex');
-  const isNative = (row: Process) => row.name === native || row.name === binary;
+  // On macOS ps can preserve the shim's literal bin/.. spelling. Match only that exact alternative.
+  const relative = '../CodexCLI.app/Contents/MacOS/codex';
+  const bin = dirname(native);
+  const executables = new Set([native, join(bin, relative), bin + '/' + relative]);
+  const isNative = (row: Process) => executables.has(row.name);
   // Even a sibling without an observer title can own a competing connection.
   const parents = new Set([app.pid, ...direct.map(row => row.pid)]);
   const servers = rows.filter(row => parents.has(row.parent) && isNative(row));

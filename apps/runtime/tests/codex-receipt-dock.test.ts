@@ -25,6 +25,17 @@ void test('only an initialized direct observer and its running bundled server in
   ]) assert.equal(coverage(...rows), 'degraded');
 });
 
+void test('the native shim keeps bin/.. in the Mac process name for both the selected and competing servers', () => {
+  const actual = bundle + '/Contents/Resources/codex-cli/bin/../CodexCLI.app/Contents/MacOS/codex';
+  const shim = '183 182 S ' + actual;
+  assert.equal(coverage(app, observed, shim), 'observing');
+  assert.equal(coverage(app, '182 181 S BunnyPublished', shim), 'published');
+  assert.equal(coverage(app, observed, child, '184 181 S ' + actual), 'degraded');
+  assert.equal(coverage(app, observed, shim, '184 181 S ' + binary), 'degraded');
+  assert.equal(coverage(app, observed, shim.replace('/bin/..', '/other/..')), 'degraded');
+  assert.equal(coverage(app, observed, shim + '-other'), 'degraded');
+});
+
 void test('a suspended application, observer or native server cannot report publication', () => {
   const ready = [app, '182 181 S+ BunnyPublished', child];
   for (const state of ['R', 'I', 'S', 'U']) {
