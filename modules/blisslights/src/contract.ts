@@ -10,6 +10,10 @@ export const lightingControl = 'https://bunny.invalid/events/blisslights-control
 export const lightingWork = 'https://bunny.invalid/events/blisslights-work/2.1';
 export const effectControl = 'https://bunny.invalid/events/blisslights-control/2.2';
 export const effectWork = 'https://bunny.invalid/events/blisslights-work/2.2';
+export const levelControl = 'https://bunny.invalid/events/blisslights-control/2.3';
+export const levelWork = 'https://bunny.invalid/events/blisslights-work/2.3';
+export const simulatedResult = 'https://bunny.invalid/events/blisslights-result/2.3';
+export const simulatedState = 'https://bunny.invalid/events/blisslights-state/2.3';
 export const layerState = 'https://bunny.invalid/events/blisslights-state/2.2';
 export const schema = (family: string) => 'https://bunny.invalid/events/' + family + '/2.0';
 export const actions = ['refresh', 'pause', 'resume'] as const;
@@ -18,13 +22,13 @@ export const failures = ['unavailable', 'expired', 'invalid-state', 'duplicate-c
 export type Settings = {
   red: number; green: number; blue: number; stars: number; motor: number; brightness: number; breathing: number;
 };
-export function rotationOf(settings: Settings): 'unknown' | 'rotating' | 'paused' {
+export function rotationOf(settings: Settings, powered?: boolean): 'unknown' | 'rotating' | 'paused' {
   const {red, green, blue, stars, motor, brightness, breathing} = settings;
-  if ((red === 0 && green === 0 && blue === 0 && stars === 0) || brightness === 0 || breathing !== 0) return 'unknown';
+  if (powered === false || (red === 0 && green === 0 && blue === 0 && stars === 0) || brightness === 0 || breathing !== 0) return 'unknown';
   return motor === 0 ? 'paused' : 'rotating';
 }
 // A 2.0 helper or a retained reading from before the upgrade only reports rotation.
-export type Reading = {rotation: ReturnType<typeof rotationOf>; resumable: boolean; observedAtMs: number; settings?: Settings};
+export type Reading = {powered?: boolean; rotation: ReturnType<typeof rotationOf>; resumable: boolean; observedAtMs: number; settings?: Settings};
 export type Result = Reading | {code: typeof failures[number]};
 export type Work = {action: Action} | EditWork;
 export type Report = {requestId: string; result: Reading | {error: {code: typeof failures[number]; retryable: boolean}}};
@@ -43,7 +47,7 @@ export function remember(s: Layers, previous?: Layers): Layers {
   const {red, green, blue} = hasColor(s) || !previous ? s : previous;
   return {red, green, blue, stars: s.stars > 0 ? s.stars : previous?.stars ?? 0};
 }
-export type Edit = {action: 'apply'; lighting: Lighting} | {action: 'set-breathing'; enabled: boolean};
+export type Edit = {action: 'set-power'; enabled: boolean} | {action: 'set-motor'; motor: number} | {action: 'apply'; lighting: Lighting} | {action: 'set-breathing'; enabled: boolean};
 export type EditWork = Edit & {expected: Settings; observedAtMs: number};
 
 export function supportsBreathing(s: Settings): boolean {
@@ -52,6 +56,12 @@ export function supportsBreathing(s: Settings): boolean {
 }
 
 export function intended(s: Settings, edit: Edit): Settings | undefined {
+  if (edit.action === 'set-power') return {...s};
+  if (edit.action === 'set-motor') {
+    if (!editable(s) || s.motor === 0 || !Number.isInteger(edit.motor) ||
+        edit.motor < 1 || edit.motor > 255 || edit.motor === s.motor) return;
+    return {...s, motor: edit.motor};
+  }
   if (edit.action === 'apply') return edited(s, edit.lighting);
   if (edit.action !== 'set-breathing' || typeof edit.enabled !== 'boolean' || !supportsBreathing(s)) return;
   const breathing = edit.enabled ? 1 : 0;

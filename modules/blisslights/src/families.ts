@@ -1,7 +1,7 @@
 import {MessageValidator, RETRYABLE} from '@jimmie-potts/event-contracts/v2';
 import {registerCoreFamilies} from '@jimmie-potts/event-contracts/v2/families';
 import {registerDeviceFamilies} from '@jimmie-potts/event-contracts/v2/devices';
-import {actions, effectControl, effectWork, failures, layerState, lightingControl, lightingWork, schema, settingsResult, settingsState, target} from './contract.js';
+import {actions, effectControl, effectWork, failures, layerState, levelControl, levelWork, lightingControl, lightingWork, schema, settingsResult, settingsState, simulatedResult, simulatedState, target} from './contract.js';
 
 const integer = {type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER};
 const id = {type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$'};
@@ -14,18 +14,26 @@ const common = {resumable: flag, observedAtMs: integer};
 const legacy = closed({rotation: {enum: ['rotating', 'paused']}, ...common});
 const byte = {type: 'integer', minimum: 0, maximum: 255};
 const layers = {red: byte, green: byte, blue: byte, stars: byte};
+const motor = {requestId: id, action: {const: 'set-motor'}, motor: {type: 'integer', minimum: 1, maximum: 255}};
+const power = {requestId: id, action: {const: 'set-power'}, enabled: flag};
 const breathing = {requestId: id, action: {const: 'set-breathing'}, enabled: flag};
 const edit = {requestId: id, action: {const: 'apply'}, lighting: closed({...layers, brightness: {type: 'integer', minimum: 1, maximum: 3}})};
 const settings = closed({...layers, motor: byte, brightness: byte, breathing: byte});
-const current = closed({rotation: {enum: ['rotating', 'paused', 'unknown']}, ...common, settings});
+const readingFields = {rotation: {enum: ['rotating', 'paused', 'unknown']}, ...common, settings};
+const current = closed(readingFields);
+const simulated = closed({...readingFields, powered: flag});
 const work = {requestId: id, action: {enum: actions}};
 const error = closed({error: {oneOf: failures.map(code => closed({code: {const: code}, retryable: {const: RETRYABLE[code]}}))}});
 const resultBody = (reading: object) => closed({requestId: id, result: {oneOf: [reading, error]}});
-const stateBody = (reading: object, extra = {}) => closed({...extra, id: {const: target}, revision: integer, configurationRevision: integer, generation: ticket,
-  observationRevision: integer, reading: {oneOf: [reading, {type: 'null'}]}, available: flag, pending: flag, uncertain: flag, simulated: flag});
+const stateBody = (reading: object, extra = {}) => closed({id: {const: target}, revision: integer, configurationRevision: integer, generation: ticket,
+  observationRevision: integer, reading: {oneOf: [reading, {type: 'null'}]}, available: flag, pending: flag, uncertain: flag, simulated: flag, ...extra});
 const families = [
   [schema('blisslights-control'), 'command', 'org.bunny.blisslights.control.requested',
     closed({...work, expectedConfigurationRevision: integer, expectedGeneration: ticket})],
+  [levelControl, 'command', 'org.bunny.blisslights.control.requested',
+    {oneOf: [motor, power].map(edit => closed({...edit, expectedConfigurationRevision: integer, expectedGeneration: ticket}))}],
+  [levelWork, 'command', 'org.bunny.blisslights.work.requested',
+    {oneOf: [motor, power].map(edit => closed({...edit, expected: settings, observedAtMs: integer}))}],
   [effectControl, 'command', 'org.bunny.blisslights.control.requested',
     closed({...breathing, expectedConfigurationRevision: integer, expectedGeneration: ticket})],
   [effectWork, 'command', 'org.bunny.blisslights.work.requested', closed({...breathing, expected: settings, observedAtMs: integer})],
@@ -34,6 +42,10 @@ const families = [
   [lightingWork, 'command', 'org.bunny.blisslights.work.requested', closed({...edit, expected: settings, observedAtMs: integer})],
   [schema('blisslights-work'), 'command', 'org.bunny.blisslights.work.requested', closed(work)],
   [schema('blisslights-result'), 'occurrence', 'org.bunny.blisslights.result.reported', resultBody(legacy)],
+  [simulatedResult, 'occurrence', 'org.bunny.blisslights.result.reported', resultBody(simulated)],
+  [simulatedState, 'state', 'org.bunny.blisslights-state.updated',
+    {oneOf: [stateBody(simulated, {simulated: {const: true}}),
+      stateBody(simulated, {simulated: {const: true}, previous: closed(layers)})]}],
   [settingsResult, 'occurrence', 'org.bunny.blisslights.result.reported', resultBody(current)],
   [schema('blisslights-state'), 'state', 'org.bunny.blisslights-state.updated', stateBody(legacy)],
   [layerState, 'state', 'org.bunny.blisslights-state.updated', stateBody(current, {previous: closed(layers)})],

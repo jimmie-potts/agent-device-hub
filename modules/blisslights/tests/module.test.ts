@@ -203,6 +203,14 @@ void test('breathing targets bind the current generation and trace and require t
   assert.equal((await send('read')).status, 'accepted');
   await settled(1);
   const prior = state?.generation;
+  for (const data of [{action: 'set-power', enabled: false}, {action: 'set-power', enabled: true},
+    {action: 'set-motor', motor: 0}, {action: 'set-motor', motor: 256}, {action: 'set-motor', motor: 8}]) {
+    const refused = await core.request(controlKey, {type: 'org.bunny.blisslights.control.requested', subject: target,
+      dataschema: 'https://bunny.invalid/events/blisslights-control/2.3',
+      data: {...data, expectedGeneration: prior, expectedConfigurationRevision: 1}}, {requestId: 'refused', timeoutMs: 2000});
+    assert.equal(refused.status, 'rejected');
+  }
+  assert.deepEqual(sent, ['read']);
   for (const bad of [1, false, 'yes']) assert.equal((await send('bad-' + bad, bad)).status, 'rejected');
   assert.equal((await send('legacy', true, prior, '2.1')).status, 'rejected');
   assert.equal((await send('start', true)).status, 'accepted');
@@ -218,4 +226,47 @@ void test('breathing targets bind the current generation and trace and require t
   assert.equal((await send('blocked', true)).status, 'rejected');
   assert.deepEqual(sent, ['read', 'start', 'steady', 'drift']);
   assert.deepEqual(host.failures, []);
+});
+
+void test('shipped simulator keeps standby and the exact effect across restart until explicit wake', async t => {
+  const {registration} = await import('../src/index.js');
+  const stateDir = await mkdtemp(join(tmpdir(), 'bliss-shipped-'));
+  const bus = new InProcessBus(), core = bus.connect('bunny/core');
+  const start = () => new ModuleHarness(registration.simulate(), {stateDir, bus, section: {configurationRevision: 1}});
+  let host = start(), state: State | undefined;
+  t.after(async () => {await host.stop(); await core.close(); await rm(stateDir, {recursive: true, force: true});});
+  await core.subscribe<State>('bunny.state.blisslights-state.*', message => {state = message.data;});
+  async function settled(previous?: number) {
+    for (let i = 0; i < 300 && (!state || state.pending || state.revision === previous); i++) await wait(10);
+    assert.ok(state && !state.pending);
+    assert.notEqual(state.revision, previous);
+    return state;
+  }
+  async function send(requestId: string, data: {action: string; motor?: number; enabled?: boolean}) {
+    const previous = state?.revision;
+    const dataschema = data.action === 'refresh' ? schema('blisslights-control') : 'https://bunny.invalid/events/blisslights-control/2.3';
+    const answer = await core.request(controlKey, {type: 'org.bunny.blisslights.control.requested', subject: target,
+      dataschema, data: {...data, expectedGeneration: state?.generation, expectedConfigurationRevision: 1}}, {requestId, timeoutMs: 2000});
+    assert.equal(answer.status, 'accepted');
+    const current = await settled(previous);
+    assert.equal(current.available, true);
+    return current.reading;
+  }
+  await host.start();
+  await settled();
+  await send('read', {action: 'refresh'});
+  const edited = await send('level', {action: 'set-motor', motor: 81});
+  assert.equal(edited?.settings?.motor, 81);
+  assert.equal((await send('off', {action: 'set-power', enabled: false}))?.powered, false);
+  await host.stop();
+  state = undefined;
+  host = start();
+  await host.start();
+  assert.equal((await settled()).available, false);
+  const after = await send('observe', {action: 'refresh'});
+  assert.equal(after?.powered, false);
+  assert.deepEqual(after?.settings, edited?.settings);
+  const awake = await send('wake', {action: 'set-power', enabled: true});
+  assert.equal(awake?.powered, true);
+  assert.deepEqual(awake?.settings, edited?.settings);
 });

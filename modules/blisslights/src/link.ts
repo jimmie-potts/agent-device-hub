@@ -1,6 +1,6 @@
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import type {Sdk, Subscription} from '@jimmie-potts/sdk';
-import {effectWork, lightingWork, owner, resultKey, sameEffect, schema, settingsResult, target, workKey, type Reading, type Work} from './contract.js';
+import {effectWork, levelWork, lightingWork, owner, resultKey, sameEffect, schema, settingsResult, simulatedResult, target, workKey, type Reading, type Work} from './contract.js';
 import {validatorForModule} from './families.js';
 import type {Rotation} from './rotation.js';
 
@@ -14,18 +14,20 @@ export async function serveWriter(sdk: Sdk, writer: Rotation, now: () => number)
   return sdk.respond<Work>(workKey, command => {
     const deadline = Date.parse(command.expiresat ?? '');
     if (command.source !== owner) return errorBody('forbidden');
-    if ((command.dataschema !== schema('blisslights-work') && command.dataschema !== lightingWork && command.dataschema !== effectWork) || !validator.validate(command).ok) return errorBody('invalid-message');
+    if ((command.dataschema !== schema('blisslights-work') && command.dataschema !== lightingWork && command.dataschema !== effectWork && command.dataschema !== levelWork) || !validator.validate(command).ok) return errorBody('invalid-message');
     if (!Number.isFinite(deadline) || deadline <= now()) return errorBody('expired');
     if (active) return errorBody('unavailable');
     const {requestId} = command.data;
     if ('expected' in command.data && (!observed?.settings || observed.observedAtMs !== command.data.observedAtMs ||
         !sameEffect(observed.settings, command.data.expected))) return errorBody('invalid-state');
+    if (command.data.action === 'set-power' &&
+        (observed?.powered === undefined || observed.powered === command.data.enabled)) return errorBody('invalid-state');
     observed = undefined;
     active = true;
     void writer.run(requestId, 'expected' in command.data ? command.data : command.data.action, deadline).then(async result => {
       await sdk.publish(resultKey, {
         kind: 'occurrence', subject: target, type: 'org.bunny.blisslights.result.reported',
-        dataschema: settingsResult, data: {requestId, result: 'code' in result ? errorBody(result.code) : result},
+        dataschema: 'powered' in result ? simulatedResult : settingsResult, data: {requestId, result: 'code' in result ? errorBody(result.code) : result},
       }, {parent: command});
       if (!('code' in result)) observed = result;
     }).catch(() => {

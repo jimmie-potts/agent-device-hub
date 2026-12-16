@@ -1,4 +1,4 @@
-import {simulation, simulatedProjector} from './simulation.js';
+import {shippedProjector, simulation, simulatedProjector} from './simulation.js';
 export {simulatedProjector};
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
@@ -6,8 +6,8 @@ import {errorBody, type ErrorCode} from '@jimmie-potts/event-contracts/v2';
 import type {CompletedOutcome, DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import {Outbox, fullDisk, Outcome, recordLog, type BunnyModule, type Cancel, type Command, type Keyed, type ModuleContext,
   type ModuleRegistration, type Reply, type StateDraft} from '@jimmie-potts/sdk';
-import {controlKey, effectControl, effectWork, intended, freshMs, helper, layerState, lightingControl, lightingWork, owner, remember,
-  resultKey, rotationOf, sameEffect, schema, settingsResult, settingsState, target, workKey,
+import {controlKey, effectControl, effectWork, intended, freshMs, helper, layerState, levelControl, levelWork, lightingControl, lightingWork, owner, remember,
+  resultKey, rotationOf, sameEffect, schema, settingsResult, settingsState, simulatedResult, simulatedState, target, workKey,
   type Control, type Edit, type Reading, type Report, type State, type Work} from './contract.js';
 import {registerFamilies, schemas, validatorForModule} from './families.js';
 import {serveWriter} from './link.js';
@@ -31,7 +31,7 @@ function drafts({state, last}: Snapshot): StateDraft<Keyed>[] {
     lastOutcome: last ? {status: 'known', outcome: last} : unknown, lastTransmission: unknown};
   return [
     {type: 'org.bunny.device.updated', subject: id, dataschema: 'https://bunny.invalid/events/device/2.1', data: device},
-    {type: 'org.bunny.blisslights-state.updated', subject: id, dataschema: state.previous ? layerState : state.reading?.settings ? settingsState : schema('blisslights-state'), data: state},
+    {type: 'org.bunny.blisslights-state.updated', subject: id, dataschema: state.reading?.powered !== undefined ? simulatedState : state.previous ? layerState : state.reading?.settings ? settingsState : schema('blisslights-state'), data: state},
   ];
 }
 
@@ -45,8 +45,10 @@ class Owner {
   #deadline?: Cancel;
   #age?: Cancel;
 
-  constructor(private readonly context: ModuleContext<Config>, private readonly simulation?: Projector) {
+  private readonly simulation: Projector | undefined;
+  constructor(private readonly context: ModuleContext<Config>, simulation?: Projector | 'shipped') {
     const db = this.#db = context.database();
+    this.simulation = simulation === 'shipped' ? shippedProjector(db) : simulation;
     db.exec(`CREATE TABLE IF NOT EXISTS current_rotation(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY) STRICT`);
     const row = db.prepare('SELECT body FROM current_rotation').get();
@@ -102,12 +104,12 @@ class Owner {
     }
     await sdk.subscribe<Report>(resultKey, message => {
       if (message.source !== (this.#snapshot.state.simulated ? owner : helper) ||
-          (message.dataschema !== schema('blisslights-result') && message.dataschema !== settingsResult) ||
+          (message.dataschema !== schema('blisslights-result') && message.dataschema !== settingsResult && !(this.simulation && message.dataschema === simulatedResult)) ||
           !this.#validator.validate(message).ok) return;
       const job = this.#snapshot.job;
       if (!job || job.traceparent.slice(3, 35) !== message.traceparent.slice(3, 35)) return;
       const {requestId, result} = message.data;
-      if (!('error' in result) && ((result.settings && rotationOf(result.settings) !== result.rotation) ||
+      if (!('error' in result) && ((result.settings && rotationOf(result.settings, result.powered) !== result.rotation) ||
           (result.resumable && result.rotation !== 'paused'))) return;
       return this.#finish(requestId, 'error' in result ? result.error : result);
     });
@@ -117,7 +119,7 @@ class Owner {
 
   async #accept(command: Command<Control>): Promise<Reply> {
     if (command.source !== 'bunny/core') return errorBody('forbidden');
-    if ((command.dataschema !== schema('blisslights-control') && command.dataschema !== lightingControl && command.dataschema !== effectControl) || !this.#validator.validate(command).ok) return errorBody('invalid-message');
+    if ((command.dataschema !== schema('blisslights-control') && command.dataschema !== lightingControl && command.dataschema !== effectControl && command.dataschema !== levelControl) || !this.#validator.validate(command).ok) return errorBody('invalid-message');
     const {action, requestId, expectedGeneration, expectedConfigurationRevision} = command.data;
     const {state, job} = this.#snapshot;
     const now = this.context.clock.now();
@@ -131,8 +133,13 @@ class Owner {
       const {reading} = state;
       if (!state.available || !reading || state.uncertain || now < reading.observedAtMs ||
           now - reading.observedAtMs >= freshMs) return errorBody('unavailable');
-      if (action === 'apply' || action === 'set-breathing') {
-        const edit: Edit = action === 'apply' ? {action, lighting: command.data.lighting} : {action, enabled: command.data.enabled};
+      if (action === 'set-power') {
+        if (!this.simulation || reading.powered === undefined || reading.powered === command.data.enabled)
+          return errorBody('invalid-state');
+      } else if (reading.powered === false) return errorBody('invalid-state');
+      if (action === 'set-power' || action === 'apply' || action === 'set-breathing' || action === 'set-motor') {
+        const edit: Edit = action === 'apply' ? {action, lighting: command.data.lighting} :
+          action === 'set-motor' ? {action, motor: command.data.motor} : {action, enabled: command.data.enabled};
         if (!reading.settings || !intended(reading.settings, edit)) return errorBody('invalid-state');
         work = {...edit, expected: reading.settings, observedAtMs: reading.observedAtMs};
       } else {
@@ -161,7 +168,7 @@ class Owner {
     this.#deadline = scheduler.after(timeoutMs, () => {void this.#finish(requestId, {code: 'uncertain-result'});});
     try {
       const reply = await sdk.request(workKey, {subject: target, type: 'org.bunny.blisslights.work.requested',
-        dataschema: work.action === 'set-breathing' ? effectWork : work.action === 'apply' ? lightingWork : schema('blisslights-work'), data: work}, {requestId, timeoutMs, parent: job});
+        dataschema: work.action === 'set-motor' || work.action === 'set-power' ? levelWork : work.action === 'set-breathing' ? effectWork : work.action === 'apply' ? lightingWork : schema('blisslights-work'), data: work}, {requestId, timeoutMs, parent: job});
       if (reply.status !== 'accepted') await this.#finish(requestId, {code: reply.status === 'uncertain' ? 'uncertain-result' : reply.error.error.code});
     } catch {await this.#finish(requestId, {code: 'uncertain-result'});}
   }
@@ -174,8 +181,12 @@ class Owner {
       const now = this.context.clock.now();
       if ('expected' in job && !('code' in result)) {
         const expected = intended(job.expected, job);
-        if (!expected || !result.settings || !sameEffect(result.settings, expected)) result = {code: 'uncertain-result'};
+        if ((job.action === 'set-power' && result.powered !== job.enabled) ||
+            !expected || !result.settings || !sameEffect(result.settings, expected)) result = {code: 'uncertain-result'};
       }
+      if (this.simulation?.simulatedPower && !('code' in result) &&
+          (result.powered === undefined || (job.action !== 'refresh' && job.action !== 'set-power' && !result.powered)))
+        result = {code: 'uncertain-result'};
       if (now >= job.started + workMs || (!('code' in result) && (result.observedAtMs < job.started ||
           result.observedAtMs > now || (job.action === 'pause' && (result.rotation !== 'paused' || !result.resumable)) ||
           (job.action === 'resume' && result.rotation !== 'rotating')))) result = {code: 'uncertain-result'};
@@ -228,7 +239,7 @@ class Owner {
   }
 }
 
-export function createModule(simulation?: Projector): BunnyModule<Config> {
+export function createModule(simulation?: Projector | 'shipped'): BunnyModule<Config> {
   let instance: Owner;
   return {manifest: {name: 'blisslights', apiVersion: '1.3', configure(section) {
     if (typeof section !== 'object' || section === null || Object.keys(section).length !== 1 ||
@@ -242,4 +253,4 @@ export function createModule(simulation?: Projector): BunnyModule<Config> {
 }
 
 export const registration: ModuleRegistration = {name: 'blisslights', order: 661, shipped: true, simulation: simulation(createModule), schemas, registerFamilies,
-  create: () => createModule(), simulate: () => createModule(simulatedProjector()), simulatedSection: {config: {configurationRevision: 1}}};
+  create: () => createModule(), simulate: () => createModule('shipped'), simulatedSection: {config: {configurationRevision: 1}}};

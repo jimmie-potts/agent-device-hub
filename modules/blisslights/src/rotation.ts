@@ -8,7 +8,11 @@ export interface Session {
   write(fields: readonly number[]): Promise<void>;
   close(): Promise<void>;
 }
-export interface Projector {connect(deadline: number): Promise<Session>}
+export interface Projector {
+  connect(deadline: number): Promise<Session>;
+  // Only disposable devices implement this independent observation and actuator.
+  simulatedPower?: {read(): Promise<boolean>; set(enabled: boolean): Promise<void>};
+}
 
 function complete(fields: number[]): fields is [number, number, number, number, number, number, number] {
   if (fields.length !== 7) return false;
@@ -48,6 +52,9 @@ export class Rotation {
 
   async run(id: string, action: Action | EditWork, deadline: number): Promise<Result> {
     if (this.#busy) return {code: 'unavailable'};
+    const power = this.projector.simulatedPower;
+    const powerEdit = typeof action === 'object' && action.action === 'set-power' ? action : undefined;
+    if (powerEdit && (!power || typeof powerEdit.enabled !== 'boolean')) return {code: 'invalid-state'};
     this.#busy = true;
     let session: Session | undefined;
     let possible = false;
@@ -62,15 +69,18 @@ export class Rotation {
       if (model.type !== 0x68 || model.firmware !== 'v001.13') return {code: 'invalid-state'};
       const breathingEdit = typeof action === 'object' && action.action === 'set-breathing';
       const fields = await session.read();
+      let powered = await power?.read();
+      if (action !== 'refresh' && (powerEdit ? powered === powerEdit.enabled : powered === false))
+        return {code: 'invalid-state'};
       let settings = settingsOf(fields);
       if (!settings || rotationOf(settings) === 'unknown') {
         this.db.exec('UPDATE rotation SET motor=NULL, fingerprint=NULL');
-        if (!settings || (action !== 'refresh' && !breathingEdit)) return {code: 'invalid-state'};
+        if (!settings || (action !== 'refresh' && !breathingEdit && !powerEdit)) return {code: 'invalid-state'};
       }
       const prior = this.#prior(fields);
       if (action !== 'refresh') {
         const fresh = await session.read();
-        if (!complete(fresh) || !same(fields, fresh)) {
+        if (!complete(fresh) || !same(fields, fresh) || await power?.read() !== powered) {
           this.db.exec('UPDATE rotation SET motor=NULL, fingerprint=NULL');
           return {code: 'invalid-state'};
         }
@@ -96,16 +106,19 @@ export class Rotation {
         } else this.db.exec('UPDATE rotation SET interrupted=1');
         if (expired() || stale()) return {code: 'expired'};
         possible = true;
-        await session.write([...desired]);
+        if (powerEdit && power) {
+          powered = powerEdit.enabled;
+          await power.set(powered);
+        } else await session.write([...desired]);
         const verified = await session.read();
-        if (!complete(verified) || !same(desired, verified)) {
+        if (!complete(verified) || !same(desired, verified) || await power?.read() !== powered) {
           this.db.exec('UPDATE rotation SET motor=NULL, fingerprint=NULL');
           return {code: 'uncertain-result'};
         }
         if (expired()) return {code: 'uncertain-result'};
-        if (breathingEdit) {
+        if (typeof action === 'object' && action.action !== 'apply') {
           const confirmed = await session.read();
-          if (expired() || !complete(confirmed) || !same(desired, confirmed)) return {code: 'uncertain-result'};
+          if (expired() || !complete(confirmed) || !same(desired, confirmed) || await power?.read() !== powered) return {code: 'uncertain-result'};
         }
         // Keep the private resume speed only for a verified edit of our own paused effect.
         if (typeof action === 'object' && prior !== undefined)
@@ -113,9 +126,9 @@ export class Rotation {
         settings = next;
       }
       if (expired()) return {code: possible ? 'uncertain-result' : 'expired'};
-      const resumable = this.#prior(bytes(settings)) !== undefined;
+      const resumable = this.#prior(bytes(settings)) !== undefined && powered !== false;
       this.db.exec('UPDATE rotation SET interrupted=0');
-      return {rotation: rotationOf(settings), settings, resumable, observedAtMs: this.now()};
+      return {...(powered === undefined ? {} : {powered}), rotation: rotationOf(settings, powered), settings, resumable, observedAtMs: this.now()};
     } catch {
       return {code: possible ? 'uncertain-result' : expired() ? 'expired' : 'unavailable'};
     } finally {

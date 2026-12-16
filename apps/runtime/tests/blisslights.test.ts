@@ -94,6 +94,12 @@ it('the Mac edge carries guarded lighting and breathing requests on the existing
   const send = (fields: object) => sdk.request(key, {type: 'org.bunny.blisslights.work.requested', subject: 'sky-lite',
     dataschema: schema, data: fields}, {requestId: 'breathe', timeoutMs: 2000});
   assert.equal((await send(effect)).status, 'accepted');
+  const levelSchema = 'https://bunny.invalid/events/blisslights-work/2.3';
+  const motor = {action: 'set-motor', expected, observedAtMs: Date.now(), motor: 161};
+  const set = await sdk.request(key, {type: 'org.bunny.blisslights.work.requested', subject: 'sky-lite',
+    dataschema: levelSchema, data: motor}, {requestId: 'level', timeoutMs: 2000});
+  assert.equal(set.status, 'accepted');
   assert.deepEqual(received, [{dataschema, data: {...data, requestId: 'lighting'}},
-    {dataschema: schema, data: {...effect, requestId: 'breathe'}}]);
+    {dataschema: schema, data: {...effect, requestId: 'breathe'}},
+    {dataschema: levelSchema, data: {...motor, requestId: 'level'}}]);
 });

@@ -42,14 +42,21 @@ During breathing the dashboard leaves rotation unknown. Return to steady
 before editing lighting or pausing rotation. After a missed verification,
 check the projection and choose **Refresh** before making another change.
 
+## Motor level
+
+For a fresh, steady, moving effect with brightness 1–3, type a whole number from 1 to 255 and choose **Set level**. Editing the number sends nothing. Set level discards unsent lighting edits. Check the observed Motor value after the change. The setting does not measure physical speed. Use **Pause rotation** for zero. Resume restores the level saved by Pause.
+
+## Simulator power
+
+Only a disposable simulator shows **Turn off** and **Turn on** after Refresh. Standby retains all seven settings and blocks effect edits. After a simulator restart, choose **Refresh** to check the retained state. A dark effect may still be on. No hardware power state, wake command or effect retention is implied.
+
 ## Rotation
 
-The motor reading is a raw setting. Distinct nonzero rotation speeds have
-not been verified, so the dashboard offers pause and resume only.
+Different motor levels may produce the same physical speed.
 
-**Pause rotation** saves the motor speed privately. **Resume rotation** uses
-that speed only if the same effect is still paused. A verified Apply keeps the
-saved speed. An external change to the other settings invalidates it. Use the physical button
+**Pause rotation** saves the motor level privately. **Resume rotation** uses
+that level only if the same effect is still paused. A verified Apply keeps the
+saved level. An external change to the other settings invalidates it. Use the physical button
 or the vendor app if the page cannot resume. After a lost reply, check the
 projector and refresh. The helper never schedules a restore or retries a write.
 
@@ -67,6 +74,7 @@ the runtime supplies the expected settings and observation time. A new
 helper must supply a fresh observation before it accepts Apply or a breathing change. State 2.2
 also carries the previous layers for manual selection. Install the runtime
 before the matching Mac helper.
+Motor and simulated power changes use 2.3 control and work schemas. The simulator has a separate power observation in its 2.3 result and state. The runtime refuses power for hardware and the Mac writer has no power actuator. Motor edits check the full effect twice before and twice after one write.
 The runtime accepts 2.0 results and keeps older readings rotation-only
 until a 2.1 reading replaces them. Only the Mac talks to Bluetooth.
 

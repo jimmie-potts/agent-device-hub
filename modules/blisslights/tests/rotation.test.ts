@@ -321,3 +321,93 @@ void test('drift, expiry or loss during breathing verification fence the next wr
     assert.equal(light.occupied, false);
   }
 });
+
+void test('set a numeric motor level once, verify twice and resume at the new level', async () => {
+  const {writer, light} = fixture();
+  light.fields[5] = 2;
+  const expected = {...sample(139), brightness: 2};
+  const edit = {action: 'set-motor' as const, motor: 81, expected, observedAtMs: 99};
+  assert.deepEqual(await writer.run('motor', edit, 200), {
+    rotation: 'rotating', settings: {...expected, motor: 81}, resumable: false, observedAtMs: 100,
+  });
+  assert.equal(light.reads, 4);
+  assert.deepEqual(light.writes, [[11,23,0,42,81,2,0]]);
+  await writer.run('pause', 'pause', 200);
+  await writer.run('resume', 'resume', 200);
+  assert.deepEqual(light.fields, light.writes[0]);
+});
+
+void test('motor levels reject stale, invalid, changed or unsupported observations and fence late drift', async () => {
+  const expected = {...sample(139), brightness: 2};
+  const edit = {action: 'set-motor' as const, motor: 1, expected, observedAtMs: 99};
+  for (const motor of [1, 255]) {
+    const {writer, light} = fixture();
+    light.fields[5] = 2;
+    light.now = 120_099;
+    assert.deepEqual(await writer.run('expired', {...edit, motor}, 120_200), {code: 'expired'});
+    assert.equal(light.writes.length, 0);
+    const result = await writer.run('fresh', {...edit, motor, observedAtMs: light.now}, 120_200);
+    assert.ok('settings' in result);
+    assert.deepEqual(result.settings, {...expected, motor});
+    assert.equal(light.writes.length, 1);
+  }
+  for (const motor of [0, -1, 256, 12.5, 139]) {
+    const {writer, light} = fixture();
+    light.fields[5] = 2;
+    assert.deepEqual(await writer.run('bad', {...edit, motor}, 200), {code: 'invalid-state'});
+    assert.equal(light.writes.length, 0);
+  }
+  for (const change of [{motor: 0}, {breathing: 1}, {brightness: 0}, {brightness: 4}, {red: 21}]) {
+    const {writer, light} = fixture();
+    const current = {...expected, ...change};
+    light.fields = [current.red, 23, 0, 42, current.motor, current.brightness, current.breathing];
+    assert.deepEqual(await writer.run('bad', {...edit, expected: 'red' in change ? expected : current}, 200), {code: 'invalid-state'});
+    assert.equal(light.writes.length, 0);
+  }
+  const {writer, light, start} = fixture();
+  light.fields[5] = 2;
+  light.drift = true;
+  assert.deepEqual(await writer.run('drift', {...edit, motor: 255}, 200), {code: 'uncertain-result'});
+  assert.deepEqual(await start().run('blocked', 'pause', 200), {code: 'invalid-state'});
+  assert.equal(light.writes.length, 1);
+});
+
+void test('simulator power is independent of a dark effect and the physical writer refuses before connecting', async () => {
+  const {simulatedProjector} = await import('../src/simulation.js');
+  const light = simulatedProjector(false, true);
+  const db = new DatabaseSync(':memory:');
+  const start = () => new Rotation(db, light, 'simulation', () => 100);
+  const writer = start();
+  const before = await writer.run('read', 'refresh', 200);
+  assert.ok('settings' in before && before.powered === true);
+  const off = {action: 'set-power' as const, enabled: false, expected: before.settings, observedAtMs: 100};
+  const real = fixture();
+  assert.deepEqual(await real.writer.run('off', off, 200), {code: 'invalid-state'});
+  assert.equal(real.light.releases, 0);
+  assert.deepEqual(await writer.run('future', {...off, observedAtMs: 101}, 200), {code: 'expired'});
+  assert.deepEqual(await writer.run('off', off, 200), {...before, powered: false});
+  assert.deepEqual(await start().run('read-standby', 'refresh', 200), {...before, powered: false});
+  assert.deepEqual(await writer.run('noop', off, 200), {code: 'invalid-state'});
+  assert.deepEqual(await writer.run('pause', 'pause', 200), {code: 'invalid-state'});
+  light.act({device: 'sky-lite', action: 'lose-readback'});
+  assert.deepEqual(await writer.run('on', {...off, enabled: true}, 200), {code: 'uncertain-result'});
+  assert.deepEqual(await start().run('blocked', off, 200), {code: 'invalid-state'});
+  assert.deepEqual(await start().run('refresh', 'refresh', 200), before);
+  assert.equal(light.state().writes, 2);
+  db.close();
+});
+
+void test('a manual lighting change prevents a simulated power edit against the old reading', async () => {
+  const {simulatedProjector} = await import('../src/simulation.js');
+  const light = simulatedProjector();
+  const db = new DatabaseSync(':memory:');
+  const writer = new Rotation(db, light, 'simulation', () => 100);
+  const before = await writer.run('read', 'refresh', 200);
+  assert.ok('settings' in before && before.powered === true);
+  light.act({device: 'sky-lite', action: 'manual-change'});
+  const edit = {action: 'set-power' as const, enabled: false, expected: before.settings, observedAtMs: 100};
+  assert.deepEqual(await writer.run('override', edit, 200), {code: 'invalid-state'});
+  assert.equal(light.state().writes, 0);
+  assert.equal(await light.simulatedPower?.read(), true);
+  db.close();
+});
