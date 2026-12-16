@@ -374,7 +374,7 @@ void test('motor levels reject stale, invalid, changed or unsupported observatio
 
 void test('simulator power is independent of a dark effect and the physical writer refuses before connecting', async () => {
   const {simulatedProjector} = await import('../src/simulation.js');
-  const light = simulatedProjector(false, true);
+  const light = simulatedProjector(false, true, () => 100);
   const db = new DatabaseSync(':memory:');
   const start = () => new Rotation(db, light, 'simulation', () => 100);
   const writer = start();
@@ -385,8 +385,9 @@ void test('simulator power is independent of a dark effect and the physical writ
   assert.deepEqual(await real.writer.run('off', off, 200), {code: 'invalid-state'});
   assert.equal(real.light.releases, 0);
   assert.deepEqual(await writer.run('future', {...off, observedAtMs: 101}, 200), {code: 'expired'});
-  assert.deepEqual(await writer.run('off', off, 200), {...before, powered: false});
-  assert.deepEqual(await start().run('read-standby', 'refresh', 200), {...before, powered: false});
+  const standby = {...before, powered: false, timers: {...before.timers, startedAtMs: null}};
+  assert.deepEqual(await writer.run('off', off, 200), standby);
+  assert.deepEqual(await start().run('read-standby', 'refresh', 200), standby);
   assert.deepEqual(await writer.run('noop', off, 200), {code: 'invalid-state'});
   assert.deepEqual(await writer.run('pause', 'pause', 200), {code: 'invalid-state'});
   light.act({device: 'sky-lite', action: 'lose-readback'});
@@ -408,6 +409,29 @@ void test('a manual lighting change prevents a simulated power edit against the 
   const edit = {action: 'set-power' as const, enabled: false, expected: before.settings, observedAtMs: 100};
   assert.deepEqual(await writer.run('override', edit, 200), {code: 'invalid-state'});
   assert.equal(light.state().writes, 0);
-  assert.equal(await light.simulatedPower?.read(), true);
+  assert.equal((await light.simulatedPower?.read())?.powered, true);
   db.close();
+});
+
+void test('a timer cannot reach hardware or overwrite a new limit after a lost verification', async t => {
+  const {simulatedProjector} = await import('../src/simulation.js');
+  const db = new DatabaseSync(':memory:');
+  const real = fixture();
+  t.after(() => {db.close(); real.db.close();});
+  const light = simulatedProjector(false, false, () => 100);
+  const start = () => new Rotation(db, light, 'simulation', () => 100);
+  const before = await start().run('observe', 'refresh', 200);
+  assert.ok('settings' in before && before.timers && before.powered === true);
+  const request = {action: 'set-limit' as const, minutes: 10, enabled: true,
+    expectedPower: {powered: true, timers: before.timers}, effectiveAtMs: 100, observedAtMs: 100, expected: before.settings};
+  assert.deepEqual(await real.writer.run('forged', request, 200), {code: 'invalid-state'});
+  assert.equal(real.light.releases, 0);
+  light.act({device: 'sky-lite', action: 'lose-readback'});
+  assert.deepEqual(await start().run('timer', request, 200), {code: 'uncertain-result'});
+  assert.deepEqual(await start().run('duplicate', request, 200), {code: 'invalid-state'});
+  const current = await start().run('recover', 'refresh', 200);
+  assert.ok('settings' in current && current.timers?.enabled === true && current.timers.minutes === 10);
+  assert.deepEqual(await start().run('timer', request, 200), {code: 'duplicate-conflict'});
+  assert.deepEqual(await start().run('stale', {...request, minutes: 20}, 200), {code: 'invalid-state'});
+  assert.equal(light.state().writes, 1);
 });
