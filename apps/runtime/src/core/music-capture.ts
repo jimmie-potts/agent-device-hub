@@ -87,23 +87,19 @@ export class MusicCapturePart implements CorePart {
       core.sdk.subscribe<CaptureLost>('bunny.event.music-capture-lost.*', message => {
         if (message.source !== 'bunny/runtime/gateway' || !this.#validator.validate(message).ok) return;
         return this.#serial(async () => {
-          await core.ready;
-          if (!this.#closed && message.data.id === this.#state().endpointId) await this.#retire('unavailable');
+          await core.initialAttempt;
+          if (core.available && !this.#closed && message.data.id === this.#state().endpointId) await this.#retire('unavailable');
         }).catch(() => {});
       }, {onOverflow: () => this.#lose()}),
     ]);
   }
-  /** Called after store readiness, before the runtime exposes its gateway. No prior work is sent again. */
-  async recover(): Promise<void> {
-    try {await this.#recover();} catch {this.#failure();}
-  }
-  async #recover(): Promise<void> {
+  /** The core owns recovery retries. Nothing here resends prior work. */
+  async recover(transaction: CoreHandle['transaction']): Promise<void> {
     if (this.#database === undefined) return;
     const previous = this.#state();
     if (previous.endpointId === null && previous.microphone === undefined && previous.session.status === 'idle' && previous.response.appliedTo === null && !['measuring', 'ready'].includes(previous.response.calibration.status) && this.#responsibilities().every(record => record.result !== 'pending')) return;
-    const core = this.#required();
     const completions: (() => void)[] = [];
-    await core.transaction(tx => {
+    await transaction(tx => {
       const current = this.#state();
       if (current.endpointId !== null || current.microphone !== undefined || current.session.status !== 'idle' || current.response.appliedTo !== null || ['measuring', 'ready'].includes(current.response.calibration.status)) {
         delete current.microphone;
@@ -152,9 +148,9 @@ export class MusicCapturePart implements CorePart {
     this.#write({...record, result});return complete;
   }
   async #endpoint(command: Command<CaptureEndpointControl>): Promise<Reply> {
-    const core = this.#required();await core.ready;
-    if (this.#closed || this.#faulted) return errorBody('unavailable');
     if (command.source !== MUSIC_PRODUCER_SOURCE) return errorBody('forbidden');
+    const core = this.#required();await core.initialAttempt;
+    if (!core.available || this.#closed || this.#faulted) return errorBody('unavailable');
     const checked = this.#validator.validate(command, {nowMs: core.clock.now()});if (!checked.ok) return {error: checked.error};
     if (command.data.action === 'disable') {
       if (this.#state().endpointId !== command.subject) return errorBody('forbidden');
@@ -183,8 +179,8 @@ export class MusicCapturePart implements CorePart {
     if (!this.admission.admit(command)) return errorBody('forbidden');
     const authority = this.admission.retain(command);
     try {return await this.#serial(async () => {
-      const core = this.#required();await core.ready;
-      if (this.#closed || this.#faulted) return errorBody('unavailable');
+      const core = this.#required();await core.initialAttempt;
+      if (!core.available || this.#closed || this.#faulted) return errorBody('unavailable');
       if (command.data.action !== 'start' && command.data.action !== 'stop') return this.#tune(command, authority);
       const completions: (() => void)[] = [];
       let accepted: Responsibility | undefined, live: Live | undefined;
@@ -323,8 +319,8 @@ export class MusicCapturePart implements CorePart {
     });complete();calibrationComplete();this.#cancelDeadline(record.authority.requestId);
   }
   async #progress(message: Message<CaptureProgress>): Promise<void> {
-    const core = this.#required();await core.ready;
-    if (this.#closed || this.#faulted || message.source !== MUSIC_PRODUCER_SOURCE || !this.#validator.validate(message).ok) return;
+    const core = this.#required();await core.initialAttempt;
+    if (!core.available || this.#closed || this.#faulted || message.source !== MUSIC_PRODUCER_SOURCE || !this.#validator.validate(message).ok) return;
     const data = message.data, record = this.#responsibility(data.operationId);
     if (record === undefined || record.action === 'calibrate' || record.endpointId !== message.subject || record.generation !== data.generation) return;
     if (data.status === 'started' && record.action !== 'start' || data.status === 'stopped' && record.action !== 'stop') return;
@@ -461,7 +457,7 @@ export class MusicCapturePart implements CorePart {
     this.#endpointClock = undefined;
     if (availability === 'unavailable') this.#disconnect();
     this.#fence();if (this.#closed) return;
-    const core = this.#required();await core.ready;
+    const core = this.#required();await core.initialAttempt;
     const completions: (() => void)[] = [];
     await core.transaction(tx => {
       const current = this.#state();

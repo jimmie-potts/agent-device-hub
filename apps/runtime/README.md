@@ -242,6 +242,25 @@ and exits 1, and the service manager restarts it whole.
     at a restart after a clean stop, since opening a module's database needs no
     new space (see [State](#state)).
 
+  The core uses one [storage lifecycle](src/core/storage-lifecycle.ts).
+  Opening claims the lease and prepares the tables. Recovery commits the
+  restart marking, attempts outbox publication, retires stale capture and
+  lighting state, and publishes any pending display targets. A refused
+  publication leaves the committed outbox intact. A failed startup write
+  keeps the store unavailable until recovery resumes at the failed step.
+  The core arms action deadlines once it is ready, without resending work.
+  Stopping closes admission before waiting for the active operation and
+  releasing ownership. A late open cannot make the core ready again.
+
+  A part can await `CoreHandle.initialAttempt` to wait out the first attempt.
+  Check `available` for access now. Transactions enforce the same check.
+  A session tool read returns `unavailable` during recovery even if there is
+  room again. It cannot commit a pending restart. The existing timer can
+  finish that work. An unopened store still waits for an eligible request
+  after backoff, such as session sync or a valid lifecycle observation.
+  Inbox-only syncs and notice acknowledgments cannot start recovery.
+  Ordinary write failures leave committed data readable.
+
   While the store refuses durable work, the core logs one `operation.failed`
   record (`bunny.operation` `storage`, WARN, or ERROR for `internal`), then a
   summary at most once a minute with the refusals since (`bunny.attempt_count`),

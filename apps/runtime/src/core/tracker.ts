@@ -36,6 +36,7 @@ import {DASHBOARD_SOURCE} from '../credentials.js';
 import {REGISTRY_REASONS} from '../diagnostics.js';
 import {kept, type OperationStep} from './history.js';
 import {DEADLINES, advance, kindOf, type Operation, type OperationEvent, type TakenOutcome} from './operations.js';
+import type {StorageAccess} from './storage-lifecycle.js';
 import type {CoreStore, CoreTransaction} from './store.js';
 import type {AutomationDevice} from './automation-devices.js';
 import {deviceRefusal, observationRefusal, type DeviceAdmission} from './device-admission.js';
@@ -140,7 +141,7 @@ export type CoreResponsibility = {requestId: string; admittedCommandId: string; 
 export type CompletedOutcome = {requestId: string; result: 'succeeded' | 'failed' | 'uncertain'; evidence: 'transmitted' | 'observed' | 'none'; error?: ErrorDetail};
 
 export type TrackerOptions = {
-  store: CoreStore;
+  store: Pick<CoreStore, 'transaction' | 'history' | 'takeFailure'>;
   /** The core's participant, `bunny/core`. */
   sdk: Sdk;
   log: Logger;
@@ -152,8 +153,7 @@ export type TrackerOptions = {
   registeredDevice?: (id: string) => AutomationDevice | undefined;
   /** The parts' derivers of tracked actions' changes. */
   tracked?: readonly Tracked[];
-  /** Resolves once the core's store is open. */
-  ready: Promise<void>;
+  access: StorageAccess;
   /** Hears that the store refused durable work, and that a change committed again, as the core summarizes both. */
   storage?: {failed: (code: ErrorCode) => void; recovered: () => void};
 };
@@ -297,7 +297,7 @@ export class Tracker {
 
   /** The tracked action with this request ID, if any. */
   operation(requestId: string): Operation | undefined {
-    if (this.#statements === undefined || !this.#options.store.isOpen) return undefined;
+    if (this.#statements === undefined || !this.#options.access.available) return undefined;
     return this.#read(requestId);
   }
 
@@ -391,7 +391,7 @@ export class Tracker {
 
   async #dispatch(input: Action, operator = false, inbox?: InboxDispatch): Promise<ActionAnswer> {
     // Capture before the first await: a caller retains its original objects while admission waits.
-    const {sdk, clock, store, ready} = this.#options;
+    const {sdk, clock, access} = this.#options;
     const requestId = input.requestId ?? randomUUID();
     const requestedBy = input.requestedBy;
     const refuse = (code: ErrorCode, detail: string): ErrorBody => {
@@ -425,8 +425,8 @@ export class Tracker {
     if (omitted !== undefined && (omitted.family !== family || omitted.type !== draft.type || !omitted.schemas.includes(draft.dataschema))) {
       return refuse('invalid-request', 'the identity of a command with an omitted payload is invalid');
     }
-    await ready;
-    if (this.#stopped || this.#statements === undefined || !store.isOpen) return refuse('unavailable', 'the core is not taking actions now');
+    await access.initialAttempt;
+    if (this.#stopped || this.#statements === undefined || !this.#options.access.available) return refuse('unavailable', 'the core is not taking actions now');
     const kind = kindOf(family);
     const data = withoutRequestId(draft.data);
     // The worker must enter at the requested local target while the command still has its normal execution budget.
@@ -570,13 +570,13 @@ export class Tracker {
 
   /** Takes the waiting messages into history, a group at a time with a turn of the event loop before each, until none wait. */
   async #drain(): Promise<void> {
-    const {ready, store} = this.#options;
+    const {access} = this.#options;
     try {
-      await ready;
+      await access.initialAttempt;
       while (this.#waiting.length > 0) {
         // What the bus delivers until the next turn joins this group, and between groups the event loop runs.
         await nextTurn();
-        if (this.#stopped || this.#statements === undefined || !store.isOpen) break;
+        if (this.#stopped || this.#statements === undefined || !this.#options.access.available) break;
         await this.#group();
         this.#makeRoom();
       }
@@ -790,7 +790,7 @@ export class Tracker {
   async #transaction<R>(work: (tx: CoreTransaction) => R): Promise<R> {
     const {store, storage} = this.#options;
     // A store that is not open, or whose database a crash closed, takes nothing; it is not a store failure.
-    if (!store.isOpen) throw new Refused('unavailable', 'the core store is not open');
+    if (!this.#options.access.available) throw new Refused('unavailable', 'the core store is not open');
     try {
       const result = await store.transaction(work);
       storage?.recovered();
@@ -821,7 +821,7 @@ export class Tracker {
   #schedule(): void {
     this.#timer?.();
     this.#timer = undefined;
-    if (this.#stopped || this.#statements === undefined || !this.#options.store.isOpen) return;
+    if (this.#stopped || this.#statements === undefined || !this.#options.access.available) return;
     const {next} = this.#statements.next.get() as {next: number | null};
     if (next === null) return;
     const delay = Math.min(MAX_DELAY_MS, Math.max(0, next - this.#options.clock.now()));
@@ -830,7 +830,7 @@ export class Tracker {
 
   /** Every pending action past its deadline ends uncertain, in one transaction; a refused commit tries again later. */
   async #sweep(): Promise<void> {
-    if (this.#stopped || this.#statements === undefined || !this.#options.store.isOpen) return;
+    if (this.#stopped || this.#statements === undefined || !this.#options.access.available) return;
     const atMs = this.#options.clock.now();
     let ended: Operation[];
     try {

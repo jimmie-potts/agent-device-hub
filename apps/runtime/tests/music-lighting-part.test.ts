@@ -46,7 +46,8 @@ async function unit(store: Shared, targets: readonly string[] = ['wall']) {
       return Promise.resolve({status: 'synced', copy: {close: () => Promise.resolve(), states: () => [], get: () => undefined}, message: {}});
     },
   } as unknown as Sdk;
-  await part.start({sdk, clock: {now: clock.now}, ready: Promise.resolve(), log: {info: () => {}, warn: () => {}, error: () => {}, debug: () => {}, fatal: () => {}} as unknown as Logger,
+  let available = true;
+  await part.start({sdk, clock: {now: clock.now}, initialAttempt: Promise.resolve(), get available() {return available;}, log: {info: () => {}, warn: () => {}, error: () => {}, debug: () => {}, fatal: () => {}} as unknown as Logger,
     received: () => 'new', operation: id => operations.get(id), transaction,
     dispatch: action => {dispatched.push(action);return answer(action);}});
   const command = (requestId: string, data: ControlData, target = 'wall'): Command<LightingControl> => ({
@@ -74,7 +75,7 @@ async function unit(store: Shared, targets: readonly string[] = ['wall']) {
     operations.set(operation.requestId, operation);
     await transaction(tx => {part.tracked({operation, previous}, tx);});
   };
-  return {part, clock, operations, dispatched, state, control, device, synced, track, restart: () => restarted?.(),
+  return {part, transaction, clock, operations, dispatched, state, control, device, synced, track, setAvailable: (value: boolean) => {available = value;}, restart: () => restarted?.(),
     setAnswer: (given: (action: Action) => Promise<ActionAnswer>) => {answer = given;}};
 }
 
@@ -129,6 +130,32 @@ it('a lost Start settles at the deadline timer while the copy stays fresh, and a
   assert.equal(u.state('desk').session.status, 'uncertain', 'a Start the module reported is not relabelled expired');
 });
 
+it('a fresh lighting copy received during display registration backoff is reconciled on resume', async () => {
+  const store = shared();
+  const first = await unit(store);
+  await first.device(null, 'wall');await first.synced();
+  await first.control('start-wall', {action: 'start', capture: CAPTURE, presetId: 'preset-pulse'}, 'wall');
+  await waitFor(() => first.dispatched.length === 1);
+  const session = first.state('wall').session;
+  assert.ok(session.status !== 'idle');
+  await first.device({generation: session.generation, status: 'playing'}, 'wall');
+  await waitFor(() => first.state('wall').session.status === 'active');
+  await first.part.close();
+
+  const second = await unit(store);
+  await second.part.recover(second.transaction);
+  second.part.resume();
+  second.setAvailable(false);
+  await second.device(null, 'wall');await second.synced();await flush();
+  assert.equal(second.state('wall').session.status, 'uncertain');
+  second.setAvailable(true);
+  second.part.resume();
+  await waitFor(() => second.state('wall').session.status === 'idle', 2000, 'the retained fresh copy');
+  assert.equal(second.dispatched.length, 0);
+  await second.part.close();
+  store.database.close();
+});
+
 it('a restarted core labels a Start the module never received expired, not restart, and one it held restart', async () => {
   const store = shared();
   const first = await unit(store, ['wall', 'desk']);
@@ -145,7 +172,8 @@ it('a restarted core labels a Start the module never received expired, not resta
   await waitFor(() => first.state('desk').session.status === 'active');
 
   const second = await unit(store, ['wall', 'desk']);
-  await second.part.recover();
+  await second.part.recover(second.transaction);
+  second.part.resume();
   assert.equal(second.state('wall').session.status, 'uncertain');assert.equal(second.state('desk').session.status, 'uncertain');
   // The owner restarted too and holds neither session. The wall Start is still pending, so it may yet be admitted.
   await second.device(null, 'wall');await second.device(null, 'desk');await second.synced();

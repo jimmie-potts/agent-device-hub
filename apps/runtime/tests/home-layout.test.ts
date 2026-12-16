@@ -174,7 +174,7 @@ it('Home expiry is checked at the transaction boundary without a saved metadata 
   try {
     part.open(db);
     const sdk = {respond: (_pattern: string, receive: Responder<HomeLayoutSetRequest>) => {responder = receive; return Promise.resolve();}} as unknown as Sdk;
-    const core = {sdk, ready: Promise.resolve(), transaction: (work: (tx: CoreTransaction) => unknown) => Promise.resolve(work({atMs: now + 2000} as CoreTransaction))} as CoreHandle;
+    const core = {sdk, initialAttempt: Promise.resolve(), available: true, transaction: (work: (tx: CoreTransaction) => unknown) => Promise.resolve(work({atMs: now + 2000} as CoreTransaction))} as CoreHandle;
     await part.start(core); assert.ok(responder);
     const reply = await responder(command); assert.ok('error' in reply); assert.equal(reply.error.code, 'expired');
     assert.deepEqual((part.states(['home-layout'])[0]?.data as HomeLayoutRecord).layouts, null);
@@ -187,7 +187,7 @@ it('older Home saves preserve art options and original command identity while ex
   const part = new HomeLayoutPart({admit: () => true, complete: () => () => {}, end: () => {}});
   const now = world.clock.now();
   const sdk = {respond: (_pattern: string, receive: Responder<HomeLayoutSetRequest>) => {responder = receive;return Promise.resolve();}} as unknown as Sdk;
-  const core = {sdk, ready: Promise.resolve(), transaction: world.store.transaction.bind(world.store)} as CoreHandle;
+  const core = {sdk, initialAttempt: Promise.resolve(), available: true, transaction: world.store.transaction.bind(world.store)} as CoreHandle;
   const saved = (): HomeLayoutRecord => part.states(['home-layout'])[0]?.data as HomeLayoutRecord;
   const save = async (layouts: HomeArrangements): Promise<void> => {
     assert.ok(responder !== undefined);
@@ -232,7 +232,7 @@ it('Home card shapes load old records unchanged, keep a shape only while its wid
   const saved = (): HomeLayoutRecord => part.states(['home-layout'])[0]?.data as HomeLayoutRecord;
   const entry = (widget: string): HomePlacement | undefined => saved().layouts?.desktop.find(value => value.widget === widget);
   const sdk = {respond: (_pattern: string, receive: Responder<HomeLayoutSetRequest>) => {responder = receive;return Promise.resolve();}} as unknown as Sdk;
-  const core = {sdk, ready: Promise.resolve(), transaction: world.store.transaction.bind(world.store)} as CoreHandle;
+  const core = {sdk, initialAttempt: Promise.resolve(), available: true, transaction: world.store.transaction.bind(world.store)} as CoreHandle;
   const command = (desktop: HomePlacement[], expectedRevision = saved().revision): Command<HomeLayoutSetRequest> => {
     const requestId = `shape-${String(sequence++)}`;
     return {specversion: '1.0', bunnyprofile: '2.0', id: requestId, source: 'bunny/core', type: 'org.bunny.home-layout.set.requested', subject: 'home',

@@ -449,6 +449,27 @@ function refuseWrites(h: Hosted): () => void {
   };
 }
 
+test('a reader joining during device publication gets the revision already observed on the bus', async context => {
+  const h = await host(context, {sessions: [], section: STATUS_ONLY, holdCore: true});
+  const reader = h.bus.connect('bunny/parts/reader');
+  context.after(() => reader.close());
+  let observed: unknown;
+  const sync = () => reader.sync(['device'], () => {}, {timeoutMs: 5000, owner: 'bunny/modules/tidbyt'});
+  let joining: ReturnType<typeof sync> | undefined;
+  await reader.subscribe<{availability: string}>('bunny.state.device.*', message => {
+    if (message.data.availability !== 'available' || joining !== undefined) return;
+    observed = message.data;
+    joining = sync();
+  });
+  core(h).release();
+  await h.started;
+  await until(() => joining !== undefined, 'availability published after the simulated cloud answers');
+  const result = await joining;
+  assert.ok(result?.status === 'synced');
+  try {assert.deepEqual(result.copy.states().map(state => state.data), [observed]);}
+  finally {await result.copy.close();}
+});
+
 test('a sync answers the last committed record, never one the database refused', async context => {
   const h = await host(context, {sessions: [working()], section: STATUS_ONLY});
   await until(() => pushes(h) === 1 && h.device().availability === 'available', 'the first push');

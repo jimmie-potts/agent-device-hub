@@ -50,7 +50,8 @@ export class BeamLibraryPart implements CorePart {
     command = {...command, data: structuredClone(command.data)};
     try {
       const core = this.#core;if (core === undefined) return errorBody('unavailable', {detail: 'the library owner has not started'});
-      await core.ready;
+      await core.initialAttempt;
+      if (!core.available) return errorBody('unavailable');
       let committed: (() => void) | undefined;
       const result = await core.transaction(tx => {
         const current = this.#record();
