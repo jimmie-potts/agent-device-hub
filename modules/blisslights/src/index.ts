@@ -1,4 +1,4 @@
-import {simulation, simulatedProjector} from './simulation.js';
+import {shippedProjector, simulation, simulatedProjector} from './simulation.js';
 export {simulatedProjector};
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
@@ -45,8 +45,10 @@ class Owner {
   #deadline?: Cancel;
   #age?: Cancel;
 
-  constructor(private readonly context: ModuleContext<Config>, private readonly simulation?: Projector) {
+  private readonly simulation: Projector | undefined;
+  constructor(private readonly context: ModuleContext<Config>, simulation?: Projector | 'shipped') {
     const db = this.#db = context.database();
+    this.simulation = simulation === 'shipped' ? shippedProjector(db) : simulation;
     db.exec(`CREATE TABLE IF NOT EXISTS current_rotation(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY) STRICT`);
     const row = db.prepare('SELECT body FROM current_rotation').get();
@@ -237,7 +239,7 @@ class Owner {
   }
 }
 
-export function createModule(simulation?: Projector): BunnyModule<Config> {
+export function createModule(simulation?: Projector | 'shipped'): BunnyModule<Config> {
   let instance: Owner;
   return {manifest: {name: 'blisslights', apiVersion: '1.3', configure(section) {
     if (typeof section !== 'object' || section === null || Object.keys(section).length !== 1 ||
@@ -251,4 +253,4 @@ export function createModule(simulation?: Projector): BunnyModule<Config> {
 }
 
 export const registration: ModuleRegistration = {name: 'blisslights', order: 661, shipped: true, simulation: simulation(createModule), schemas, registerFamilies,
-  create: () => createModule(), simulate: () => createModule(simulatedProjector()), simulatedSection: {config: {configurationRevision: 1}}};
+  create: () => createModule(), simulate: () => createModule('shipped'), simulatedSection: {config: {configurationRevision: 1}}};

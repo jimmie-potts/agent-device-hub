@@ -48,16 +48,15 @@ For a fresh, steady, moving effect with brightness 1–3, type a whole number fr
 
 ## Simulator power
 
-Only a disposable simulator shows **Turn off** and **Turn on** after Refresh. Standby retains all seven settings and blocks effect edits. A dark effect may still be on. No hardware power state, wake command or effect retention is implied.
+Only a disposable simulator shows **Turn off** and **Turn on** after Refresh. Standby retains all seven settings and blocks effect edits. After a simulator restart, choose **Refresh** to check the retained state. A dark effect may still be on. No hardware power state, wake command or effect retention is implied.
 
 ## Rotation
 
-The motor reading is a raw setting. Distinct nonzero rotation speeds have
-not been verified, so the dashboard offers pause and resume only.
+Different motor levels may produce the same physical speed.
 
-**Pause rotation** saves the motor speed privately. **Resume rotation** uses
-that speed only if the same effect is still paused. A verified Apply keeps the
-saved speed. An external change to the other settings invalidates it. Use the physical button
+**Pause rotation** saves the motor level privately. **Resume rotation** uses
+that level only if the same effect is still paused. A verified Apply keeps the
+saved level. An external change to the other settings invalidates it. Use the physical button
 or the vendor app if the page cannot resume. After a lost reply, check the
 projector and refresh. The helper never schedules a restore or retries a write.
 

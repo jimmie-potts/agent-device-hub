@@ -1,3 +1,4 @@
+import type {DatabaseSync} from 'node:sqlite';
 import type {BunnyModule, DeviceAction, DeviceLink, DeviceSimulation} from '@jimmie-potts/sdk';
 import type {Projector} from './rotation.js';
 
@@ -8,15 +9,33 @@ class SimulatedProjector implements Projector {
   readonly simulatedPower = {
     read: () => Promise.resolve(this.#powered),
     set: (enabled: boolean) => {
-      this.#powered = enabled;
-      this.#writes++;
-      this.#pending = true;
+      this.#commit(this.#effect, enabled);
       return Promise.resolve();
     },
   };
   #pending = false;
-  constructor(private loseNext = false, dark = false) {
+  constructor(private loseNext = false, dark = false, private readonly db?: DatabaseSync) {
     if (dark) this.#effect.fill(0, 0, 4);
+    // The shipped simulator restarts with the runtime. Keep its device state independent
+    // of the owner's last observation, which can predate a lost reply.
+    if (!db) return;
+    db.exec(`CREATE TABLE IF NOT EXISTS simulated_projector(slot INTEGER PRIMARY KEY CHECK(slot=1),
+      effect BLOB NOT NULL CHECK(length(effect)=7), powered INTEGER NOT NULL CHECK(powered IN (0,1))) STRICT`);
+    const saved = db.prepare('SELECT effect, powered FROM simulated_projector WHERE slot=1').get();
+    if (saved) {
+      if (!(saved.effect instanceof Uint8Array) || saved.effect.length !== 7 ||
+          (saved.powered !== 1 && saved.powered !== 0)) throw new Error('Invalid simulated projector state');
+      this.#effect = [...saved.effect];
+      this.#powered = saved.powered === 1;
+    }
+  }
+
+  #commit(fields: readonly number[], powered: boolean): void {
+    this.db?.prepare('INSERT OR REPLACE INTO simulated_projector VALUES(1,?,?)').run(Buffer.from(fields), Number(powered));
+    this.#effect = [...fields];
+    this.#powered = powered;
+    this.#writes++;
+    this.#pending = true;
   }
 
   act(action: DeviceAction): void {
@@ -34,9 +53,7 @@ class SimulatedProjector implements Projector {
   }
   write(fields: readonly number[]): void {
     if (!this.#powered) throw new Error('Simulated standby');
-    this.#effect = [...fields];
-    this.#writes++;
-    this.#pending = true;
+    this.#commit(fields, true);
   }
   connect() {
     return Promise.resolve({...session,
@@ -50,6 +67,7 @@ const session = {
   identify: () => Promise.resolve({type: 104, firmware: 'v001.13'}),
   close: () => Promise.resolve(),
 };
+export const shippedProjector = (db: DatabaseSync): Projector => new SimulatedProjector(false, false, db);
 export const simulatedProjector = (loseFirstReadback = false, dark = false): Projector & Pick<SimulatedProjector, 'act' | 'state'> =>
   new SimulatedProjector(loseFirstReadback, dark);
 

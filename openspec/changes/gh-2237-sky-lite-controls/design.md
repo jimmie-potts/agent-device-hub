@@ -18,4 +18,4 @@ A device could accept two levels yet move at the same speed. Display only the se
 
 ## Migration Plan
 
-No stored schema migration. Start the compatible runtime before the matching helper. On restart invalidate freshness, settle outstanding work as uncertain and never replay it. Use the existing qualified deployment process and stopped backup.
+The shipped simulator keeps its own seven-byte effect and power flag in one simulator-only SQLite row. Store them together at the moment of change, independently of a potentially stale observation. A supervisor-held simulation retains the same state in its device object. Real deployments require no storage migration. Start the compatible runtime before the matching helper. On restart invalidate freshness, settle outstanding work as uncertain and never replay it. Use the existing qualified deployment process and stopped backup.
