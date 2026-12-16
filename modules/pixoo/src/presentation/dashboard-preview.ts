@@ -8,7 +8,7 @@ export function dashboardPreviewHtml(cases:ReadonlyArray<{name:string;rendition:
 <table><tr><th>Area</th><th>Meaning</th></tr>
 <tr><td>Tile, top left</td><td>Activity: green ▶ active, blue ‖ idle, red ✕ stopped (interrupted), grey ■ ended, purple ? unknown. The word beside the provider mark repeats it.</td></tr>
 <tr><td>Provider mark</td><td>Cyan hollow square: Codex. Orange star: Claude.</td></tr>
-<tr><td>Amber chip</td><td>APPROVAL, INPUT or QUESTION. Only then do the tile and chip pulse, as two 500 ms frames. TURN END without a chip is a retained turn-ended notice, never task success.</td></tr>
+<tr><td>Amber chip</td><td>APPROVAL, INPUT or QUESTION. CHECK means a local Codex approval might still need you. The tile and chip pulse in two 500 ms frames. TURN END without a chip is a retained turn-ended notice, never task success.</td></tr>
 <tr><td>Label</td><td>The shared label, then title, then session ID, up to 20 characters on two lines; … marks removed characters. A dimmed label with UNSURE means uncertain evidence.</td></tr>
 <tr><td>Project</td><td>A dedicated cyan line below the title, up to 15 characters with a middle ellipsis. When present, subagent and uncertainty details sit above the title.</td></tr>
 <tr><td>+n SUB</td><td>Active subagents; +9+ means more than nine, ? incomplete evidence.</td></tr>

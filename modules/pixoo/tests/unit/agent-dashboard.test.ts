@@ -277,3 +277,24 @@ it.each([undefined,'DIVOOM'])('keeps warning words and label dimming accurate wi
   expect(labelPixels).toBeGreaterThan(0);
  }
 });
+
+it('pulses CHECK for ambiguous local Codex approvals and keeps identified requests visible as APPROVAL',async()=>{
+ const {drawText}=await import('../../src/presentation/pixel-font.js');
+ const marker={kind:'approval',id:{status:'unknown'},turn:{status:'known',id:'t'}} as const;
+ const identified={...marker,id:{status:'known',id:'pending'}} as const;
+ const identity={...session('local').identity,client:'local'} as const;
+ for(const [items,word] of [[[marker],'CHECK'],[[marker,identified],'APPROVAL']] as const){
+  const {layout,frames}=await renderOne({identity,attention:[...items],status:{class:'needs-owner',detail:'approval'},
+   unavailable:[{dimension:'attention',reason:'ambiguous'}]});
+  expect(layout.attentionTotal).toBe(1);
+  expect(layout.rows[0]).toMatchObject({attention:'approval',activity:'active',uncertain:true});
+  expect(frames).toHaveLength(2);
+  const glyphs=new Uint8Array(12288);
+  drawText(glyphs,word,26,14,[1,1,1]);
+  const text=lit(glyphs,24,12,62,20).split('').map(bit=>bit==='1'?'0':'1').join('');
+  for(const frame of frames)expect(lit(frame,24,12,62,20)).toBe(text);
+  const start=(12*64+24)*3;
+  expect([...present(frames[0]).slice(start,start+3)]).toEqual([235,175,50]);
+  expect([...present(frames[1]).slice(start,start+3)]).toEqual([82,61,17]);
+ }
+});

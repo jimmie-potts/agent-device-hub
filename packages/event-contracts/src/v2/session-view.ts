@@ -29,6 +29,14 @@ export const STATUS_DETAILS: Readonly<Record<StatusClass, readonly string[]>> = 
 /** Whether this version knows the status's detail for its class. An unknown detail never makes an action eligible. */
 export const knownDetail = (status: SessionStatus): boolean => STATUS_DETAILS[status.class].includes(status.detail);
 
+// A Mac Codex PermissionRequest can be an automatic review. Preserve attention and its
+// priority, but avoid claiming a human decision is pending when every marker is ambiguous.
+export function unconfirmedCodexApproval({identity, attention, unavailable}: Pick<SessionFacts, 'identity' | 'attention' | 'unavailable'>): boolean {
+  return identity.provider === 'codex' && identity.client === 'local' &&
+    attention.length > 0 && attention.every(item => item.kind === 'approval' && item.id.status === 'unknown') &&
+    confidenceOf(unavailable, 'attention') === 'unconfirmed';
+}
+
 const sameId = (a: KnownId, b: KnownId): boolean => a.status === b.status && (a.status === 'unknown' || (b.status === 'known' && a.id === b.id));
 // The dashboard's ranking (apps/runtime/dashboard/src/sessions.ts): an approval blocks, then input, then a question.
 const ATTENTION_RANK: readonly AttentionKind[] = ['approval', 'input', 'question'];

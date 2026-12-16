@@ -1,11 +1,12 @@
 import type {Identity} from '@jimmie-potts/event-contracts/v2/families';
+import {unconfirmedCodexApproval} from '@jimmie-potts/event-contracts/v2/session-view';
 import type {MonitorFilter} from '../core/index.js';
 import type {Collector, MonitorSession, MonitorView} from './sources.js';
 
 export type DashboardFilter = MonitorFilter;
 export type DashboardRow = {
  identity:Identity; label:string; shortLabel:string; title?:MonitorSession['title']; project?:string; activity:MonitorSession['activity'];
- attention:'approval'|'input'|'question'|'none'; uncertain:boolean;
+ attention:'approval'|'input'|'question'|'none'; checkApproval:boolean; uncertain:boolean;
  activeChildren:number; childrenUncertain:boolean; noticeIds:string[];
  observedAtMs:number; lastEvidenceAtMs:number; status:MonitorSession['status']; unavailable:MonitorSession['unavailable'];
 };
@@ -92,7 +93,7 @@ export class DashboardPager {
   return {version:1,revision:view.snapshot?.revision??null,connection:view.connection,collector:view.snapshot?.collector??'unknown',
    total:top.length,matched:ordered.length,attentionTotal:top.filter(s=>attention(s)!=='none').length,page:this.page,pages,
    rows:ordered.slice(this.page*PAGE_SIZE,this.page*PAGE_SIZE+PAGE_SIZE).map(s=>({identity:{...s.identity},...labels(s),...(s.title===undefined?{}:{title:{...s.title}}),...(s.project===undefined||s.project===''?{}:{project:s.project}),activity:s.activity,attention:attention(s),
-    uncertain:uncertain(s,view.connection),
+    checkApproval:unconfirmedCodexApproval(s),uncertain:uncertain(s,view.connection),
     activeChildren:s.children.working,childrenUncertain:unknownChildren||s.children.unconfirmed>0||view.connection!=='current',noticeIds:notices(s,this.consumer),observedAtMs:s.observedAtMs,lastEvidenceAtMs:s.lastEvidenceAtMs,status:{...s.status},unavailable:structuredClone(s.unavailable)}))};
  }
 }

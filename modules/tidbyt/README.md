@@ -452,9 +452,11 @@ owner's decisions.
 ### Agent status
 
 Up to four 8-pixel rows, one per root session: a colored marker, a label of up to
-ten characters and a state word. `ASK` (amber) means the session waits for a
-person, `RUN` (blue) that it or a child works, and `DONE` (green) that a finished
-turn has no consumer's acknowledgment. Rows are ordered ASK, RUN, DONE, then
+ten characters and a state word. Amber `ASK` means the session needs a person.
+Amber `CHK` means local Codex reported an approval and the hub cannot tell
+whether it still needs you. Check the client. The alert keeps its priority.
+Blue `RUN` means the session or a child is working. Green `DONE` means a finished
+turn has no consumer's acknowledgment. Rows are ordered ASK and CHK together, RUN, DONE, then
 newest evidence first. With more than four sessions, the tile draws three rows
 and `+N MORE`. The rows follow the hub's shared session status, read through
 the contracts package's shared read function (#1865). A session is dimmed with
@@ -688,7 +690,8 @@ next comes round.
 
 - **Status tile:** one row per root session. A working session shows a blue
   square, its label in light grey and `RUN` in blue at the right. A question or
-  approval turns the square and the word amber, `ASK`. A finished turn shows
+  approval turns the square and the word amber, `ASK` or `CHK` for an uncertain
+  local Codex approval. A finished turn shows
   green `DONE` until a consumer acknowledges it. An idle agent setup leaves the
   rotation.
 - **Now-playing tile:** while music plays, a green triangle at the top left, the
