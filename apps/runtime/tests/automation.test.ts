@@ -130,6 +130,30 @@ import type {Message} from '@jimmie-potts/event-contracts/v2';
 import {sessionEntityId} from '@jimmie-potts/event-contracts/v2/families';
 import {join} from 'node:path';
 
+void test('a failed art schedule setup leaves no automation timers behind on retry', async context => {
+  const clock = manualClock(), db = new DatabaseSync(':memory:');
+  const sdk = new InProcessBus().connect('bunny/core');
+  const part = new AutomationPart(clock.scheduler, new AbortController().signal);
+  context.after(async () => {await part.close();await sdk.close();db.close();});
+  await part.start({sdk, clock, initialAttempt: Promise.resolve(), available: true, received: () => 'new',
+    log: {debug: () => {}, info: () => {}, warn: () => {}, error: () => {}},
+    transaction: () => Promise.reject(new Error('unexpected transaction')),
+    dispatch: () => Promise.reject(new Error('unexpected dispatch')), operation: () => undefined});
+  const exec = db.exec.bind(db);
+  db.exec = sql => {
+    if (sql.includes('CREATE TABLE IF NOT EXISTS automation_art_schedule')) throw Object.assign(new Error('full'), {code: 'ENOSPC'});
+    exec(sql);
+  };
+  assert.throws(() => part.open(db), {code: 'ENOSPC'});
+  const leaked = clock.pending();
+  db.exec = exec;
+  part.open(db);
+  assert.equal(leaked, 0, 'failed preparation must leave no live scheduler');
+  assert.equal(clock.pending(), 1, 'one recurring power limit check before the schedule tick');
+  await part.close();
+  assert.equal(clock.pending(), 0, 'one close cancels every timer');
+});
+
 void test('owner-qualified device copies sync initially and recover a dropped available state without replay',async context=>{
   const bus=new InProcessBus(),core=bus.connect('bunny/core'),owner=bus.connect('bunny/modules/nanoleaf');
   const foreign=bus.connect('bunny/modules/pixoo');

@@ -148,9 +148,9 @@ export class MusicCapturePart implements CorePart {
     this.#write({...record, result});return complete;
   }
   async #endpoint(command: Command<CaptureEndpointControl>): Promise<Reply> {
+    if (command.source !== MUSIC_PRODUCER_SOURCE) return errorBody('forbidden');
     const core = this.#required();await core.initialAttempt;
     if (!core.available || this.#closed || this.#faulted) return errorBody('unavailable');
-    if (command.source !== MUSIC_PRODUCER_SOURCE) return errorBody('forbidden');
     const checked = this.#validator.validate(command, {nowMs: core.clock.now()});if (!checked.ok) return {error: checked.error};
     if (command.data.action === 'disable') {
       if (this.#state().endpointId !== command.subject) return errorBody('forbidden');

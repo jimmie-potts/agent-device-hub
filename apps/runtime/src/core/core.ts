@@ -633,10 +633,10 @@ class Core {
       capture: () => this.#music.recover(this.#maintenance),
       lighting: () => this.#lighting.recover(this.#maintenance),
       targets: () => this.#publishDevices(),
-    }, error => {
+    }, (error, step) => {
       const code = this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable';
       // An unreadable store or a conflicting lease still fails initial startup.
-      if (initial && code !== 'capacity') throw error;
+      if (initial && step === 'open' && code !== 'capacity') throw error;
       this.#degraded(code);
       this.#log.debug('operation.failed', {'bunny.operation': 'storage', 'bunny.outcome': 'unavailable', 'bunny.code': code});
       return code;
@@ -745,6 +745,25 @@ class Core {
     }
   }
 
+  /** Only an authorized observation can trigger recovery or read the deduplication table. */
+  async #admitObservation(message: Message<Lifecycle21Observation>, fields: LogFields): Promise<boolean> {
+    const down = await this.#ensureStore();
+    if (down !== undefined) {
+      recordLog(this.#log, 'message.received', {...fields, ...refused(down.code)}, message);
+      return false;
+    }
+    const verdict = this.#store.received(message);
+    if (verdict === 'duplicate') {
+      this.#log.debug('message.received', {...fields, 'bunny.outcome': 'duplicate'}, message);
+      return false;
+    }
+    if (verdict === 'conflict') {
+      recordLog(this.#log, 'message.received', {...fields, ...refused('duplicate-conflict')}, message);
+      return false;
+    }
+    return true;
+  }
+
   /** Takes one hook observation into the reducer, once by `(source, id)`. */
   async #observe(message: Message<Lifecycle21Observation>): Promise<void> {
     await this.#initialAttempt;
@@ -763,22 +782,6 @@ class Core {
         recordLog(this.#log, 'message.received', {...fields, ...refused(binding)}, message);
         return;
       }
-      // A store that could not open, as on a first start on a full disk, holds nothing to check against: it opens now,
-      // or the observation is refused with the store's code.
-      const down = await this.#ensureStore();
-      if (down !== undefined) {
-        recordLog(this.#log, 'message.received', {...fields, ...refused(down.code)}, message);
-        return;
-      }
-      const verdict = this.#store.received(message);
-      if (verdict === 'duplicate') {
-        this.#log.debug('message.received', {...fields, 'bunny.outcome': 'duplicate'}, message);
-        return;
-      }
-      if (verdict === 'conflict') {
-        recordLog(this.#log, 'message.received', {...fields, ...refused('duplicate-conflict')}, message);
-        return;
-      }
       const observation = message.data;
       if (isReadReceipt(observation)) {
         const receipt = {...message, data: observation};
@@ -787,6 +790,7 @@ class Core {
           recordLog(this.#log, 'message.received', {...fields, ...refused('forbidden')}, message);
           return;
         }
+        if (!await this.#admitObservation(message, fields)) return;
         try {
           const applied = await this.#store.readReceipt(receipt, qualification);
           recordLog(this.#log, 'message.received', {...fields, 'bunny.outcome': applied ? 'accepted' : 'stale',
@@ -798,12 +802,12 @@ class Core {
         this.#schedule();
         return;
       }
+      if (observation.event.kind === 'metadata-observed' && !METADATA_SOURCES.includes(message.source)) {
+        recordLog(this.#log, 'message.received', {...fields, ...refused('forbidden')}, message);
+        return;
+      }
+      if (!await this.#admitObservation(message, fields)) return;
       if (observation.event.kind === 'metadata-observed') {
-        // The schemas bind each source's identity: Codex Desktop's to codex/desktop, the native producer's to its own source.
-        if (!METADATA_SOURCES.includes(message.source)) {
-          recordLog(this.#log, 'message.received', {...fields, ...refused('forbidden')}, message);
-          return;
-        }
         const key = sessionEntityId(observation.identity), nowMs = this.#clock.now();
         const before = this.#archived.get(key);
         if (observation.event.archived !== undefined && observation.observedAtMs >= (before?.observedAtMs ?? 0)) {

@@ -42,7 +42,7 @@ export class StorageLifecycle {
 
   /** Run only on the owner queue. A stop can interrupt any await. Advance the
    * checkpoint only on success so a retry never replays completed work. */
-  async recover(work: Record<Step, () => Promise<void>>, classify: (error: unknown) => Reason): Promise<void> {
+  async recover(work: Record<Step, () => Promise<void>>, classify: (error: unknown, step: Step) => Reason): Promise<void> {
     const state = this.#state;
     if (state.phase !== 'opening' && state.phase !== 'unavailable') return;
     if (!this.backoff.ready(this.clock.now())) return;
@@ -53,7 +53,7 @@ export class StorageLifecycle {
       try {
         await work[step]();
       } catch (error) {
-        if (!this.stopping) this.#refused(step, classify(error));
+        if (!this.stopping) this.#refused(step, classify(error, step));
         return;
       }
     }

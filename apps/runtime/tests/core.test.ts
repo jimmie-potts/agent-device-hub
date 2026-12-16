@@ -7,11 +7,13 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {TestContext} from 'node:test';
 import {MessageValidator, type Message} from '@jimmie-potts/event-contracts/v2';
 import {registerCoreFamilies, type Session30Record} from '@jimmie-potts/event-contracts/v2/families';
+import {MUSIC_PRODUCER_SOURCE} from '@jimmie-potts/event-contracts/v2/music-capture';
+import {READ_RECEIPT_SCHEMA} from '@jimmie-potts/event-contracts/v2/read-receipts';
 import {InProcessBus, Outbox, type BunnyModule, type CommandDraft, type Sdk, type SyncedCopy} from '@jimmie-potts/sdk';
 import {ModuleHarness, moduleConformance} from '@jimmie-potts/sdk/testing';
 import {createCoreModule, type CoreHandle, type CoreOptions, type CorePart, type LogRecord, type Runtime, type RuntimeOptions} from '../src/index.js';
 import {
-  IDENTITY, OTHER, OTHER_ID, SESSION_ID, approvalPrompt, approvalResolved, observation, sessionStarted, turnEnded, turnStarted, unknownApproval,
+  IDENTITY, OTHER, OTHER_ID, SESSION_ID, lifecycleOf, approvalPrompt, approvalResolved, observation, sessionStarted, turnEnded, turnStarted, unknownApproval,
 } from './fixtures/agents.js';
 import {Gadget, setGadget} from './fixtures/gadget.js';
 import {StorageLifecycle} from '../src/core/storage-lifecycle.js';
@@ -529,9 +531,11 @@ it('a restart whose start-up maintenance falls on a full disk starts the core an
   await waitFor(() => received(logs, 'accepted').length === 1, 5000, 'the observation once there is room');
 });
 
-it('reads stay unavailable until the scheduled restart marking commits, without starting recovery (#1865, #2274)', async context => {
+for (const reason of ['capacity', 'transient'] as const) it(`reads stay unavailable until the scheduled restart marking commits after a ${reason} failure (#1865, #2274)`, async context => {
   let full = false;
-  const disk: CorePart = {derive: () => { if (full) throw Object.assign(new Error('database or disk is full'), {errcode: 13}); }};
+  const disk: CorePart = {derive: () => {
+    if (full) throw reason === 'capacity' ? Object.assign(new Error('database or disk is full'), {errcode: 13}) : new Error('transient refusal');
+  }};
   const dir = await stateDir(context);
   const clock = manualClock();
   const first = fixture('hook');
@@ -552,6 +556,45 @@ it('reads stay unavailable until the scheduled restart marking commits, without 
   await waitFor(async () => Array.isArray((await tool.read({}) as {sessions?: unknown[]}).sessions));
   const read = await tool.read({}) as {sessions: Session30Record[]};
   assert.deepEqual(read.sessions.map(record => record.work.reasons), [['restart']]);
+});
+
+it('capture endpoint authorization precedes storage admission during backoff', async context => {
+  const bus = new InProcessBus(), other = bus.connect('bunny/parts/observer'), producer = bus.connect(MUSIC_PRODUCER_SOURCE);
+  const core = createCoreModule({parts: [{open: () => {throw Object.assign(new Error('full'), {code: 'ENOSPC'});}}]});
+  const harness = new ModuleHarness(core, {bus, stateDir: await stateDir(context)});
+  context.after(async () => {await harness.stop();await other.close();await producer.close();});
+  await harness.start();
+  const enable = async (sdk: Sdk) => {
+    const reply = await sdk.request('bunny.cmd.music-capture-endpoint.synthetic', {
+      type: 'org.bunny.music-capture.endpoint.requested', subject: 'synthetic',
+      dataschema: 'https://bunny.invalid/events/music-capture-endpoint/2.0', data: {action: 'enable', input: 'music'},
+    }, {timeoutMs: 2000});
+    return reply.status === 'accepted' ? reply.status : reply.error.error.code;
+  };
+  assert.deepEqual([await enable(other), await enable(producer)], ['forbidden', 'unavailable']);
+});
+
+it('unqualified receipt and metadata sources cannot trigger recovery after backoff', async context => {
+  const clock = manualClock(), other = fixture('reader');
+  let attempts = 0;
+  const core = createCoreModule({parts: [{open: () => {
+    if (++attempts === 1) throw Object.assign(new Error('full'), {code: 'ENOSPC'});
+  }}]});
+  const {logs} = await run(context, {modules: [core, other], clock, scheduler: clock.scheduler});
+  clock.advance(1000);
+  const sdk = contextOf(other).sdk;
+  const identity = {provider: 'codex', client: 'local', hostId: 'synthetic-mac', sourceId: 'codex-hooks', sessionId: 'synthetic-session'} as const;
+  const {key, draft} = observation(turnStarted, clock.now(), {identity});
+  await sdk.publish(key, {...draft, dataschema: READ_RECEIPT_SCHEMA, data: {
+    ...lifecycleOf(turnStarted, clock.now(), {identity, parent: {status: 'unknown'}}), event: {
+      kind: 'read-receipt-observed', generation: 1, noticeId: NO_NOTICE,
+      receipt: {kind: 'provider-client', client: 'desktop', seenRevision: 'seen-one', acceptedRevision: 'accepted-one'},
+    },
+  }});
+  await publish(sdk, {kind: 'metadata-observed', archived: false}, clock.now(), {identity: {...identity, client: 'desktop'}, turn: null});
+  await waitFor(() => received(logs, 'rejected').length === 2);
+  assert.deepEqual(received(logs, 'rejected').map(row => row.attributes['bunny.code']), ['forbidden', 'forbidden']);
+  assert.equal(attempts, 1);
 });
 
 it('an incomplete recovery denies direct transactions, tracker and history until one concurrent retry finishes', async context => {

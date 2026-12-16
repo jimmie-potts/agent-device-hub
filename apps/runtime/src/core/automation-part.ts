@@ -229,6 +229,10 @@ export class AutomationPart implements CorePart {
     const active = () => handle.available && !this.#closed && !this.#signal.aborted;
     const store = this.#store(database);
     this.#definitions = new AutomationDefinitions(database, handle, this.holdsSecret);
+    // Prepare every table before creating a timer or follower. A full disk
+    // here retries this part on the same connection.
+    const limits = new PowerLimitStore(database, work => handle.transaction(work));
+    const schedule = new ArtScheduleStore(database, work => handle.transaction(work));
     this.#art=createArtPlans({clock:()=>handle.clock.now(),scheduler:this.#scheduler,active,
       targets:()=>this.#artTargets.targets,
       current:id=>this.currentDevice(id)?.data,
@@ -255,19 +259,6 @@ export class AutomationPart implements CorePart {
         return 'error' in answer ? {outcome:answer.error.code==='uncertain-result' || answer.error.code==='internal'?Outcome.uncertain:'not-sent',requestId,reason:answer.error.code}
           : {outcome:'receipt',requestId};
       }} satisfies Omit<PowerDispatchOptions,'store'>;
-    // Routines (#1297) take every configured device the core holds a record of; each action is one tracked dispatch of
-    // its family's 2.0 command with the fresh guards. The core checks an action's Hub-mode precondition itself and sends
-    // no `requireMode` (ADR 0014).
-    this.#routines=createRoutines({...powerOptions,store,
-      targets:()=>this.#configured.filter(device=>this.#device(device.id)!==undefined).map(device=>device.id),
-      send:async(action,record,requestId,parent)=>{
-        const {key,type,dataschema}=routineCommand(action);
-        const data={...action.data,expectedConfigurationRevision:record.configurationRevision,expectedGeneration:record.generation};
-        const answer=await handle.dispatch({requestId,key,requestedBy:'bunny/core',parent,draft:{type,subject:action.target,dataschema,data}});
-        return 'error' in answer ? {outcome:answer.error.code==='uncertain-result' || answer.error.code==='internal'?Outcome.uncertain:'not-sent',requestId,reason:answer.error.code}
-          : {outcome:'receipt',requestId};
-      }});
-    this.#limits=createPowerLimits({...powerOptions,store:new PowerLimitStore(database,work=>handle.transaction(work))});
     this.#automation=createAutomation({store,clock:()=>handle.clock.now(),monotonic:()=>handle.clock.now(),active,
       routed:()=>this.#participants.map(p=>p.id),
       targets:id=>{
@@ -290,9 +281,22 @@ export class AutomationPart implements CorePart {
         return 'error' in answer ? (answer.error.code==='uncertain-result' || answer.error.code==='internal') ? {kind:'uncertain',momentId:moment.momentId,requestId} : {kind:'not-sent',momentId:moment.momentId,reason:answer.error.code,requestId}
           : {kind:'receipt',momentId:moment.momentId,requestId:answer.requestId,status:'accepted'};
       }});
+    // Routines (#1297) take every configured device the core holds a record of; each action is one tracked dispatch of
+    // its family's 2.0 command with the fresh guards. The core checks an action's Hub-mode precondition itself and sends
+    // no `requireMode` (ADR 0014).
+    this.#routines=createRoutines({...powerOptions,store,
+      targets:()=>this.#configured.filter(device=>this.#device(device.id)!==undefined).map(device=>device.id),
+      send:async(action,record,requestId,parent)=>{
+        const {key,type,dataschema}=routineCommand(action);
+        const data={...action.data,expectedConfigurationRevision:record.configurationRevision,expectedGeneration:record.generation};
+        const answer=await handle.dispatch({requestId,key,requestedBy:'bunny/core',parent,draft:{type,subject:action.target,dataschema,data}});
+        return 'error' in answer ? {outcome:answer.error.code==='uncertain-result' || answer.error.code==='internal'?Outcome.uncertain:'not-sent',requestId,reason:answer.error.code}
+          : {outcome:'receipt',requestId};
+      }});
+    this.#limits=createPowerLimits({...powerOptions,store:limits});
     this.#inputs=new ArtScheduleInputs(handle,this.#scheduler,()=>!this.#closed&&!this.#signal.aborted,
       ()=>this.#schedule?.changed(),(revision,parent)=>this.#schedule?.weatherChanged(revision,parent),revision=>this.#schedule?.weatherSynced(revision));
-    this.#schedule=createArtSchedule({store:new ArtScheduleStore(database,work=>handle.transaction(work)),shared:store,core:handle,
+    this.#schedule=createArtSchedule({store:schedule,shared:store,core:handle,
       scheduler:this.#scheduler,active,plans:this.#art,
       current:id=>{const device=this.#configured.find(value=>value.id===id);return device!==undefined&&this.#devices.get(device.owner)?.fresh===true?this.#device(id):undefined;},settings:()=>this.#automation?.settings()??structuredClone(DEFAULT_SETTINGS),
       attention:()=>ownerNeeded(this.#sessions.values()),inputs:this.#inputs,choice:this.choice,

@@ -133,8 +133,8 @@ export class MusicLightingPart implements CorePart {
 
   /** Only a ready tracker can supply operation deadlines. */
   resume(): void {
-    if (this.#recovered === undefined) return;
-    const rows = this.#recovered;
+    // Restore deadlines once, but reconcile a fresh copy after every outage.
+    const rows = this.#recovered ?? [];
     this.#recovered = undefined;
     for (const {state, notes} of rows) {
       if (state.session.status !== 'idle' && notes.startWork !== undefined) this.#expireAt(state.id, state.session.generation, notes.startWork);
