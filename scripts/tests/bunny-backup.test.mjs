@@ -188,8 +188,15 @@ test('stopped preparation binds the backup, releases the real lease and refuses 
   const owner = await acquireRuntimeOwnership(f.state);
   try {await assert.rejects(prepareStoppedHistory(plan));} finally {owner.releaseBeforeStartup();}
   await assert.rejects(prepareStoppedHistory({...plan, expectedManifest: '0'.repeat(64)}));
+  const {refusalFields} = await import('../operator-refusal.mjs');
   const memory = t.mock.method(process, 'availableMemory', () => 1);
-  try {await assert.rejects(prepareStoppedHistory(plan));} finally {memory.mock.restore();}
+  try {
+    await assert.rejects(prepareStoppedHistory(plan), error => refusalFields(error).stage === 'history-space');
+  } finally {memory.mock.restore();}
+  // Even a refused SQLite open may have checkpointed the WAL. An explicit
+  // retry always starts with a fresh stopped backup of the latest bytes.
+  plan.archive = join(f.root, 'output', 'retry');
+  await backup({...f, destination: plan.archive});
   assert.equal((await prepareStoppedHistory(plan)).built, 5);
   await assert.rejects(prepareStoppedHistory(plan));
   (await acquireRuntimeOwnership(f.state)).releaseBeforeStartup();
