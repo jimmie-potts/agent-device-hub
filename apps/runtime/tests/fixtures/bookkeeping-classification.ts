@@ -70,6 +70,7 @@ export const STATE_FAMILIES: Readonly<Record<string, readonly string[]>> = {
 
 /** Each module's own families that are not state: commands and occurrences, so that a new one is classified too. */
 export const OTHER_MODULE_FAMILIES: readonly string[] = [
+  'presence-signals/2.0',
   'lifx-pattern-control/2.0', 'lifx-color-set/2.0', 'lifx-temperature-set/2.0',
   'blisslights-control/2.0', 'blisslights-control/2.1', 'blisslights-control/2.2', 'blisslights-control/2.3', 'blisslights-control/2.4', 'blisslights-control/2.5', 'blisslights-result/2.0', 'blisslights-result/2.1', 'blisslights-result/2.3', 'blisslights-result/2.5',
   'blisslights-work/2.0', 'blisslights-work/2.1', 'blisslights-work/2.2', 'blisslights-work/2.3', 'blisslights-work/2.5',

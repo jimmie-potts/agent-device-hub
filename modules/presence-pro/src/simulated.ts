@@ -11,7 +11,7 @@ export const SYNTHETIC_SENSOR: SensorConfig = {
   settings: {detail: {key: 7}, angle: {key: 8}, upsideDown: {key: 9}, range: {key: 10}, exclusions: [{key: 11}, {key: 12}]},
   calibration: {revision: 1, tx: 2, tz: 3, yaw: Math.PI / 2, angle: 0, upsideDown: false, rangeCm: 600},
 };
-export const SYNTHETIC_SECTION = {sensors: [SYNTHETIC_SENSOR, {...SYNTHETIC_SENSOR, id: 'presence-b', address: '192.0.2.42', mac: '020000000042'}]};
+export const SYNTHETIC_SECTION: {sensors: SensorConfig[]} = {sensors: [{...SYNTHETIC_SENSOR, pir: {key: 13}}, {...SYNTHETIC_SENSOR, id: 'presence-b', address: '192.0.2.42', mac: '020000000042'}]};
 export const reports = (): ScalarReport[] => [
   {key: 7, value: 'Above + Targets active'}, {key: 8, value: 0}, {key: 9, value: false}, {key: 10, value: 600}, {key: 11, value: ''}, {key: 12, value: ''},
   {key: 1, value: true}, {key: 5, value: false}, {key: 6, value: true}, {key: 4, value: true}, {key: 2, value: 1000}, {key: 3, value: 2000},
@@ -46,7 +46,7 @@ export class SimulatedPresence {
 export const simulation: DeviceSimulation<SimulatedPresence, SimulatedPresence> = {
   actions: ['report', 'offline', 'online'],
   admits: (action, fields) => typeof fields.id === 'string' && /^presence-[ab]$/.test(fields.id)
-    && (action === 'report' ? Object.keys(fields).every(key => ['id', 'key', 'value', 'missing'].includes(key)) && Number.isInteger(fields.key) && Number(fields.key) >= 1 && Number(fields.key) <= 12
+    && (action === 'report' ? Object.keys(fields).every(key => ['id', 'key', 'value', 'missing'].includes(key)) && Number.isInteger(fields.key) && Number(fields.key) >= 1 && Number(fields.key) <= (fields.id === 'presence-a' ? 13 : 12)
       && (fields.value === null || ['number', 'string', 'boolean'].includes(typeof fields.value)) && (fields.missing === undefined || typeof fields.missing === 'boolean') : Object.keys(fields).length === 1),
   memory: {create: () => new SimulatedPresence(), state: device => device.state(), act: (device, action) => { device.act(action); }, build: device => createPresenceModule({native: device.native})},
   run: {create: () => new SimulatedPresence(), state: device => device.state(), act: async (device, action, push) => { device.act(action); await push(action); },

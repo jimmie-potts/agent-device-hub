@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process';
 import {createServer, type Socket} from 'node:net';
 import {createRequire} from 'node:module';
 import {test, type TestContext} from 'node:test';
-import {channels} from '../src/configuration.js';
+import {channels, type SensorConfig} from '../src/configuration.js';
 import {nativeFactory, switchMissing, type NativeFault} from '../src/native.js';
 import type {ScalarReport} from '../src/projection.js';
 import {SYNTHETIC_SENSOR, reports} from '../src/simulated.js';
@@ -21,7 +21,8 @@ const until = async (check: () => boolean): Promise<void> => {
   const end = Date.now() + 1500;
   while (!check()) { assert.ok(Date.now() < end, 'expected callback arrives'); await new Promise(resolve => { setTimeout(resolve, 5); }); }
 };
-async function device(t: TestContext, options: {invalidPassword?: boolean; wrongIdentity?: boolean; missingEntity?: boolean; silence?: boolean; noiseMismatch?: boolean; firmwareUpdate?: boolean} = {}) {
+async function device(t: TestContext, options: {sensor?: SensorConfig; invalidPassword?: boolean; wrongIdentity?: boolean; missingEntity?: boolean; silence?: boolean; noiseMismatch?: boolean; firmwareUpdate?: boolean} = {}) {
+  const sensor = options.sensor ?? SYNTHETIC_SENSOR;
   const sockets = new Set<Socket>(), requests: {type: number; body: Buffer}[] = [], raw: Buffer[] = [];
   const server = createServer(socket => {
     sockets.add(socket); socket.on('error', () => {}); socket.on('close', () => { sockets.delete(socket); });
@@ -41,7 +42,12 @@ async function device(t: TestContext, options: {invalidPassword?: boolean; wrong
         if (type === 3) socket.write(frame(4, options.invalidPassword === true ? scalar(1, 1) : Buffer.alloc(0)));
         if (type === 9) socket.write(frame(10, text(3, options.wrongIdentity === true ? '02:00:00:00:00:99' : '02:00:00:00:00:41')));
         if (type === 11) {
-          for (const channel of channels(SYNTHETIC_SENSOR)) if (options.missingEntity !== true || channel.binding.key !== 1) socket.write(frame(TYPES[channel.type][0], fixed(2, channel.binding.key)));
+          for (const channel of channels(sensor)) {
+            if (options.missingEntity === true && channel.binding.key === 1) continue;
+            const key = channel.binding.key;
+            const entity = key === 14 ? Buffer.concat([fixed(2, key), text(6, 'cm/s')]) : fixed(2, key);
+            socket.write(frame(TYPES[channel.type][0], entity));
+          }
           if (options.firmwareUpdate === true) socket.write(frame(116, Buffer.concat([fixed(2, 40), text(3, 'Firmware Update')])));
           socket.write(frame(19));
         }
@@ -57,7 +63,7 @@ async function device(t: TestContext, options: {invalidPassword?: boolean; wrong
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
   const address = server.address(); assert.ok(address !== null && typeof address !== 'string');
   const send = (report: ScalarReport): void => {
-    const channel = channels(SYNTHETIC_SENSOR).find(channel => channel.binding.key === report.key); assert.ok(channel);
+    const channel = channels(sensor).find(channel => channel.binding.key === report.key); assert.ok(channel);
     const data = typeof report.value === 'boolean' ? report.value ? scalar(2, 1) : Buffer.alloc(0)
       : typeof report.value === 'number' ? report.value === 0 ? Buffer.alloc(0) : float(2, report.value)
       : report.value === '' ? Buffer.alloc(0) : text(2, String(report.value));
@@ -65,7 +71,7 @@ async function device(t: TestContext, options: {invalidPassword?: boolean; wrong
     for (const socket of sockets) socket.write(frame(TYPES[channel.type][1], Buffer.concat([fixed(1, report.key), data, missing])));
   };
   t.after(async () => { for (const socket of sockets) socket.destroy(); await new Promise<void>(resolve => { server.close(() => { resolve(); }); }); });
-  return {sensor: {...SYNTHETIC_SENSOR, address: '127.0.0.1', port: address.port}, requests, raw, send};
+  return {sensor: {...sensor, address: '127.0.0.1', port: address.port}, requests, raw, send};
 }
 void test('real Native API reads typed reports and scalar defaults alongside firmware-update frames', async t => {
   const wire = await device(t, {firmwareUpdate: true}), seen: ScalarReport[] = [];
@@ -166,4 +172,28 @@ void test('disposal during a silent Hello survives the library late five-second 
   let output = ''; child.stderr.on('data', data => { output += String(data); });
   const result = await new Promise<number | null>((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
   assert.equal(result, 0, output); assert.doesNotMatch(output, /unhandled|uncaught/i);
+});
+
+void test('optional motion and signed speed use discovered types and units without guessing keys', async t => {
+  const sensor = structuredClone(SYNTHETIC_SENSOR);
+  sensor.pir = {key: 13};
+  const target = sensor.targets[0];
+  assert.ok(target);
+  target.speed = {key: 14};
+  const wire = await device(t, {sensor});
+  const seen: ScalarReport[] = [];
+  const callbacks = {report: (item: ScalarReport) => { seen.push(item); }, disconnected: () => {}};
+  const session = nativeFactory(wire.sensor, {}, callbacks);
+  t.after(() => { session.close(); });
+  await session.open(AbortSignal.timeout(2000));
+  await until(() => seen.length === reports().length);
+  wire.send({key: 13, value: false});
+  wire.send({key: 14, value: -12});
+  await until(() => seen.length === reports().length + 2);
+  assert.deepEqual(seen.slice(-2), [{key: 13, value: false, missing: false}, {key: 14, value: -12, missing: false, unit: 'cm/s'}]);
+  session.close();
+  const wrong = nativeFactory({...wire.sensor, pir: {key: 14}}, {}, callbacks);
+  t.after(() => { wrong.close(); });
+  await assert.rejects(wrong.open(AbortSignal.timeout(2000)), (error: NativeFault) => error.code === 'unsupported-capability');
+  assert.equal(wire.requests.filter(request => request.type === 20).length, 1);
 });

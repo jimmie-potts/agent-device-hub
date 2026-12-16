@@ -81,15 +81,22 @@ export const nativeFactory: NativeFactory = (sensor, secrets, callbacks) => {
           if (info.macAddress.replaceAll(':', '').toLowerCase() !== sensor.mac) throw new NativeFault('forbidden');
           const entities = await connection.listEntitiesService();
           if (closed || signal.aborted) return;
-          for (const channel of channels(sensor)) {
+          const selected = channels(sensor);
+          const units = new Map<number, string>();
+          for (const channel of selected) {
             const matches = entities.filter(entry => entry.component === channel.type && entry.entity.key === channel.binding.key
               && (channel.binding.objectId === undefined || 'objectId' in entry.entity && entry.entity.objectId === channel.binding.objectId));
-            if (matches.length !== 1) throw new NativeFault('unsupported-capability');
+            const match = matches[0];
+            if (!match || matches.length !== 1) throw new NativeFault('unsupported-capability');
+            if ('unitOfMeasurement' in match.entity && typeof match.entity.unitOfMeasurement === 'string') {
+              units.set(channel.binding.key, match.entity.unitOfMeasurement);
+            }
           }
-          for (const type of new Set(channels(sensor).map(channel => channel.type))) connection.on(`message.${type}StateResponse`, (value: unknown) => {
+          for (const type of new Set(selected.map(channel => channel.type))) connection.on(`message.${type}StateResponse`, (value: unknown) => {
             if (closed || !ready || !object(value) || typeof value.key !== 'number') return;
-            if (!channels(sensor).some(channel => channel.type === type && channel.binding.key === value.key)) return;
-            callbacks.report({key: value.key, value: value.state, missing: value.missingState === true});
+            if (!selected.some(channel => channel.type === type && channel.binding.key === value.key)) return;
+            const unit = units.get(value.key);
+            callbacks.report({key: value.key, value: value.state, missing: value.missingState === true, ...(unit !== undefined && unit !== '' ? {unit} : {})});
           });
           ready = true;
           // All listeners are installed before subscribing: initial cached reports may arrive immediately.

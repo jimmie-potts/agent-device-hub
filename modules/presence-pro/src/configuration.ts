@@ -9,12 +9,15 @@ export type ExclusionBinding = Binding | RectangleBinding;
 type Axis = [number, number, number, number];
 export type LocalCorrection = {x: Axis; z: Axis; dx: number; dz: number};
 export type Calibration = {local?: LocalCorrection; revision: number; tx: number; tz: number; yaw: number; angle: number; upsideDown: boolean; rangeCm: number};
-export type SensorConfig = {
+export const PRESENCE_INPUTS = ['pir', 'static', 'tracking', 'mmwave'] as const;
+export const TARGET_INPUTS = ['speed', 'distance', 'angle', 'resolution'] as const;
+type AdditionalBindings<T extends string> = Partial<Record<T, Binding>>;
+export type SensorConfig = AdditionalBindings<typeof PRESENCE_INPUTS[number]> & {
   id: string; address: string; port: number; mac: string; roomId: string; mappingRevision: number;
   security: {mode: 'plaintext' | 'noise'; keySecret?: string; passwordSecret?: string};
   occupancy: Binding; held?: Binding;
   zones: {id: string; roomId: string; binding: Binding}[];
-  targets: {slot: number; x: Binding; y: Binding; active: Binding}[];
+  targets: (AdditionalBindings<typeof TARGET_INPUTS[number]> & {slot: number; x: Binding; y: Binding; active: Binding})[];
   settings?: {detail: Binding; angle: Binding; upsideDown: Binding; range: Binding; exclusions: [Binding, Binding] | [RectangleBinding, RectangleBinding]};
   calibration?: Calibration;
 };
@@ -53,9 +56,10 @@ export const configurePresence: Configure<PresenceConfig> = section => {
   if (!object(section) || !only(section, ['sensors', 'secrets']) || !Array.isArray(section.sensors) || section.sensors.length < 1 || section.sensors.length > 2) return invalid();
   const sensors: SensorConfig[] = [];
   for (const value of section.sensors) {
-    if (!object(value) || !only(value, ['id', 'address', 'port', 'mac', 'roomId', 'mappingRevision', 'security', 'occupancy', 'held', 'zones', 'targets', 'settings', 'calibration'])
+    if (!object(value) || !only(value, ['id', 'address', 'port', 'mac', 'roomId', 'mappingRevision', 'security', 'occupancy', 'held', 'zones', 'targets', 'settings', 'calibration', ...PRESENCE_INPUTS])
       || !id(value.id) || !id(value.roomId) || !integer(value.mappingRevision) || typeof value.address !== 'string' || isIP(value.address) === 0
       || !integer(value.port, 1, 65535) || typeof value.mac !== 'string' || !/^[0-9a-f]{12}$/.test(value.mac)
+      || PRESENCE_INPUTS.some(name => value[name] !== undefined && !binding(value[name]))
       || !binding(value.occupancy) || value.held !== undefined && !binding(value.held)
       || !Array.isArray(value.zones) || value.zones.length > 4 || !Array.isArray(value.targets) || value.targets.length > 3) return invalid();
     const security = value.security;
@@ -63,7 +67,8 @@ export const configurePresence: Configure<PresenceConfig> = section => {
       || security.mode === 'noise' && !id(security.keySecret) || security.mode === 'plaintext' && security.keySecret !== undefined
       || security.passwordSecret !== undefined && !id(security.passwordSecret)) return invalid();
     if (value.zones.some(zone => !object(zone) || !only(zone, ['id', 'roomId', 'binding']) || !id(zone.id) || !id(zone.roomId) || !binding(zone.binding))
-      || value.targets.some(target => !object(target) || !only(target, ['slot', 'x', 'y', 'active']) || !integer(target.slot, 1, 3) || !binding(target.x) || !binding(target.y) || !binding(target.active))) return invalid();
+      || value.targets.some(target => !object(target) || !only(target, ['slot', 'x', 'y', 'active', ...TARGET_INPUTS])
+        || TARGET_INPUTS.some(name => target[name] !== undefined && !binding(target[name])) || !integer(target.slot, 1, 3) || !binding(target.x) || !binding(target.y) || !binding(target.active))) return invalid();
     if (value.settings !== undefined) {
       const settings = value.settings;
       if (!object(settings) || !only(settings, ['detail', 'angle', 'upsideDown', 'range', 'exclusions'])
@@ -99,12 +104,26 @@ export function settingChannels(settings: SensorConfig['settings']): Channel[] {
     ...settings.exclusions.flatMap(exclusionChannels),
   ];
 }
+/** Only sensor values enter history. Settings and exclusion geometry are projection inputs. */
+export type SignalChannel = {name: string; mapInput: boolean; binding: Binding; type: 'BinarySensor' | 'Sensor'};
+export function signalChannels(sensor: SensorConfig): SignalChannel[] {
+  const result: SignalChannel[] = [];
+  for (const name of ['occupancy', 'held', ...PRESENCE_INPUTS] as const) {
+    const input = sensor[name];
+    if (input) result.push({name, mapInput: name === 'occupancy' || name === 'held', binding: input, type: 'BinarySensor'});
+  }
+  for (const zone of sensor.zones) result.push({name: `zone-${zone.id}`, mapInput: true, binding: zone.binding, type: 'BinarySensor'});
+  for (const target of sensor.targets) {
+    for (const name of ['x', 'y', 'active', ...TARGET_INPUTS] as const) {
+      const input = target[name];
+      if (input) result.push({name: `target-${target.slot}-${name}`, mapInput: name === 'active' || name === 'x' || name === 'y',
+        binding: input, type: name === 'active' ? 'BinarySensor' : 'Sensor'});
+    }
+  }
+  return result;
+}
+
 /** Numeric keys are checked against discovered type every connection; YAML source IDs are never guessed. */
 export function channels(sensor: SensorConfig): Channel[] {
-  return [
-    {binding: sensor.occupancy, type: 'BinarySensor'}, ...(sensor.held === undefined ? [] : [{binding: sensor.held, type: 'BinarySensor'} as const]),
-    ...sensor.zones.map(zone => ({binding: zone.binding, type: 'BinarySensor'} as const)),
-    ...sensor.targets.flatMap(target => [{binding: target.x, type: 'Sensor'} as const, {binding: target.y, type: 'Sensor'} as const, {binding: target.active, type: 'BinarySensor'} as const]),
-    ...settingChannels(sensor.settings),
-  ];
+  return [...signalChannels(sensor), ...settingChannels(sensor.settings)];
 }
