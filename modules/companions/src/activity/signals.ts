@@ -46,9 +46,11 @@ function slotOf(slots: Map<string, TargetTimeline>, id: string, channel: string)
 }
 
 /** Process changes of eligibility before simultaneous positions. Keep repeated flags in their original order. */
-function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, group: Channel[]): boolean {
+function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, group: Channel[], endedZones: Set<string>): boolean {
   const {channels} = feed;
   let interrupted = false;
+  const at = group[0]?.receivedAtMs;
+  if (at !== undefined) for (const slot of slots.values()) if (slot.finishBefore(at)) interrupted = true;
   const axes = new Map<string, Channel[]>();
   for (const item of group) {
     const {channel} = item;
@@ -79,7 +81,7 @@ function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, gro
   for (const item of group) if (item.channel.startsWith('zone-')) {
     const previous = channels.get(item.channel);
     if (previous?.status === 'reported' && previous.value === true &&
-      (item.status !== 'reported' || item.value !== true || item.possiblyCached)) interrupted = true;
+      (item.status !== 'reported' || item.value !== true || item.possiblyCached)) endedZones.add(item.channel);
     channels.set(item.channel, item);
   }
   for (const [key, readings] of axes) {
@@ -91,6 +93,10 @@ function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, gro
 /** Latest scalars and bounded target timelines for the two configured units. */
 export class SignalIndex {
   readonly #feeds = new Map<string, Feed>();
+  readonly #endedZones = new Set<string>();
+
+  /** A stock report only ends visits backed by that exact channel in this batch. */
+  endedZone(channel: string): boolean {return this.#endedZones.has(channel);}
   readonly #slots = new Map<string, Map<string, TargetTimeline>>();
   #targets(id: string) {
     const slots = this.#slots.get(id) ?? new Map<string, TargetTimeline>();
@@ -143,6 +149,7 @@ export class SignalIndex {
     this.#slots.clear();
   }
   receive(batch: SignalBatch, now: number): 'ignored' | 'updated' | 'boundary' {
+    this.#endedZones.clear();
     const {sensorId, runId, connection, sequence, mappingRevision: mapping, receivedAtMs, event} = batch;
     const calibration = value(batch.calibrationRevision) ?? null;
     const prior = this.#feeds.get(sensorId);
@@ -170,7 +177,7 @@ export class SignalIndex {
     if (invalid) return 'boundary';
     let interrupted = !same;
     const slots = this.#targets(sensorId);
-    for (const group of groups(batch)) if (advance(feed, slots, sensorId, group)) interrupted = true;
+    for (const group of groups(batch)) if (advance(feed, slots, sensorId, group, this.#endedZones)) interrupted = true;
     return interrupted ? 'boundary' : 'updated';
   }
 

@@ -51,7 +51,8 @@ export class ZoneEstimates {
       if (!pending) continue;
       const {links, point} = pending.last;
       if (point && this.#signals.contested(links, pending.toAtMs)) this.#close(gate, 'conflict', now);
-      else if (change === 'boundary' && links.some(link => link.sensorId === batch.sensorId)) this.#close(gate, 'source', now);
+      else if (links.some(link => link.sensorId === batch.sensorId &&
+        (change === 'boundary' || this.#signals.endedZone(link.channel)))) this.#close(gate, 'source', now);
     }
     return true;
   }

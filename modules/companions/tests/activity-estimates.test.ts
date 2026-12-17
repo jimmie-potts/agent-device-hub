@@ -443,3 +443,64 @@ void test('a late subscriber remembers an initially active spare even before a q
     db.close();
   }
 });
+
+void test('a tied coordinate in the next batch completes the same point in either order', () => {
+  for (const at of [4200, 4201, 5000]) for (const axis of ['x', 'y']) for (const between of [false, true]) {
+    let offset = 0;
+    const {frame, estimates, db, store} = setup(config, {adjust(batch, sensor) {
+      batch.sequence += offset;
+      if (batch.receivedAtMs !== at) return;
+      const other = axis === 'x' ? 'y' : 'x';
+      const split = batch.readings.filter(item => item.channel !== 'target-1-' + other);
+      const remaining = batch.readings.filter(item => item.channel === 'target-1-' + other);
+      estimates.receive({...batch, readings: split}, at);
+      if (between) {
+        const mixed = structuredClone(sensor);
+        const target = mixed.targets[0]; assert.ok(target);
+        target.rawMm[other === 'x' ? 'xReceivedAtMs' : 'yReceivedAtMs'] = known(3000);
+        target.apartmentMeters = {status: 'unknown'};
+        estimates.update(plan, [mixed], [], at);
+      }
+      batch.sequence++;
+      offset++;
+      batch.readings = remaining;
+    }});
+    for (const time of [1000, 2000, 3000, at, at + 1000, at + 2000]) frame(time);
+    estimates.end('loss', at + 3000);
+    assert.deepEqual(store.document(read, 'UTC', true).sessions.map(row => [row.fromAtMs, row.toAtMs]),
+      [[1000, at + 2000]], JSON.stringify({at, axis, between}));
+    db.close();
+  }
+});
+
+void test('an unrelated stock zone going vacant cannot break an uninterrupted point visit', () => {
+  const {frame, estimates, db, store} = setup(config, {adjust(batch) {
+    batch.readings.push({channel: 'zone-hall', status: 'reported', unit: 'binary', value: batch.receivedAtMs < 5000,
+      receivedAtMs: batch.receivedAtMs, possiblyCached: false});
+  }});
+  for (const time of [1000, 2000, 3000, 4000, 5000, 6000, 7000]) frame(time);
+  estimates.end('loss', 8000);
+  assert.deepEqual(store.document(read, 'UTC', true).sessions.map(row => [row.fromAtMs, row.toAtMs]), [[1000, 7000]]);
+  db.close();
+});
+
+void test('a bound stock report still breaks its own visit when a later reading in the batch restores it', () => {
+  const areas: ActivityConfig = {areas: [{area: 'couch', zoneId: 'sofa', reports: [{sensorId: 'east', zoneId: 'hall'}]}],
+    singleOccupant: false};
+  const {frame, estimates, db, store} = setup(areas, {adjust(batch, sensor) {
+    const at = batch.receivedAtMs;
+    const active: SignalReading = {channel: 'zone-hall', status: 'reported', unit: 'binary', value: true,
+      receivedAtMs: at, possiblyCached: false};
+    if (at === 5000) {
+      batch.receivedAtMs = 4900;
+      batch.readings.unshift({...active, receivedAtMs: 4900, value: false});
+    }
+    batch.readings.push(active);
+    sensor.zones.push({id: 'hall', roomId: 'studio', value: 'occupied', receivedAtMs: known(at)});
+    sensor.targets = [];
+  }});
+  for (const time of [1000, 2000, 3000, 4000, 5000, 6000, 7000]) frame(time);
+  estimates.end('loss', 8000);
+  assert.deepEqual(store.document(read, 'UTC', true).sessions.map(row => [row.fromAtMs, row.toAtMs]), [[1000, 4000], [5000, 7000]]);
+  db.close();
+});

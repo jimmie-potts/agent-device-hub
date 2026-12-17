@@ -48,13 +48,17 @@ export class TargetTimeline {
     }
     if (interrupted) this.reset();
     Object.assign(this.#axes, next);
-    const {x, y} = this.#axes;
-    if (x && y && Math.abs(x.receivedAtMs - y.receivedAtMs) > PAIR_SPREAD_MS) {
-      delete this.#axes[x.receivedAtMs < y.receivedAtMs ? 'x' : 'y'];
-      this.#aligned = undefined;
-      return true;
-    }
     return interrupted;
+  }
+
+  /** A full writer batch can leave the tied partner for the next publication. */
+  finishBefore(at: number): boolean {
+    const {x, y} = this.#axes;
+    if (!x || !y || Math.max(x.receivedAtMs, y.receivedAtMs) >= at ||
+      Math.abs(x.receivedAtMs - y.receivedAtMs) <= PAIR_SPREAD_MS) return false;
+    delete this.#axes[x.receivedAtMs < y.receivedAtMs ? 'x' : 'y'];
+    this.#aligned = undefined;
+    return true;
   }
 
   /** A mixed projection can cross a rotated boundary in either direction. It supplies no transition. */
@@ -62,7 +66,7 @@ export class TargetTimeline {
     const x = numberOf(target.rawMm.xReceivedAtMs), y = numberOf(target.rawMm.yReceivedAtMs);
     const last = this.#aligned;
     if (!last || x === undefined || y === undefined || x < last.x || y < last.y ||
-      Math.max(x, y) > now || now - Math.min(x, y) >= variants.raw.maxGapMs || Math.abs(x - y) > PAIR_SPREAD_MS) return false;
+      Math.max(x, y) > now || now - Math.min(x, y) >= variants.raw.maxGapMs) return false;
     return (x > last.x) !== (y > last.y);
   }
 
