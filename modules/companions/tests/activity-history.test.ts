@@ -239,3 +239,19 @@ void test('a selected session sees conflicting posture without counting the unre
   assert.equal(focused.totals.presenceMs, 4000);
   assert.deepEqual(focused.intervals.map(row => row.id), ['first']);
 });
+
+void test('a later kitchen selection or approximate label cannot change earlier three-area vacancy', () => {
+  const earlier = (['couch', 'desk', 'floor'] as const).map(area => item(area, 1000, 2000,
+    {location: {area, zoneId: area}, occupancy: 'vacant'}));
+  const kitchen = item('meal', 2000, 3000, {location: {area: 'kitchen', zoneId: 'counter'}});
+  const all = {fromAtMs: 1000, toAtMs: 3000};
+  const unknown = (rows: Interval[]) => answer(all, rows, 1, zone, false).totals.unknownMs;
+  assert.equal(unknown([...earlier, kitchen]), 0);
+  const approximate = {...kitchen, basis: 'reference' as const, label: {author: 'operator' as const, source: 'manual' as const,
+    activity: 'visiting' as const, purpose: 'evaluation' as const, uncertaintyMs: 250,
+    coverage: {reportedMs: 0, vacantMs: 0, conflictingMs: 0, missingMs: 1000}, spans: [{kind: 'missingMs' as const, fromAtMs: 2000, toAtMs: 3000}]}};
+  assert.equal(unknown([...earlier, approximate]), 1000);
+  const later = earlier.map(row => ({...row, fromAtMs: 2000, toAtMs: 3000, evidence: {...row.evidence, kitchenSelected: true as const}}));
+  assert.equal(unknown([...earlier, ...later]), 1000);
+  assert.equal(unknown([...earlier, ...later, {...kitchen, occupancy: 'vacant'}]), 0);
+});

@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useCallback, useEffect, useState} from 'react';
 import type {ActivityLabelState} from '@jimmie-potts/event-contracts/v2/companions';
 import type {FrontendContext} from '@jimmie-potts/sdk/frontend';
 import {followCopy} from '@jimmie-potts/sdk/remote';
@@ -15,9 +15,10 @@ export async function readLabels(api: FrontendContext['api'], before?: number): 
 /** Refresh only on a user request or a change from this module's synchronized owner. */
 export function useLabels({api, connected}: FrontendContext, before: number | undefined) {
   const [revision, setRevision] = useState<number>();
-  const [view, setView] = useState<LabelView>();
+  const [page, setPage] = useState<{view: LabelView; before: number | undefined; version: number}>();
   const [failed, setFailed] = useState(false);
-  const [refresh, setRefresh] = useState(0);
+  const [version, setVersion] = useState(0);
+  const refresh = useCallback(() => setVersion(v => v + 1), []);
   useEffect(() => {
     setRevision(undefined);
     if (!connected) return;
@@ -40,10 +41,10 @@ export function useLabels({api, connected}: FrontendContext, before: number | un
     void readLabels(api, before).then(next => {
       if (!active) return;
       if (next.revision < revision) {setFailed(true); return;}
-      setView(next); setFailed(false);
+      setPage({view: next, before, version}); setFailed(false);
     }, () => {if (active) setFailed(true);});
     return () => {active = false;};
-  }, [api, connected, revision, before, refresh]);
-  return {view, failed, current: connected && revision !== undefined && !failed && view !== undefined && view.revision >= revision,
-    refresh: () => setRefresh(v => v + 1)};
+  }, [api, connected, revision, before, version]);
+  return {view: page?.view, failed, refresh, current: connected && revision !== undefined && !failed &&
+    page !== undefined && page.before === before && page.version === version && page.view.revision >= revision};
 }

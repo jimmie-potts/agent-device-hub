@@ -1,3 +1,4 @@
+import {summary} from './coverage.js';
 import {localDate, midnight} from '../local-day.js';
 import {fail, id, integer} from '../preferences/validation.js';
 import {AREAS, BASE_AREAS, type ActivityDocument, type Area, type Interval, type Period, type Session, type Totals} from './contract.js';
@@ -41,7 +42,11 @@ const empty = (period: Period): Totals => ({presenceMs: 0, reportedPresenceMs: 0
   ownerSittingMs: 0, assumedOwnerSittingMs: 0, unknownMs: period.toAtMs - period.fromAtMs});
 
 export function clipped(row: Interval, period: Period): Interval {
-  return {...row, fromAtMs: Math.max(period.fromAtMs, row.fromAtMs), toAtMs: Math.min(period.toAtMs, row.toAtMs)};
+  const fromAtMs = Math.max(period.fromAtMs, row.fromAtMs), toAtMs = Math.min(period.toAtMs, row.toAtMs);
+  if (!row.label || fromAtMs === row.fromAtMs && toAtMs === row.toAtMs) return {...row, fromAtMs, toAtMs};
+  const spans = row.label.spans.filter(span => span.toAtMs > fromAtMs && span.fromAtMs < toAtMs)
+    .map(span => ({kind: span.kind, fromAtMs: Math.max(fromAtMs, span.fromAtMs), toAtMs: Math.min(toAtMs, span.toAtMs)}));
+  return {...row, fromAtMs, toAtMs, label: {...row.label, spans, coverage: summary(spans)}};
 }
 
 function fullyVacant(rows: Interval[], area: Area): boolean {
@@ -51,7 +56,7 @@ function fullyVacant(rows: Interval[], area: Area): boolean {
 }
 
 /** Other visits may contradict a session. Only the selected intervals contribute time to it. */
-function measure(period: Period, rows: Interval[], areas: readonly Area[], selected?: ReadonlySet<string>): Totals {
+function measure(period: Period, rows: Interval[], areas: readonly Area[] | undefined, selected?: ReadonlySet<string>): Totals {
   const totals = empty(period);
   // A rough reference remains useful for review, but cannot prove an exact duration.
   const edges = rows.filter(row => !row.label || row.label.uncertaintyMs === 0).flatMap(row => [
@@ -69,7 +74,8 @@ function measure(period: Period, rows: Interval[], areas: readonly Area[], selec
       const positive = included.filter(value => value.occupancy === 'occupied');
       const occupied = positive.filter(value => !vacant.has(value.location.zoneId));
       const supported = occupied.some(value => value.basis !== 'estimate');
-      if (supported || positive.length === 0 && areas.every(area => fullyVacant(included, area))) totals.unknownMs -= duration;
+      const required = areas ?? (all.some(value => value.location.area === 'kitchen' || value.evidence.kitchenSelected === true) ? AREAS : BASE_AREAS);
+      if (supported || positive.length === 0 && required.every(area => fullyVacant(included, area))) totals.unknownMs -= duration;
       if (occupied.length > 0) {
         if (supported) totals.presenceMs += duration;
         else totals.estimatedPresenceMs += duration;
@@ -154,7 +160,6 @@ export function answer(period: Period, rows: Interval[], revision: number, timeZ
   const intervals = selected ? context.filter(row => selected.has(row.id)) : context;
   const byArea = Object.fromEntries(AREAS.map(area =>
     [area, measure(period, context.filter(row => row.location.area === area), [area], selected)])) as Record<Area, Totals>;
-  const scope = context.some(row => row.location.area === 'kitchen' || row.evidence.kitchenSelected) ? AREAS : BASE_AREAS;
   return {schema: 'activity-history/1.0', revision, timeZone, ...period, singleOccupant, intervals,
-    totals: measure(period, context, scope, selected), byArea, sessions: visits(period, intervals, context)};
+    totals: measure(period, context, undefined, selected), byArea, sessions: visits(period, intervals, context)};
 }

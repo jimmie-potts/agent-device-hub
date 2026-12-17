@@ -1,3 +1,4 @@
+import {waitForObservation} from '@jimmie-potts/sdk/testing';
 import type {ApartmentZonesRecord} from '@jimmie-potts/event-contracts/v2/families';
 import {syntheticApartment} from '../../dist/tests/fixtures/apartment.js';
 import {registration as skyLite, createModule as createSkyLite, simulatedProjector} from '@jimmie-potts/blisslights';
@@ -558,12 +559,14 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
         assert.equal(synced.status, 'synced');
         const map = synced.copy.states()[0]?.data; assert.ok(map);
         const reply = await core.operatorActions.dispatch({key: 'bunny.cmd.apartment-zones-set.apartment',
-          requestId: 'select-activity-zones', requestedBy: 'bunny/parts/operator',
+          requestId: 'select-activity-zones-' + String(map.revision), requestedBy: 'bunny/parts/operator',
           draft: {type: 'org.bunny.apartment-zones.set.requested', subject: 'apartment',
             dataschema: 'https://bunny.invalid/events/apartment-zones-set/2.0', data: {planId: map.planId, floorId: map.floorId,
               expectedRevision: map.revision, zones: [{id: 'work', roomId: 'studio', name: 'Desk', start: [1, 1], end: [2, 2.5]},
-                {id: 'counter', roomId: 'studio', name: 'Kitchen counter', start: [2.5, 1], end: [3.5, 2.5]}]}}});
+                {id: 'counter', roomId: 'studio', name: 'Kitchen counter ' + String(map.revision), start: [2.5, 1], end: [3.5, 2.5]}]}}});
         assert.ok(!('error' in reply));
+        await waitForObservation(() => synced.copy.states()[0]?.data.revision, revision => revision !== undefined && revision > map.revision,
+          'current activity zones', {timeoutMs: 5000, intervalMs: 5});
       } finally {await reader.close();}
     },
     createPlaylist: async name => {

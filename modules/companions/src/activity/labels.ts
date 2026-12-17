@@ -2,6 +2,7 @@ import type {ApartmentZonesRecord} from '@jimmie-potts/event-contracts/v2/famili
 import {exact, fail, id, integer, object} from '../preferences/validation.js';
 import {ACTIVITIES, type ActivityConfig, type Coverage, type Interval, type Label, type LabeledInterval,
   type LabelInput, type LabelView, type MapSelection, type Period, type Reference} from './contract.js';
+import {bands, matches, summary, validCoverage} from './coverage.js';
 import {validPeriod} from './query.js';
 
 export function selectionOf(map: ApartmentZonesRecord): MapSelection {
@@ -19,9 +20,9 @@ function fields(value: Record<string, unknown>): boolean {
   return ACTIVITIES.some(activity => value.activity === activity) && (value.purpose === 'calibration' || value.purpose === 'evaluation') &&
     integer(value.uncertaintyMs) && value.uncertaintyMs <= 86_400_000;
 }
-export function validLabel(value: unknown): value is Label {
-  return object(value) && exact(value, ['author', 'source', 'purpose', 'activity', 'uncertaintyMs']) &&
-    value.author === 'operator' && value.source === 'manual' && fields(value);
+export function validLabel(value: unknown, from: number, to: number): value is Label {
+  return object(value) && exact(value, ['author', 'source', 'purpose', 'activity', 'uncertaintyMs', 'coverage', 'spans']) &&
+    value.author === 'operator' && value.source === 'manual' && fields(value) && validCoverage(value, from, to);
 }
 export function labelInput(value: unknown): LabelInput {
   if (!object(value) || !exact(value, ['action', 'id', 'expectedRevision', 'selection', 'zoneId', 'fromAtMs', 'toAtMs', 'posture',
@@ -34,32 +35,10 @@ export function labelInput(value: unknown): LabelInput {
   return value as LabelInput;
 }
 
-function matches(row: Interval, zoneId: string, selection: MapSelection): boolean {
-  const {planId, floorId, zoneRevision} = row.evidence;
-  return row.location.zoneId === zoneId && planId === selection.planId && floorId === selection.floorId &&
-    zoneRevision === selection.zoneRevision && (row.basis === 'point' || row.basis === 'combined' || row.basis === 'stock-zone');
-}
-
-/** Sum nonoverlapping spans for this one zone. Never use a label or a prediction as a report. */
 export function coverage(period: Period, zoneId: string, selection: MapSelection, rows: Interval[]): Coverage {
-  const {fromAtMs, toAtMs} = period;
-  const result: Coverage = {schema: 'activity-coverage/1.0', zoneId, selection, fromAtMs, toAtMs,
-    reportedMs: 0, vacantMs: 0, conflictingMs: 0, missingMs: 0};
-  const edges = rows.filter(row => matches(row, zoneId, selection) && row.fromAtMs < toAtMs && row.toAtMs > fromAtMs)
-    .flatMap(row => [{at: Math.max(fromAtMs, row.fromAtMs), occupancy: row.occupancy, delta: 1},
-      {at: Math.min(toAtMs, row.toAtMs), occupancy: row.occupancy, delta: -1}]).sort((a, b) => a.at - b.at);
-  const counts = {occupied: 0, vacant: 0};
-  let prior = fromAtMs;
-  for (const {at, occupancy, delta} of edges) {
-    if (counts.occupied > 0 && counts.vacant > 0) result.conflictingMs += at - prior;
-    else if (counts.occupied > 0) result.reportedMs += at - prior;
-    else if (counts.vacant > 0) result.vacantMs += at - prior;
-    else result.missingMs += at - prior;
-    counts[occupancy] += delta;
-    prior = at;
-  }
-  result.missingMs += toAtMs - prior;
-  return result;
+  const evidence = rows.filter(row => matches(row, zoneId, selection));
+  return {schema: 'activity-coverage/1.0', zoneId, selection, fromAtMs: period.fromAtMs, toAtMs: period.toAtMs,
+    ...summary(bands(period, evidence))};
 }
 
 export function reference(input: LabelInput, now: number, config: ActivityConfig, map: ApartmentZonesRecord, rows: Interval[]): LabeledInterval {
@@ -70,6 +49,7 @@ export function reference(input: LabelInput, now: number, config: ActivityConfig
   if (!location || !map.zones.some(zone => zone.id === zoneId)) fail('revision-conflict');
   const {area} = location;
   const selected = rows.filter(row => matches(row, zoneId, selection));
+  const spans = bands(input, selected);
   const sources = new Map<string, Reference>();
   for (const item of selected) for (const source of item.evidence.sources) {
     const key = [source.sensorId, source.channel, source.mappingRevision, source.calibrationRevision].join('/');
@@ -81,7 +61,7 @@ export function reference(input: LabelInput, now: number, config: ActivityConfig
   if (sources.size > 16) fail('capacity');
   return {schema: 'activity-interval/1.0', id, continuityId: id, revision: 0, fromAtMs, toAtMs, recordedAtMs: now,
     location: {area, zoneId}, occupancy: 'occupied', posture, association, basis: 'reference',
-    label: {author: 'operator', source: 'manual', activity, purpose, uncertaintyMs},
+    label: {author: 'operator', source: 'manual', activity, purpose, uncertaintyMs, spans, coverage: summary(spans)},
     evidence: {...selection, algorithm: 'manual-v1', sources: [...sources.values()],
       areaZones: config.areas.filter(entry => entry.area === area).map(entry => entry.zoneId),
       ...(config.areas.some(entry => entry.area === 'kitchen') ? {kitchenSelected: true as const} : {}),

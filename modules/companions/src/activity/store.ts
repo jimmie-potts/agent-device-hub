@@ -25,7 +25,8 @@ function interval(value: unknown): value is Interval {
     'association', 'basis', 'evidence', ...('label' in value ? ['label'] : [])]) || !id(value.id) || !id(value.continuityId) || !integer(value.revision) || !validInstant(value.recordedAtMs)
     || !validConclusion(value) || !oneOf(value.basis, ['point', 'stock-zone', 'combined', 'correction', 'estimate', 'reference', 'conversation'])) return false;
   const {location, evidence} = value;
-  if ('label' in value && (!validLabel(value.label) || !oneOf(value.basis, ['reference', 'correction']) || value.occupancy !== 'occupied')) return false;
+  if ('label' in value && (!integer(value.fromAtMs) || !integer(value.toAtMs) ||
+    !validLabel(value.label, value.fromAtMs, value.toAtMs) || !oneOf(value.basis, ['reference', 'correction']) || value.occupancy !== 'occupied')) return false;
   if (value.association === 'assumed-owner' || value.basis === 'estimate' && value.association === 'confirmed-owner') return false;
   if (oneOf(value.basis, ['point', 'stock-zone', 'combined']) && (value.association !== 'anonymous' || value.posture !== 'unknown' ||
     !object(evidence) || !Array.isArray(evidence.sources) || evidence.sources.length === 0)) return false;
@@ -112,7 +113,11 @@ export class ActivityStore {
       AND json_type(record, '$.label') IS NOT NULL ORDER BY revision DESC LIMIT 51`).all(before).map(decode)
       .filter((row): row is LabeledInterval => row.label !== undefined);
     return {schema: 'activity-labels/1.0', nowMs, timeZone, selection, zones, revision: this.labelRevision(),
-      historyRevision: this.revision(), records: records.slice(0, 50), more: records.length > 50};
+      historyRevision: this.revision(), more: records.length > 50,
+      records: records.slice(0, 50).map(({label, ...item}) => {
+        const {activity, author, coverage, purpose, source, uncertaintyMs} = label;
+        return {...item, label: {activity, author, coverage, purpose, source, uncertaintyMs}};
+      })};
   }
   label(input: LabelInput, now: number, config: ActivityConfig, map: ApartmentZonesRecord): void {
     const row = reference(input, now, config, map, this.#overlapping(input));

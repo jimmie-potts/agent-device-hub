@@ -72,6 +72,17 @@ export async function activityJourney(browser: Browser): Promise<void> {
         await button('Review').click();
         await page.getByText(/Enter valid, unambiguous/).waitFor();
         await page.getByLabel('End time').fill('2026-01-02T16:10');
+        await page.getByLabel('Timing uncertainty').fill('1.001');
+        await button('Review').click();
+        await page.getByText('10m 0s', {exact: true}).waitFor();
+        await world.selectActivityZones();
+        await button('Refresh').click();
+        await button('Use current map').click();
+        await option('Place').selectOption('counter');
+        assert.equal(await option('Activity').inputValue(), 'cooking');
+        assert.equal(await page.getByLabel('Start time').inputValue(), '2026-01-02T16:00');
+        assert.equal(await page.getByLabel('Timing uncertainty').inputValue(), '1.001');
+        assert.equal(await button('Save observation').count(), 0);
         await page.getByLabel('Timing uncertainty').fill('30');
         await button('Review').click();
         await page.getByText('10m 0s', {exact: true}).waitFor();
@@ -100,6 +111,25 @@ export async function activityJourney(browser: Browser): Promise<void> {
         await button('Cancel').click();
         assert.equal(writes.length, 4);
         await shot('past');
+        await button('Delete').click();
+        await button('Add past visit').click();
+        assert.equal(await button('Confirm deletion').count(), 0);
+        await button('Cancel').click();
+        await button('Delete').click();
+        await button('Confirm deletion').waitFor();
+        const other = await context.newPage();
+        try {
+          other.setDefaultTimeout(8000);
+          await other.goto(page.url()); await feed(other, 'connected');
+          const edit = (name: string) => other.getByRole('button', {name, exact: true});
+          await edit('Edit').click();
+          await other.getByRole('combobox', {name: 'Activity', exact: true}).selectOption('cleaning');
+          await edit('Review').click(); await edit('Save changes').click();
+          await other.getByText('Changes saved.', {exact: true}).waitFor();
+          await page.getByText('Cleaning · Standing · Me', {exact: true}).waitFor();
+          assert.equal(await button('Confirm deletion').count(), 0, 'a replacement must cancel the earlier deletion');
+          assert.equal(writes.length, 4);
+        } finally {await other.close();}
         await page.route('**/api/v2/authority?scope=control', route => route.fulfill({status: 403,
           contentType: 'application/json', body: '{"error":{"code":"forbidden","retryable":false}}'}));
         await page.reload(); await feed(page, 'connected');

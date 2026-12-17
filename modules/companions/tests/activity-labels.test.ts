@@ -89,7 +89,11 @@ void test('coverage distinguishes contradictory, vacant, occupied and unobserved
 });
 
 void test('the editor preserves recorded milliseconds and refuses new ambiguous or nonexistent wall times', async t => {
-  const {instant, localInput, duration} = await import('../src/frontend/activity-model.js');
+  const {instant, localInput, duration, marginMs} = await import('../src/frontend/activity-model.js');
+  assert.equal(marginMs('1.001'), 1001);
+  assert.equal(marginMs('0.01'), 10);
+  assert.equal(marginMs('86400'), 86_400_000);
+  for (const value of ['1.0001', '86400.001', '-1', '0e2', '']) assert.equal(marginMs(value), undefined);
   const original = process.env.TZ;
   t.after(() => {if (original === undefined) delete process.env.TZ; else process.env.TZ = original;});
   process.env.TZ = 'America/New_York';
@@ -99,4 +103,30 @@ void test('the editor preserves recorded milliseconds and refuses new ambiguous 
   assert.equal(instant(localInput(later), later), later);
   assert.equal(instant('2026-06-01T10:05'), Date.parse('2026-06-01T14:05:00Z'));
   assert.equal(duration(5400500), '1h 30m 0s');
+});
+
+void test('inspection and clipped exports retain sensor gaps at save time across a later map selection', t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const store = new ActivityStore(db);
+  for (const [from, to] of [[1000, 3000], [9000, 11000]] as const) {
+    const id = 'source-' + String(from);
+    store.save({id, continuityId: id, schema: 'activity-interval/1.0', revision: 0, recordedAtMs: to, fromAtMs: from, toAtMs: to,
+      location: {area: 'kitchen', zoneId: 'counter'}, basis: 'stock-zone', occupancy: 'occupied', posture: 'unknown', association: 'anonymous',
+      evidence: {...label.selection, algorithm: 'observed', areaZones: ['counter'], ambiguousTargets: false, sources: [{
+        sensorId: 'one-sensor', channel: 'zone-counter', calibrationRevision: 6, mappingRevision: 8,
+        firstRevision: from, revision: to, firstReceivedAtMs: from, receivedAtMs: to}]}});
+  }
+  store.label({...label, toAtMs: 11000}, 12000, config, map);
+  const updated = store.labels({}, 14000, 'UTC', config, {...map, revision: map.revision + 1});
+  assert.ok('records' in updated);
+  const totals = {reportedMs: 4000, vacantMs: 0, conflictingMs: 0, missingMs: 6000};
+  const saved = updated.records[0]; assert.ok(saved);
+  assert.deepEqual(saved.label.coverage, totals);
+  assert.equal('spans' in saved.label, false, 'the recent list carries only the coverage summary');
+  for (const view of ['inspect', 'export']) {
+    const result = store.document({session: label.id, view}, 'UTC', false);
+    assert.deepEqual(result.intervals[0]?.label?.coverage, totals);
+  }
+  const clipped = store.document({view: 'export', fromAtMs: '2000', toAtMs: '6000'}, 'UTC', false);
+  assert.deepEqual(clipped.intervals.find(row => row.id === label.id)?.label?.coverage, {...totals, reportedMs: 1000, missingMs: 3000});
 });

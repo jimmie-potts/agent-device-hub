@@ -5,7 +5,10 @@ export const ACTIVITIES = ['stationary', 'passing', 'preparing', 'cooking', 'wai
 export type Activity = typeof ACTIVITIES[number];
 export type Purpose = 'calibration' | 'evaluation';
 export type MapSelection = {planId: string; floorId: string; zoneRevision: number};
+export type CoverageTotals = {reportedMs: number; vacantMs: number; conflictingMs: number; missingMs: number};
+export type Band = Period & {kind: keyof CoverageTotals};
 export type Label = {
+  coverage: CoverageTotals; spans: Band[];
   author: 'operator'; source: 'manual'; activity: Activity; purpose: Purpose; uncertaintyMs: number;
 };
 export type LabelInput = Period & {
@@ -14,11 +17,11 @@ export type LabelInput = Period & {
 };
 export type LabelView = {
   schema: 'activity-labels/1.0'; revision: number; historyRevision: number; nowMs: number; timeZone: string;
-  selection: MapSelection | null; zones: (Location & {name: string})[]; records: LabeledInterval[]; more: boolean;
+  selection: MapSelection | null; zones: (Location & {name: string})[]; records: LabelSummary[]; more: boolean;
 };
+export type LabelSummary = Omit<Interval, 'label'> & {label: Omit<Label, 'spans'>};
 export type LabeledInterval = Interval & {label: Label};
-export type Coverage = Period & {schema: 'activity-coverage/1.0'; zoneId: string; selection: MapSelection;
-  reportedMs: number; vacantMs: number; conflictingMs: number; missingMs: number};
+export type Coverage = Period & CoverageTotals & {schema: 'activity-coverage/1.0'; zoneId: string; selection: MapSelection};
 export type Area = typeof AREAS[number];
 export type Period = {fromAtMs: number; toAtMs: number};
 export type Selection = {area: Area; zoneId: string; reports: {sensorId: string; zoneId: string}[]};

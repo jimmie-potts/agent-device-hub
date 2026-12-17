@@ -170,14 +170,18 @@ leave or reload. You can always use **Add past visit** with explicit
 start and end times in the browser's time zone. Enter a timing margin in
 seconds if unsure. Approximate observations stay out of exact duration
 totals. Ambiguous wall times during a clock change need an unambiguous
-alternative. Cancel discards an unsaved draft.
+alternative. If the map changes, choose **Use current map**, select the
+place again and review the retained times. Cancel discards an unsaved draft.
 
 Check reported presence, vacancy, disagreement and missing evidence for
 the selected place. The latest sensor checkpoint may still be pending.
 A manual label can cover a gap without becoming a sensor reading.
+Each saved revision retains its coverage breakdown across map changes.
+A shorter export counts only the coverage within the requested period.
 Only **Save observation** commits the visit. Readers can inspect and
 export saved observations. Operators can edit or delete them. Export uses
 the authenticated history query for that visit. Keep the file private.
+If another tab edits a visit, review the new version before deleting it.
 
 The page reads `GET /modules/companions/content/activity-labels` with the
 existing read grant. Use `beforeRevision` to page through up to 50 records

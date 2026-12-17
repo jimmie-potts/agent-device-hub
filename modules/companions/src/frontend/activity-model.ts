@@ -1,4 +1,4 @@
-import type {Activity, Association, LabelInput, LabeledInterval, LabelView, MapSelection, Posture, Purpose} from '../activity/contract.js';
+import type {Activity, Association, LabelInput, LabelSummary, LabelView, MapSelection, Posture, Purpose} from '../activity/contract.js';
 
 export const activities: Record<Activity, string> = {
   stationary: 'Staying in place', passing: 'Passing through', visiting: 'Visiting', preparing: 'Preparing food',
@@ -14,6 +14,14 @@ export function duration(ms: number): string {
   if (ms > 0 && ms < 1000) return '<1s';
   const total = Math.floor(ms / 1000), hours = Math.floor(total / 3600), minutes = Math.floor(total / 60) % 60;
   return [hours > 0 && String(hours) + 'h', minutes > 0 && String(minutes) + 'm', String(total % 60) + 's'].filter(Boolean).join(' ');
+}
+
+/** Parse the displayed decimal without rounding a fraction of a millisecond. */
+export function marginMs(text: string): number | undefined {
+  const match = /^(\d{1,5})(?:\.(\d{1,3}))?$/.exec(text);
+  if (!match) return undefined;
+  const ms = Number(match[1]) * 1000 + Number((match[2] ?? '').padEnd(3, '0'));
+  return ms <= 86_400_000 ? ms : undefined;
 }
 
 export function localInput(at: number): string {
@@ -36,7 +44,7 @@ export function instant(text: string, original?: number): number | undefined {
 export function sameMap(a: MapSelection, b: MapSelection | null): boolean {
   return !!b && a.planId === b.planId && a.floorId === b.floorId && a.zoneRevision === b.zoneRevision;
 }
-export function draft(view: LabelView, selection: MapSelection, row?: LabeledInterval): LabelInput {
+export function draft(view: LabelView, selection: MapSelection, row?: LabelSummary): LabelInput {
   return {action: 'label', id: row?.id ?? crypto.randomUUID(), expectedRevision: row?.revision ?? 0, selection,
     zoneId: row?.location.zoneId ?? view.zones[0]?.zoneId ?? '', activity: row?.label.activity ?? 'stationary',
     posture: row?.posture ?? 'unknown', association: row?.association === 'assumed-owner' ? 'anonymous' : row?.association ?? 'anonymous',
