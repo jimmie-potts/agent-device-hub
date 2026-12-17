@@ -331,22 +331,26 @@ void test('a different Pro reporting a competing slot interrupts the visit even 
 });
 
 void test('split axes in either order use the elapsed motion of a complete point', () => {
-  for (const xFirst of [true, false]) {
+  for (const rotated of [false, true]) for (const xFirst of [true, false]) {
     const {db, store, estimates} = setup();
     let sequence = 1, priorAt = 0, priorX = 0;
     const runId = '10000000-0000-0000-0000-000000000000';
-    for (const [i, x] of [.5, .8, 1.1, 1.4, 1.7, 1.4, 1.1, .8, .5].entries()) {
+    const xs = rotated ? [0, 0, 0, .5, .5, .5] : [.5, .8, 1.1, 1.4, 1.7, 1.4, 1.1, .8, .5];
+    for (const [i, x] of xs.entries()) {
+      const y = rotated ? 1 - x : .5;
       const start = 1000 * (i + 1);
       for (const second of [false, true]) {
         const at = start + (second ? 20 : 0);
         const xNow = xFirst || second ? x : priorX;
+        const yNow = !rotated || !xFirst || second ? y : 1 - priorX;
+        const position = rotated ? {x: (xNow + yNow) * Math.SQRT1_2 - .5, z: 1 + (yNow - xNow) * Math.SQRT1_2} : {x: xNow, z: yNow};
         const xAt = xFirst ? start : second ? at : priorAt;
         const yAt = !xFirst ? start : second ? at : priorAt;
         const key = xFirst !== second ? 'target-1-x' : 'target-1-y';
         const sample = (channel: string, value: number | boolean): SignalReading => ({channel, value, status: 'reported',
           unit: typeof value === 'number' ? 'mm' : 'binary', receivedAtMs: at, possiblyCached: false});
         const readings = [sample('held', false), sample('occupancy', true), sample('target-1-active', true),
-          sample(key, key.endsWith('-x') ? x * 1000 : 500)];
+          sample(key, (key.endsWith('-x') ? x : y) * 1000)];
         estimates.receive({sensorId: 'east', runId, connection: 1, sequence: ++sequence, mappingRevision: 1,
           calibrationRevision: known(3), configured: readings.map(item => item.channel), event: 'readings', receivedAtMs: at, dropped: 0, readings}, at);
         if (i === 0 && !second) continue;
@@ -354,14 +358,14 @@ void test('split axes in either order use the elapsed motion of a complete point
         const sensors: PresenceObservation[] = [{id: 'east', sensorId: 'east', roomId: 'studio', revision: sequence,
           mappingRevision: 1, connection: 'connected', reason: 'none', occupancy: {value: 'occupied', receivedAtMs},
           held: {value: known(false), receivedAtMs}, zones: [], targets: [{slot: 1, active: {value: known(true), receivedAtMs},
-            rawMm: {x: known(xNow * 1000), y: known(500), xReceivedAtMs: known(xAt), yReceivedAtMs: known(yAt)},
-            calibrationRevision: known(3), apartmentMeters: known({x: xNow, z: .5})}]}];
+            rawMm: {x: known(xNow * 1000), y: known(yNow * 1000), xReceivedAtMs: known(xAt), yReceivedAtMs: known(yAt)},
+            calibrationRevision: known(3), apartmentMeters: known(position)}]}];
         estimates.update(plan, sensors, observations(config, plan, sensors, at, 0, new Map()).at(at), at);
       }
       priorX = x; priorAt = start + 20;
     }
     estimates.end('expiry', 12000);
-    assert.equal(store.document(read, 'UTC', true).totals.estimatedPresenceMs, 8000, String(xFirst));
+    assert.equal(store.document(read, 'UTC', true).totals.estimatedPresenceMs, (xs.length - 1) * 1000, JSON.stringify({rotated, xFirst}));
     db.close();
   }
 });
@@ -384,6 +388,58 @@ void test('when a competing source disappears, an earlier point cannot establish
     estimates.end('loss', 7000);
     assert.deepEqual(store.document(read, 'UTC', false).sessions.map(row => [row.fromAtMs, row.toAtMs]),
       [[1000, 3000], [4000, 6000]], reason);
+    db.close();
+  }
+});
+
+void test('each receipt group preserves stale partners before a later simultaneous refresh in either order', () => {
+  for (const axis of ['x', 'y']) for (const reverse of [false, true]) {
+    const {db, store, estimates, frame} = setup(config, {adjust(batch) {
+      if (batch.receivedAtMs !== 5000) return;
+      const item = batch.readings.find(entry => entry.channel === 'target-1-' + axis); assert.ok(item);
+      if (reverse) batch.readings.reverse();
+      batch.receivedAtMs = 4300;
+      batch.readings.unshift({...item, receivedAtMs: 4300});
+    }});
+    for (const at of [1000, 2000, 3000, 5000, 6000]) frame(at);
+    estimates.end('loss', 7000);
+    assert.deepEqual(store.document(read, 'UTC', false).sessions.map(row => [row.fromAtMs, row.toAtMs]), [[1000, 3000]],
+      JSON.stringify({axis, reverse}));
+    db.close();
+  }
+});
+
+void test('a late subscriber remembers an initially active spare even before a qualifying point', () => {
+  for (const competing of [true, false]) for (const intermediate of [false, true]) {
+    const {db, store, estimates} = setup();
+    const active = (value: boolean, at: number) => ({value: known(value), receivedAtMs: known(at)});
+    const project = (now: number, point: number, released: boolean) => {
+      const pair = {x: known(600), y: known(500), xReceivedAtMs: known(point), yReceivedAtMs: known(point)};
+      const state: PresenceObservation = {id: 'east', sensorId: 'east', revision: now, roomId: 'studio', mappingRevision: 1,
+        connection: 'connected', reason: 'none', occupancy: {value: 'occupied', receivedAtMs: known(500)}, held: active(false, 500), zones: [],
+        targets: [{slot: 1, active: active(true, 500), calibrationRevision: known(3), rawMm: pair, apartmentMeters: known({x: .6, z: .5})},
+          {slot: 2, active: active(competing && !released, released ? 3030 : 500), calibrationRevision: known(3),
+            rawMm: pair, apartmentMeters: {status: 'unknown'}}]};
+      estimates.update(plan, [state], observations(config, plan, [state], now, 2500, new Map()).at(now), now);
+    };
+    let sequence = 20;
+    const emit = (at: number, fields: [string, number | boolean][]) => {
+      estimates.receive({sensorId: 'east', runId: '10000000-0000-0000-0000-000000000000', connection: 1, sequence: ++sequence,
+        mappingRevision: 1, calibrationRevision: known(3), configured: ['occupancy', 'held', 'target-1-active', 'target-1-x',
+          'target-1-y', 'target-2-active'], event: 'readings', receivedAtMs: at, dropped: 0,
+        readings: fields.map(([channel, value]) => ({channel, value, status: 'reported', possiblyCached: false,
+          receivedAtMs: at, unit: typeof value === 'boolean' ? 'binary' : 'mm'}))}, at + 5);
+    };
+    const pair = (at: number) => emit(at, [['target-1-x', 600], ['target-1-y', 500]]);
+    project(2500, 500, false);
+    pair(3000);
+    if (intermediate) project(3010, 3000, false);
+    emit(3030, [['target-2-active', false]]);
+    project(3040, 3000, true);
+    for (const at of [4000, 5000]) {pair(at); project(at + 10, at, true);}
+    estimates.end('loss', 5500);
+    assert.equal(store.document(read, 'UTC', false).totals.estimatedPresenceMs, competing ? 0 : 2000,
+      JSON.stringify({competing, intermediate}));
     db.close();
   }
 });

@@ -122,12 +122,22 @@ export class ZoneEstimates {
   }
   get deadline(): number {return Math.min(...Array.from(this.#gates.values(), gate => gate.expiry ?? Infinity));}
   update(map: ApartmentZonesRecord, sensors: readonly PresenceObservation[], supports: Support[], now: number): void {
+    this.#signals.project(sensors, now);
     const active = new Set<string>();
+    // An intermediate projection may enter, leave or overlap a zone. Keep
+    // the previous visit unchanged until both axes advance or support expires.
+    for (const [id, gate] of this.#gates) {
+      const last = gate.pending?.last;
+      if (!last?.point) continue;
+      if (gate.expiry !== undefined && gate.expiry <= now) this.#close(gate, 'expiry', now);
+      else if (this.#signals.contested(last.links, gate.pending?.toAtMs ?? now)) this.#close(gate, 'conflict', now);
+      else if (this.#signals.partial(last.links, sensors, now)) active.add(id);
+    }
     for (const support of supports) {
       if (support.occupancy !== 'occupied') continue;
       const {zoneId} = support.location;
       const zone = map.zones.find(item => item.id === zoneId);
-      if (!zone) continue;
+      if (!zone || active.has(zoneId)) continue;
       active.add(zoneId);
       const gate = this.#gates.get(zoneId) ?? new ZoneFilter<Frame>(zone);
       this.#gates.set(zoneId, gate);

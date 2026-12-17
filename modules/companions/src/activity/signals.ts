@@ -1,9 +1,9 @@
-import {PAIR_SPREAD_MS, type SignalBatch, type SignalReading, type PresenceObservation, type Tagged} from '@jimmie-potts/event-contracts/v2/presence-data';
+import {PAIR_SPREAD_MS, type SignalBatch, type PresenceObservation, type Tagged} from '@jimmie-potts/event-contracts/v2/presence-data';
 import type {Link, Reference} from './contract.js';
+import {TargetTimeline, type Channel} from './target-timeline.js';
 import {variants} from './filter.js';
 
 export type Match = {link: Link; latest: number; point?: {x: number; z: number}};
-type Channel = SignalReading & {sequence: number; matched?: boolean};
 type Feed = {runId: string; connection: number; sequence: number; mapping: number; calibration: number | null;
   at: number; channels: Map<string, Channel>; connected: boolean; joinedAt: number | undefined};
 const value = <T>(tag: Tagged<T>) => tag.status === 'known' ? tag.value : undefined;
@@ -20,85 +20,127 @@ function disabled(channels: Map<string, Channel>, key: string, expected: boolean
   return item !== undefined && (item.status !== 'reported' || item.value !== expected);
 }
 
-function clearLocation(channels: Map<string, Channel>, unqualified = false, slot?: string): void {
-  for (const [key, item] of channels) {
-    if (unqualified && item.matched === true) continue;
-    if (slot !== undefined && !key.startsWith(slot + '-')) continue;
-    if (key.startsWith('zone-') || /^target-\d-[xy]$/.test(key)) channels.delete(key);
-  }
-}
-
-/** Preserve interruptions even when several reports collapse into a single map update. */
-function apply(channels: Map<string, Channel>, item: Channel): boolean {
-  const {channel} = item;
-  const previous = channels.get(channel);
-  const asserted = item.status === 'reported' && item.value === true;
-  const wasActive = previous?.status === 'reported' && previous.value === true;
-  if (channel === 'held' || channel === 'occupancy') {
-    channels.set(channel, item);
-    const blocked = disabled(channels, channel, channel === 'occupancy');
-    if (blocked) clearLocation(channels);
-    else if (!previous) clearLocation(channels, true);
-    return blocked;
-  }
-  if (channel.startsWith('target-') && channel.endsWith('-active')) {
-    const key = channel.slice(0, -7);
-    channels.set(channel, item);
-    if (asserted) {
-      if (!previous) clearLocation(channels, true, key);
-      return false;
+function* groups(batch: SignalBatch) {
+  let group: Channel[] = [];
+  for (const item of batch.readings) {
+    if (group[0] && group[0].receivedAtMs !== item.receivedAtMs) {
+      yield group;
+      group = [];
     }
-    const hadLocation = channels.has(key + '-x') || channels.has(key + '-y');
-    if (wasActive || hadLocation) clearLocation(channels);
-    return wasActive || hadLocation;
+    group.push({...item, sequence: batch.sequence});
   }
-  if (disabled(channels, 'held', false) || disabled(channels, 'occupancy', true)) return false;
-  if (channel.startsWith('zone-')) {
-    channels.set(channel, item);
-    return wasActive && (!asserted || item.possiblyCached);
-  }
-  if (!/^target-\d-[xy]$/.test(channel)) return false;
-  const key = channel.slice(0, -2);
-  if (disabled(channels, key + '-active', true)) return false;
-  const invalid = item.status !== 'reported' || item.possiblyCached || item.unit !== 'mm';
-  const partner = channels.get(key + (channel.endsWith('-x') ? '-y' : '-x'));
-  const unseen = previous?.status === 'reported' && previous.matched !== true && item.status === 'reported' &&
-    (previous.value !== item.value || partner !== undefined && previous.receivedAtMs - partner.receivedAtMs > PAIR_SPREAD_MS);
-  if (!invalid && item.status === 'reported' && previous?.matched === true &&
-    reported(previous, item.value, item.receivedAtMs)) return false;
-  if (invalid || unseen) {
-    channels.delete(key + '-x');
-    channels.delete(key + '-y');
-  }
-  if (!invalid) channels.set(channel, item);
-  return invalid || unseen;
+  if (group.length > 0) yield group;
 }
 
-/** Latest scalars for the two configured units. The producer and the SDK validate the closed envelope. */
+function clearLocation(feed: Feed, slots: Map<string, TargetTimeline>, onlyUnmatched = false): void {
+  for (const slot of slots.values()) slot.reset(onlyUnmatched);
+  for (const [name, item] of feed.channels) {
+    if (name.startsWith('zone-') && !(onlyUnmatched && item.matched === true)) feed.channels.delete(name);
+  }
+}
+
+function slotOf(slots: Map<string, TargetTimeline>, id: string, channel: string): TargetTimeline {
+  const slot = slots.get(channel) ?? new TargetTimeline(id, channel);
+  slots.set(channel, slot);
+  return slot;
+}
+
+/** Process changes of eligibility before simultaneous positions. Keep repeated flags in their original order. */
+function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, group: Channel[]): boolean {
+  const {channels} = feed;
+  let interrupted = false;
+  const axes = new Map<string, Channel[]>();
+  for (const item of group) {
+    const {channel} = item;
+    const previous = channels.get(channel);
+    const asserted = item.status === 'reported' && item.value === true;
+    if (channel === 'held' || channel === 'occupancy') {
+      channels.set(channel, item);
+      if (disabled(channels, channel, channel === 'occupancy')) {
+        clearLocation(feed, slots);
+        interrupted = true;
+      } else if (!previous) clearLocation(feed, slots, true);
+    } else if (channel.endsWith('-active')) {
+      const slot = slotOf(slots, id, channel.slice(0, -7));
+      channels.set(channel, item);
+      const loss = slot.eligibility(asserted, item.receivedAtMs);
+      if (loss || previous?.status === 'reported' && previous.value === true && !asserted) {
+        clearLocation(feed, slots);
+        interrupted = true;
+      } else if (!previous || !asserted) slot.reset(asserted);
+    } else if (/^target-\d-[xy]$/.test(channel)) {
+      const key = channel.slice(0, -2);
+      const items = axes.get(key) ?? [];
+      items.push(item);
+      axes.set(key, items);
+    }
+  }
+  if (disabled(channels, 'held', false) || disabled(channels, 'occupancy', true)) return interrupted;
+  for (const item of group) if (item.channel.startsWith('zone-')) {
+    const previous = channels.get(item.channel);
+    if (previous?.status === 'reported' && previous.value === true &&
+      (item.status !== 'reported' || item.value !== true || item.possiblyCached)) interrupted = true;
+    channels.set(item.channel, item);
+  }
+  for (const [key, readings] of axes) {
+    if (!disabled(channels, key + '-active', true) && slotOf(slots, id, key).sample(readings)) interrupted = true;
+  }
+  return interrupted;
+}
+
+/** Latest scalars and bounded target timelines for the two configured units. */
 export class SignalIndex {
   readonly #feeds = new Map<string, Feed>();
-  #lastSlotLoss = -1;
-  /** Active slots not explained by this visit remain disqualifying even if the map skips them. */
-  contested(sources: readonly Pick<Reference, 'sensorId' | 'channel'>[], first: number): boolean {
-    if (first <= this.#lastSlotLoss) return true;
-    for (const [sensorId, feed] of this.#feeds) {
-      for (const [key, item] of feed.channels) {
-        if (!key.endsWith('-active') || item.status !== 'reported' || item.value !== true) continue;
-        if (!sources.some(source => source.sensorId === sensorId && key === source.channel + '-active')) return true;
+  readonly #slots = new Map<string, Map<string, TargetTimeline>>();
+  #targets(id: string) {
+    const slots = this.#slots.get(id) ?? new Map<string, TargetTimeline>();
+    this.#slots.set(id, slots);
+    return slots;
+  }
+  /** Seed even when no zone has support yet. Do not overwrite a newer independent report. */
+  project(sensors: readonly PresenceObservation[], now: number): void {
+    for (const sensor of sensors) {
+      if (sensor.connection !== 'connected') {
+        this.#retire(sensor.sensorId, now);
+        continue;
       }
+      const slots = this.#targets(sensor.sensorId);
+      for (const target of sensor.targets) {
+        const at = value(target.active.receivedAtMs);
+        if (at === undefined || at > now) continue;
+        const timeline = slotOf(slots, sensor.sensorId, 'target-' + String(target.slot));
+        timeline.eligibility(value(target.active.value) === true, at, true);
+      }
+    }
+  }
+  partial(links: readonly Link[], sensors: readonly PresenceObservation[], now: number): boolean {
+    let partial = false;
+    for (const link of links) {
+      const sensor = sensors.find(item => item.sensorId === link.sensorId);
+      if (!sensor || sensor.connection !== 'connected' || value(sensor.held.value) !== false || sensor.occupancy.value === 'vacant') return false;
+      if (link.channel.startsWith('zone-')) {
+        if (!sensor.zones.some(zone => 'zone-' + zone.id === link.channel && zone.value === 'occupied')) return false;
+        continue;
+      }
+      const target = sensor.targets.find(item => link.channel === 'target-' + String(item.slot));
+      if (!target || sensor.occupancy.value !== 'occupied' || value(target.active.value) !== true) return false;
+      if (this.#slots.get(link.sensorId)?.get(link.channel)?.incomplete(target, now) === true) partial = true;
+    }
+    return partial;
+  }
+  contested(sources: readonly Pick<Reference, 'sensorId' | 'channel'>[], first: number): boolean {
+    for (const slots of this.#slots.values()) for (const slot of slots.values()) {
+      if (first <= slot.lostAt || slot.active &&
+        !sources.some(source => source.sensorId === slot.sensorId && source.channel === slot.channel)) return true;
     }
     return false;
   }
-  #retire(feed: Feed, now: number): void {
-    for (const [key, item] of feed.channels) {
-      if (key.endsWith('-active') && item.status === 'reported' && item.value === true) {
-        this.#lastSlotLoss = Math.max(this.#lastSlotLoss, now);
-        break;
-      }
-    }
+  #retire(sensorId: string, now: number): void {
+    for (const slot of this.#slots.get(sensorId)?.values() ?? []) slot.eligibility(false, now);
   }
   clear(): void {
     for (const feed of this.#feeds.values()) {feed.channels.clear(); feed.joinedAt = undefined;}
+    this.#slots.clear();
   }
   receive(batch: SignalBatch, now: number): 'ignored' | 'updated' | 'boundary' {
     const {sensorId, runId, connection, sequence, mappingRevision: mapping, receivedAtMs, event} = batch;
@@ -107,7 +149,7 @@ export class SignalIndex {
     if (!prior && this.#feeds.size >= 2) return 'ignored';
     if (prior && prior.runId === runId && (connection < prior.connection || sequence <= prior.sequence)) return 'ignored';
     if (prior && prior.runId !== runId && sequence !== 1) {
-      this.#retire(prior, now);
+      this.#retire(sensorId, now);
       prior.channels.clear();
       prior.joinedAt = undefined;
       return 'boundary';
@@ -118,7 +160,7 @@ export class SignalIndex {
     const invalid = gap || batch.dropped > 0 || receivedAtMs > now || event === 'disconnected' ||
       batch.readings.some((item, index) => item.receivedAtMs > now ||
         item.receivedAtMs < (batch.readings[index - 1]?.receivedAtMs ?? receivedAtMs));
-    if (prior && (!same || invalid)) this.#retire(prior, now);
+    if (prior && (!same || invalid)) this.#retire(sensorId, now);
     const late = !prior && !invalid && event === 'readings' && sequence > 1;
     const feed: Feed = {runId, connection, sequence, mapping, calibration, at: batch.readings.at(-1)?.receivedAtMs ?? receivedAtMs,
       channels: same && !invalid ? prior.channels : new Map<string, Channel>(),
@@ -127,20 +169,8 @@ export class SignalIndex {
     this.#feeds.set(sensorId, feed);
     if (invalid) return 'boundary';
     let interrupted = !same;
-    for (const item of batch.readings) {
-      const previous = feed.channels.get(item.channel);
-      if (item.channel.endsWith('-active') && previous?.status === 'reported' && previous.value === true &&
-          (item.status !== 'reported' || item.value !== true)) this.#lastSlotLoss = Math.max(this.#lastSlotLoss, item.receivedAtMs);
-      if (apply(feed.channels, {...item, sequence})) interrupted = true;
-    }
-    // The map can skip an entire batch. Clear a stale partner here before a same-value refresh hides the break.
-    for (const [key, x] of feed.channels) {
-      if (!key.endsWith('-x')) continue;
-      const y = feed.channels.get(key.slice(0, -1) + 'y');
-      if (!y || Math.abs(x.receivedAtMs - y.receivedAtMs) <= PAIR_SPREAD_MS) continue;
-      feed.channels.delete(x.receivedAtMs < y.receivedAtMs ? x.channel : y.channel);
-      interrupted = true;
-    }
+    const slots = this.#targets(sensorId);
+    for (const group of groups(batch)) if (advance(feed, slots, sensorId, group)) interrupted = true;
     return interrupted ? 'boundary' : 'updated';
   }
 
@@ -173,17 +203,10 @@ export class SignalIndex {
     if (!target || feed.calibration !== calibrationRevision || value(target.calibrationRevision) !== calibrationRevision ||
       sensor.occupancy.value !== 'occupied' || !flag(feed, 'occupancy', true, value(sensor.occupancy.receivedAtMs)) ||
       value(target.active.value) !== true || !flag(feed, channel + '-active', true, value(target.active.receivedAtMs))) return;
-    const x = feed.channels.get(channel + '-x'), y = feed.channels.get(channel + '-y'), point = value(target.apartmentMeters);
-    const raw = target.rawMm;
-    if (!point || !reported(x, value(raw.x), value(raw.xReceivedAtMs)) || !reported(y, value(raw.y), value(raw.yReceivedAtMs)) ||
-      x.possiblyCached || y.possiblyCached || x.unit !== 'mm' || y.unit !== 'mm' ||
-      Math.min(x.receivedAtMs, y.receivedAtMs) !== receivedAtMs) return;
-    const latest = Math.max(x.receivedAtMs, y.receivedAtMs);
-    if (latest > now || latest - receivedAtMs > PAIR_SPREAD_MS) return;
-    // Don't advance the motion clock with a half-refreshed point. A full prior pair remains reusable
-    // while waiting for the other Pro, and a full new pair advances both axes together.
-    if (x.matched !== y.matched) return;
-    x.matched = y.matched = true;
-    return {link: link(Math.min(x.sequence, y.sequence), Math.max(x.sequence, y.sequence)), latest, point};
+    const point = value(target.apartmentMeters);
+    if (!point) return;
+    const pair = this.#slots.get(sensorId)?.get(channel)?.confirm(target, receivedAtMs, now);
+    if (pair) return {link: link(pair.firstSequence, pair.sequence), latest: pair.latest, point};
+    return;
   }
 }

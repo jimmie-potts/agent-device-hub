@@ -148,6 +148,12 @@ fresh support after that conflict.
 The preferred sensor supplies the point and its motion clock. Duration
 only advances to the earliest supporting receipt across the pair. Each
 fresh reading must arrive less than 2.5 seconds after the previous one.
+Each target has its own timeline. Readings with the same receipt time
+are evaluated together. A later pair in a buffered update cannot erase
+an earlier gap. When only one coordinate changes, the filter waits for
+the other before deciding entry or departure, even on a rotated map.
+A second active target can invalidate a visit even if it was already
+active when collection began.
 A gap, changed revision, conflicting target or disconnect ends support.
 The last eligible reading ends the estimate. No silence or device
 off-delay adds time. An overwritten movement before a map update also
