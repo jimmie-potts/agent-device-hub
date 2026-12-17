@@ -33,12 +33,12 @@ function inputs(store: ActivityStore, period: Period, zone: string) {
   };
   let duration = 0, count = 0, priorEnd = 0;
   for (const label of store.comparisonLabels(period)) {
-    if (!eligible(label)) continue;
     const {fromAtMs, toAtMs, label: {purpose}} = label;
     // Partial references still reserve every selected day they touch.
-    assign('day/' + localDate(Math.max(period.fromAtMs, fromAtMs), zone), purpose);
-    assign('day/' + localDate(Math.min(period.toAtMs, toAtMs) - 1, zone), purpose);
     const overlap = {fromAtMs: Math.max(period.fromAtMs, fromAtMs), toAtMs: Math.min(period.toAtMs, toAtMs)};
+    const firstDay = Date.parse(localDate(overlap.fromAtMs, zone));
+    const lastDay = Date.parse(localDate(overlap.toAtMs - 1, zone));
+    for (let day = firstDay; day <= lastDay; day += 86400000) assign('day/' + String(day), purpose);
     const rows = store.comparisonEvidence(overlap).filter(row => contributes(row, label));
     count += rows.length;
     if (count > 4096) fail('capacity');
@@ -47,17 +47,22 @@ function inputs(store: ActivityStore, period: Period, zone: string) {
       visits.set(row.continuityId, purpose);
     }
     // A clipped reference can still overlap a complete visit within this selection.
-    if (fromAtMs < period.fromAtMs || toAtMs > period.toAtMs) continue;
+    if (fromAtMs < period.fromAtMs || toAtMs > period.toAtMs || !eligible(label)) continue;
     duration += toAtMs - fromAtMs;
     if (duration > 8 * 3600000) fail('capacity');
     if (fromAtMs < priorEnd) fail('revision-conflict');
     priorEnd = toAtMs;
     examples.push({label, rows});
   }
-  for (const row of store.comparisonExtensions([...visits.keys()], period)) {
+  const extensions = store.comparisonExtensions([...visits.keys()], period);
+  if (extensions.length === 0) return examples;
+  const external = store.comparisonLabels({fromAtMs: Math.min(...extensions.map(row => row.fromAtMs)),
+    toAtMs: Math.max(...extensions.map(row => row.toAtMs))});
+  for (const row of extensions) {
     const purpose = visits.get(row.continuityId);
-    for (const label of store.comparisonLabels(row)) {
-      if (eligible(label) && label.label.purpose !== purpose && contributes(row, label)) fail('revision-conflict');
+    for (const label of external) {
+      if (label.fromAtMs < row.toAtMs && label.toAtMs > row.fromAtMs &&
+        label.label.purpose !== purpose && contributes(row, label)) fail('revision-conflict');
     }
   }
   return examples;
@@ -70,7 +75,18 @@ function contributes(row: Interval, label: LabeledInterval): boolean {
 }
 
 function eligible(row: LabeledInterval): boolean {
-  return row.location.area !== 'kitchen' && (row.label.activity === 'stationary' || row.label.activity === 'passing');
+  return row.location.area !== 'kitchen' && (row.label.activity === 'stationary' || row.label.activity === 'passing' ||
+    row.posture === 'sitting' || row.posture === 'standing');
+}
+
+function observationsOf({label, rows}: Example) {
+  const raw = rows.filter(row => row.basis !== 'estimate');
+  // A filter checkpoint may rewrite its row ID, revision, source links or end reason.
+  // Only the qualified cue and its actual observation window are model inputs.
+  const visual = rows.filter(row => row.basis === 'estimate' && row.evidence.visual).map(row => ({
+    fromAtMs: row.fromAtMs, toAtMs: row.toAtMs, location: row.location, posture: row.posture, cue: row.evidence.visual,
+  })).map(item => JSON.stringify(item)).sort();
+  return {label, raw, visual};
 }
 
 /** No model state survives a read. The digest covers input order, versions and the fixed split. */
@@ -86,8 +102,7 @@ export async function compare(store: ActivityStore, params: Params, zone: string
   if (signals.length > 8192) fail('capacity');
   const methods = {raw: 'zone-v1', rules: algorithm, parameters: variants.robust, ...settings};
   // A second digest lets an operator compare changed rules against the same reports and labels.
-  const observations = examples.map(({label, rows}) => ({label, rows: rows.filter(row => row.basis !== 'estimate' ||
-    row.evidence.visual !== undefined)}));
+  const observations = examples.map(observationsOf);
   const evidence = createHash('sha256').update(JSON.stringify({period, zone, observations, signals})).digest('hex');
   if (params.evidence !== undefined && params.evidence !== evidence) fail('revision-conflict');
   const fingerprint = createHash('sha256').update(JSON.stringify({period, zone, methods, examples, signals})).digest('hex');

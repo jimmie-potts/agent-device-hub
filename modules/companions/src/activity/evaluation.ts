@@ -1,9 +1,10 @@
 import type {SignalBatch} from '@jimmie-potts/event-contracts/v2/presence-data';
 import type {Area, Purpose} from './contract.js';
-import {groups, resolutionMs, slices, type Example, type Group, type Slice} from './features.js';
+import {groups, reduced, resolutionMs, slices, sourceGroups, type Example, type Group, type Slice} from './features.js';
 
 export type {Example} from './features.js';
-export const settings = {model: 'bernoulli-v1', detail: 'continuous-second-change-v2', split: 'local-day-and-visit-v1', features: groups, resolutionMs,
+export const settings = {model: 'bernoulli-v1', detail: 'continuous-second-change-v3', split: 'local-day-and-visit-v2', features: groups, resolutionMs,
+  omissions: 'refit-sources-v1', singlePro: 'first-sensor-id',
   smoothing: 1, prior: 'equal', threshold: .5, tie: 'unknown', score: 'episode-v2'} as const;
 type Outcome = 'stationary' | 'sitting';
 type Trial = {positive: boolean; purpose: Purpose; parts: Slice[]};
@@ -85,7 +86,7 @@ function score(trials: Trial[], predict: Prediction) {
   return metrics;
 }
 
-function assess(area: Area, outcome: Outcome, trials: Trial[]): Result {
+function assess(area: Area, outcome: Outcome, trials: Trial[], reducedTrials: Map<Group, Trial[]>): Result {
   const training = trials.filter(trial => trial.purpose === 'calibration');
   const held = trials.filter(trial => trial.purpose === 'evaluation');
   const calibration = support(training, outcome), evaluation = support(held, outcome);
@@ -107,7 +108,15 @@ function assess(area: Area, outcome: Outcome, trials: Trial[]): Result {
   for (const trial of held) for (const part of trial.parts) for (const group of groups) {
     if (visible(part, outcome) && part.features[group] !== undefined) observedMs[group] += part.toAtMs - part.fromAtMs;
   }
-  const without = Object.fromEntries(groups.map(group => [group, score(held, predict(group))])) as Record<Group, Scores>;
+  const without = Object.fromEntries(groups.map(group => {
+    const subset = reducedTrials.get(group);
+    // Independent Bernoulli terms share no fitted weights. A location source,
+    // in contrast, determines coverage, available receipts and the fit itself.
+    if (!subset) return [group, score(held, predict(group))];
+    const train = subset.filter(trial => trial.purpose === 'calibration');
+    const refit = fit(train, outcome, twoClasses(support(train, outcome)));
+    return [group, score(subset.filter(trial => trial.purpose === 'evaluation'), refit())];
+  })) as Record<Group, Scores>;
   let decision: Decision = 'insufficient-data';
   if (twoClasses(calibration) && twoClasses(evaluation) && twoClasses(shared)) {
     decision = !skippedRule && learned.durationErrorMs < rules.durationErrorMs && learned.coveredMs >= rules.coveredMs &&
@@ -118,17 +127,27 @@ function assess(area: Area, outcome: Outcome, trials: Trial[]): Result {
 }
 
 export function evaluate(examples: Example[], signals: SignalBatch[]): Result[] {
-  const prepared = examples.map(example => ({label: example.label, parts: slices(example, signals)}));
+  const firstPro = examples.flatMap(example => example.rows.filter(row => row.basis !== 'estimate')
+    .flatMap(row => row.evidence.sources.map(source => source.sensorId))).sort()[0];
+  const prepared = examples.map(example => ({label: example.label, parts: slices(example, signals),
+    omissions: sourceGroups.map(group => ({group, parts: slices(reduced(example, group, firstPro), signals)}))}));
   const areas = new Set(prepared.map(entry => entry.label.location.area));
   const result: Result[] = [];
   for (const area of areas) for (const outcome of outcomes) {
     const trials: Trial[] = [];
-    for (const {label, parts} of prepared) {
-      if (label.location.area !== area || outcome === 'sitting' && label.posture !== 'standing' && label.posture !== 'sitting') continue;
+    const reducedTrials = new Map<Group, Trial[]>();
+    for (const {label, parts, omissions} of prepared) {
+      if (label.location.area !== area || (outcome === 'sitting' ? label.posture !== 'standing' && label.posture !== 'sitting' :
+        label.label.activity !== 'stationary' && label.label.activity !== 'passing')) continue;
       const positive = outcome === 'stationary' ? label.label.activity === 'stationary' : label.posture === 'sitting';
       trials.push({positive, parts, purpose: label.label.purpose});
+      for (const omission of omissions) {
+        const selected = reducedTrials.get(omission.group) ?? [];
+        selected.push({positive, parts: omission.parts, purpose: label.label.purpose});
+        reducedTrials.set(omission.group, selected);
+      }
     }
-    result.push(assess(area, outcome, trials));
+    result.push(assess(area, outcome, trials, reducedTrials));
   }
   return result;
 }

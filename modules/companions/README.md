@@ -275,7 +275,8 @@ time zone. Save the JSON privately if you want to compare runs.
    windows separate. A shared day, overlapping examples or a continuous
    visit crossing the split causes a revision conflict. A reference that
    crosses the requested date boundary still reserves its days and visits,
-   even though the comparison cannot score that partial example.
+   even though the comparison cannot score that partial example. Every
+   exact reference reserves its days and visits before scoring begins.
 2. Check the class counts and the time each method covered. A missing
    reading leaves time unknown. A guest or pet can support anonymous
    location. No method assigns a personal identity. Only a qualified
@@ -292,7 +293,8 @@ It uses current, exact manual observations wholly inside the requested
 range. Edits, withdrawn entries, rough timings, conversation and kitchen
 labels do not train or grade these models. Each area gets two comparisons.
 The stationary comparison uses passing as the negative class. The sitting
-comparison uses standing. Unknown posture supplies neither class.
+comparison uses standing, including a standing visitor or someone who
+is waiting. Unknown posture supplies neither posture class.
 
 - `raw` uses reported zone occupancy as a proxy for remaining there.
   It cannot establish posture. `rules` uses the saved settled intervals
@@ -313,6 +315,10 @@ comparison uses standing. Unknown posture supplies neither class.
   run, connection and unit. One reading cannot establish change.
   Missing inputs and features constant across both classes cast no vote.
   Each entry in `without` scores the candidate with that feature removed.
+  For point, stock and second-Pro comparisons, the service rebuilds the
+  evidence windows and refits the model using only the remaining sources.
+  The one-Pro run keeps the first sensor ID in lexical order throughout,
+  even in windows when only the other Pro reported.
   Removing visual support disables posture scoring. The model cannot
   substitute stillness for a camera observation.
 - `falsePositives` counts positive runs in negative windows. `missed`

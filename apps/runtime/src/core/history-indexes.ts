@@ -27,15 +27,24 @@ export class HistoryPreparationRequired extends Error {
  * predicate too. A conflicting definition must never be dropped automatically. */
 export function missingHistoryIndexes(db: DatabaseSync): string[] {
   const lookup = db.prepare('SELECT type, tbl_name, sql FROM sqlite_schema WHERE name = ? COLLATE NOCASE');
+  // SQLite permits a trigger and a table or index to have the same name.
+  const unique = (name: string) => {
+    const rows = lookup.all(name);
+    if (rows.length > 1) throw new HistoryPreparationRequired();
+    return rows[0];
+  };
   const missing: string[] = [];
   for (const {index, sql} of definitions) {
-    const row = lookup.get(index);
+    const row = unique(index);
     if (row === undefined) missing.push(sql);
     else if (row.type !== 'index' || row.tbl_name !== 'core_history' || row.sql !== sql) throw new HistoryPreparationRequired();
   }
-  const table = lookup.get('core_history_signal_receipts'), trigger = lookup.get('core_history_index_signals');
+  const table = unique('core_history_signal_receipts'), trigger = unique('core_history_index_signals');
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name='core_history_signal_receipts' COLLATE NOCASE LIMIT 1").get()) {
+    throw new HistoryPreparationRequired();
+  }
   if (table === undefined && trigger === undefined) missing.push(prepareReceipts);
-  else if (table?.type !== 'table' || table.sql !== receiptTable || trigger?.type !== 'trigger' ||
+  else if (table?.type !== 'table' || table.tbl_name !== 'core_history_signal_receipts' || table.sql !== receiptTable || trigger?.type !== 'trigger' ||
     trigger.tbl_name !== 'core_history' || trigger.sql !== receiptTrigger) throw new HistoryPreparationRequired();
   return missing;
 }
@@ -50,4 +59,5 @@ export function initializeHistoryIndexes(db: DatabaseSync): void {
   if (missing.length === 0) return;
   if (db.prepare('SELECT 1 FROM core_history LIMIT 1').get()) throw new HistoryPreparationRequired();
   for (const sql of missing) db.exec(sql);
+  if (missingHistoryIndexes(db).length) throw new HistoryPreparationRequired();
 }

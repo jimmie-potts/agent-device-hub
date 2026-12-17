@@ -326,3 +326,94 @@ void test('a learner abstaining on one class cannot beat rules covering disjoint
     assert.equal((await run()).results[0]?.decision, 'insufficient-data', mode);
   }
 });
+
+void test('day and visit isolation applies before selecting activity or posture examples', async t => {
+  for (const mode of ['day', 'visit', 'outside']) {
+    const {add, run, store} = setup(t);
+    const start = mode === 'outside' ? a - 6000 : a;
+    add({...example(start, false), purpose: 'calibration', activity: 'waiting'});
+    const held = mode === 'day' ? a + 6000 : b;
+    add({...example(held, true), purpose: 'evaluation'});
+    if (mode !== 'day') store.save(visit('both', start, held + 3000));
+    await assert.rejects(run(), /revision-conflict/, mode);
+  }
+});
+
+void test('a standing visitor supplies posture alone and the same cue survives a rules change', async t => {
+  function replay(id: string, posture: 'standing' | 'sitting', evidence?: string) {
+    const {store, add, run} = setup(t);
+    add({...example(b, false), activity: 'visiting'});
+    const parent = visit('visit-' + id, b, b + 3000, true);
+    store.save(parent);
+    const filter = parent.evidence.filter; assert.ok(filter);
+    const cue = {camera: 'pc' as const, sampledAtMs: b + 1000, receivedAtMs: b + 1100, expiresAtMs: b + 2800};
+    assert.ok(store.save({...parent, id: 'posture-' + id, fromAtMs: cue.sampledAtMs, toAtMs: b + 2000,
+      recordedAtMs: b + (id === 'before' ? 2100 : 2200), posture, association: 'one-human',
+      evidence: {...parent.evidence, visual: cue, filter: {...filter, reason: 'posture'}}}));
+    return run(evidence ? {...query, evidence} : query);
+  }
+  const before = await replay('before', 'standing');
+  assert.deepEqual(before.results.find(row => row.outcome === 'stationary')?.evaluation, {on: 0, off: 0});
+  assert.equal(before.results.find(row => row.outcome === 'sitting')?.evaluation.off, 1);
+  const after = await replay('after', 'standing', before.evidence);
+  assert.notEqual(before.fingerprint, after.fingerprint);
+  assert.deepEqual(before.results[1]?.learned, after.results[1]?.learned);
+  await assert.rejects(replay('changed', 'sitting', before.evidence), /revision-conflict/);
+});
+
+void test('a prior rule version stays readable when the working thresholds change', async t => {
+  const {store, add, run} = setup(t);
+  add(example(b, true), 3000, 2500);
+  const before = await run();
+  const old = variants.robust;
+  try {
+    variants.robust = {...old, settleMs: old.settleMs + 500};
+    const after = await run({...query, evidence: before.evidence});
+    assert.notEqual(before.fingerprint, after.fingerprint);
+    assert.deepEqual(before.results[0]?.rules, after.results[0]?.rules);
+  } finally {variants.robust = old;}
+});
+
+void test('omitting the second Pro or the only matching location source removes its PIR evidence', async t => {
+  for (const channel of ['target-1', 'zone-desk']) {
+    const {add, run, store, batches} = setup(t);
+    for (const start of [a, a + 5000, b, b + 5000]) {
+      add(example(start, start % day === 0));
+      const other = visit('west-' + String(start), start, start + 3000);
+      const source = other.evidence.sources[0]; assert.ok(source);
+      other.evidence.sources = [{...source, sensorId: 'west', channel}];
+      if (channel === 'zone-desk') other.basis = 'stock-zone';
+      store.save(other);
+    }
+    for (const batch of batches) batch.sensorId = 'west';
+    const result = (await run()).results[0]; assert.ok(result);
+    assert.equal(result.learned.coveredMs, 6000);
+    assert.equal(result.without.secondPro.coveredMs, 0);
+    assert.equal(result.without[channel === 'target-1' ? 'point' : 'stock'].coveredMs, 0);
+    if (channel === 'zone-desk') assert.equal(result.without.point.coveredMs, 6000);
+  }
+});
+
+void test('fragmented visits outside the selected days use one bounded label lookup', async t => {
+  const {store, add, run} = setup(t);
+  add(example(a, true));
+  for (let i = 1; i <= 100; i++) {
+    store.save({...visit('earlier-' + String(i), a - i * 1000, a - i * 1000 + 999), continuityId: 'raw-label-' + String(a)});
+  }
+  const lookups = t.mock.method(store, 'comparisonLabels');
+  await run();
+  assert.ok(lookups.mock.callCount() <= 2);
+});
+
+void test('declining part of a rule-covered negative is not an improvement with both classes covered', async t => {
+  const {add, run, store, batches} = setup(t);
+  for (const start of [a, a + 5000, b, b + 5000]) add(example(start, start % day === 0));
+  store.save(visit('positive', b, b + 2000, true));
+  store.save(visit('negative', b + 5000, b + 7000, true));
+  const missing = batches.find(batch => batch.receivedAtMs === b + 6000); assert.ok(missing);
+  missing.dropped++;
+  const result = (await run()).results[0]; assert.ok(result);
+  assert.equal(result.learned.coveredMs, 5000);
+  assert.equal(result.rules.coveredMs, 4000);
+  assert.equal(result.decision, 'no-improvement');
+});

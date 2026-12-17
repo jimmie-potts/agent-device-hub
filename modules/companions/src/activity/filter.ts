@@ -5,7 +5,10 @@ import type {Ending, Parameters, Period} from './contract.js';
 export const algorithm = 'zone-filter-v1';
 const raw: Parameters = {settleMs: 0, maxGapMs: PAIR_WINDOW_MS, insetMeters: 0, jumpMeters: 0, speedMps: 0, median: false};
 const settle = {...raw, settleMs: 2000};
-const robust = {...settle, insetMeters: .08, jumpMeters: .25, speedMps: 1.25};
+// A release that changes a persisted threshold adds a version and keeps this entry.
+const version1 = Object.freeze({settleMs: 2000, maxGapMs: 2500, insetMeters: .08, jumpMeters: .25, speedMps: 1.25, median: false});
+export const savedFilters: ReadonlyMap<string, Readonly<Parameters>> = new Map([['zone-filter-v1', version1]]);
+const robust: Parameters = {...version1};
 export const variants = {raw, settle, robust, median: {...robust, median: true}};
 type Position = {x: number; z: number};
 type Visit<T> = Period & {first: T; last: T};

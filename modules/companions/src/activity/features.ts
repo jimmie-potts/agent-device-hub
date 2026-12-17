@@ -8,6 +8,24 @@ export type Features = Partial<Record<Group, boolean>>;
 export type Slice = Period & {raw: boolean | undefined; settled: boolean | undefined; features: Features};
 export type Example = {label: LabeledInterval; rows: Interval[]};
 export const resolutionMs = 1000;
+export const sourceGroups = ['point', 'stock', 'secondPro'] as const;
+type SourceGroup = typeof sourceGroups[number];
+
+/** Rebuild the source set before finding coverage boundaries and matching receipts.
+ * Keep one fixed Pro across every example, including times when only its peer reports. */
+export function reduced(example: Example, group: SourceGroup, firstPro: string | undefined): Example {
+  const rows: Interval[] = [];
+  for (const row of example.rows) {
+    if (row.basis === 'estimate') {
+      if (row.evidence.visual) rows.push(row);
+      continue;
+    }
+    const sources = row.evidence.sources.filter(source => group === 'secondPro' ? source.sensorId === firstPro :
+      !source.channel.startsWith(group === 'point' ? 'target-' : 'zone-'));
+    if (sources.length) rows.push({...row, evidence: {...row.evidence, sources}});
+  }
+  return {label: example.label, rows};
+}
 
 function features(rows: Interval[], signals: SignalBatch[], period: Period): Features {
   const sources = rows.flatMap(row => row.evidence.sources);
@@ -66,8 +84,9 @@ function features(rows: Interval[], signals: SignalBatch[], period: Period): Fea
 /** Cut at evidence boundaries as well as whole seconds. Features never include label fields or elapsed label time. */
 export function slices({label, rows}: Example, signals: SignalBatch[]): Slice[] {
   const {fromAtMs, toAtMs} = label;
+  const sensors = new Set(rows.filter(row => row.basis !== 'estimate').flatMap(row => row.evidence.sources.map(source => source.sensorId)));
   const bySecond = new Map<number, Set<SignalBatch>>();
-  for (const batch of signals) for (const item of batch.readings) {
+  for (const batch of signals) if (sensors.has(batch.sensorId)) for (const item of batch.readings) {
     if (item.receivedAtMs < fromAtMs || item.receivedAtMs >= toAtMs) continue;
     const key = Math.floor(item.receivedAtMs / resolutionMs);
     const entries = bySecond.get(key) ?? new Set<SignalBatch>();
@@ -110,7 +129,7 @@ export function slices({label, rows}: Example, signals: SignalBatch[]): Slice[] 
       toAtMs: Math.min(boundaries[segment + 1] ?? end, (second + 1) * resolutionMs)};
     const input = raw === true ? features(original, [...(bySecond.get(second) ?? [])], bin) : {};
     const posture = new Set(estimates.filter(row => row.evidence.visual).map(row => row.posture));
-    if (settled === true && posture.size === 1 && !estimates.some(row => row.evidence.ambiguousTargets)) input.visual = posture.has('sitting');
+    if (posture.size === 1 && !original.some(row => row.evidence.ambiguousTargets)) input.visual = posture.has('sitting');
     result.push({...period, raw, settled, features: input});
     start = end;
   }

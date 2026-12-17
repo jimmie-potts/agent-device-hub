@@ -5,7 +5,7 @@ import {choices, coverage, reference, validLabel} from './labels.js';
 import type {ActivityConfig, Coverage, LabeledInterval, LabelInput, LabelView, Purpose} from './contract.js';
 import {exact, fail, id, integer, object} from '../preferences/validation.js';
 import {AREAS, endings, type ActivityEdit, type ActivityDocument, type Interval, type Period, type Reference} from './contract.js';
-import {algorithm, variants} from './filter.js';
+import {savedFilters} from './filter.js';
 import {answer, clipped, compatible, queryOf, validInstant, validPeriod, visits} from './query.js';
 
 const oneOf = (value: unknown, options: readonly string[]): boolean => typeof value === 'string' && options.includes(value);
@@ -23,13 +23,14 @@ function validConclusion(value: Record<string, unknown>): boolean {
 }
 function validFilter(evidence: Record<string, unknown>, row: Record<string, unknown>): boolean {
   const {filter, visual, sources} = evidence;
-  if (filter === undefined) return visual === undefined && evidence.algorithm !== algorithm;
-  if (evidence.algorithm !== algorithm || !object(filter) || !exact(filter, ['primary', 'links', 'parameters', 'reason']) ||
+  const parameters = typeof evidence.algorithm === 'string' ? savedFilters.get(evidence.algorithm) : undefined;
+  if (filter === undefined) return visual === undefined && !parameters;
+  if (!parameters || !object(filter) || !exact(filter, ['primary', 'links', 'parameters', 'reason']) ||
     !id(filter.primary) || !oneOf(filter.reason, endings) || !Array.isArray(sources) || !Array.isArray(filter.links) ||
     filter.links.length !== sources.length || filter.links.length === 0 || !filter.links.some((item: unknown) => object(item) && item.sensorId === filter.primary)) return false;
   const options = filter.parameters;
-  if (!object(options) || !exact(options, Object.keys(variants.robust)) ||
-      Object.entries(variants.robust).some(([key, expected]) => options[key] !== expected)) return false;
+  if (!object(options) || !exact(options, Object.keys(parameters)) ||
+      Object.entries(parameters).some(([key, expected]) => options[key] !== expected)) return false;
   if (row.basis === 'estimate' && row.occupancy !== 'occupied') return false;
   if (filter.reason === 'posture') {
     if (!object(visual) || !exact(visual, ['camera', 'sampledAtMs', 'receivedAtMs', 'expiresAtMs']) ||
@@ -130,7 +131,7 @@ export class ActivityStore {
   }
   /** A replay reads the current manual references first, then only their evidence windows. */
   comparisonLabels(period: Period): LabeledInterval[] {
-    const rows = this.db.prepare(`SELECT * FROM activity_intervals WHERE json_type(record, '$.label') IS NOT NULL
+    const rows = this.db.prepare(`SELECT * FROM activity_intervals INDEXED BY activity_labels WHERE json_type(record, '$.label') IS NOT NULL
       AND end_ms>? AND start_ms<? AND json_extract(record, '$.basis')='reference'
       AND json_extract(record, '$.label.uncertaintyMs')=0 ORDER BY start_ms, id LIMIT 65`).all(period.fromAtMs, period.toAtMs);
     if (rows.length > 64) fail('capacity');
