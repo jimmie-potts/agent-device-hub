@@ -2380,7 +2380,7 @@ The runtime SHALL restrict the Reachy Mac role to the designated source with no 
 
 ### Requirement: Explicit preparation of history read indexes
 
-The core SHALL prepare the five history read indexes on existing populated history only during explicit stopped maintenance. It SHALL hold exclusive ownership through verification, preserve committed facts, sequences and open spans, and apply missing definitions atomically.
+The core SHALL prepare the five general history read indexes and the private Presence Pro receipt index on existing populated history only during explicit stopped maintenance. It SHALL hold exclusive ownership through verification, preserve committed facts, sequences and open spans, and apply missing definitions atomically.
 
 #### Scenario: A prior store needs preparation
 
@@ -2398,3 +2398,9 @@ The core SHALL prepare the five history read indexes on existing populated histo
 - **WHEN** preparation is interrupted before or after commit
 - **THEN** a new explicit attempt checks the latest store and WAL under exclusive ownership and completes only missing work
 - **AND** a conflicting writer, insufficient resources or a failed verification prevents a successful result
+
+#### Scenario: A batch spans two evidence windows
+
+- **WHEN** the operator compares two selected intervals after a delayed batch has committed
+- **THEN** the read uses the indexed receipt times, validates the original fact once and includes only readings within the selected windows
+- **AND** preparing or adding receipt keys never changes the original facts or adds a public history filter

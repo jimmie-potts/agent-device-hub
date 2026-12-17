@@ -76,7 +76,7 @@ for (const phase of ['during', 'committed', 'failed verification']) {
   void it(`an interrupted preparation (${phase}) rechecks the WAL and does only missing work`, async context => {
     const root = await prior(context);
     const db = openModuleDatabase(root, 'core');
-    try {db.exec('DROP INDEX core_history_filter');} finally {db.close();}
+    try {db.exec('DROP INDEX core_history_filter; DROP TRIGGER core_history_index_signals; DROP TABLE core_history_signal_receipts');} finally {db.close();}
     const child = `
       import {DatabaseSync} from 'node:sqlite';
       const [url, root, phase] = process.argv.slice(1);
@@ -86,7 +86,7 @@ for (const phase of ['during', 'committed', 'failed verification']) {
       let indexing = false;
       DatabaseSync.prototype.exec = function(sql) {
         exec.call(this, sql);
-        if (sql.startsWith('CREATE INDEX core_history_')) indexing = true;
+        if (sql.startsWith('CREATE TABLE core_history_signal_receipts')) indexing = true;
         if (!indexing) return;
         if (phase === 'failed verification') {
           if (sql === 'COMMIT') exec.call(this, 'DROP INDEX core_history_time');
@@ -98,7 +98,7 @@ for (const phase of ['during', 'committed', 'failed verification']) {
       new URL('../src/core/history-migration.js', import.meta.url).href, root, phase], {encoding: 'utf8'});
     if (phase === 'failed verification') assert.equal(result.status, 0, result.stderr);
     else assert.equal(result.signal, 'SIGKILL', result.stderr);
-    assert.equal((await prepareHistoryIndexes(root)).built, phase === 'during' ? 2 : phase === 'committed' ? 0 : 1);
+    assert.equal((await prepareHistoryIndexes(root)).built, phase === 'during' ? 3 : phase === 'committed' ? 0 : 1);
     const checked = openModuleDatabase(root, 'core');
     try {
       assert.equal(checked.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok');

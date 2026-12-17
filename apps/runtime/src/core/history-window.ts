@@ -1,5 +1,6 @@
 import type {DatabaseSync, StatementSync} from 'node:sqlite';
 import type {HistoryFilter, HistoryRow} from './history.js';
+import {receiptSequences} from './signal-receipts.js';
 import {sessionKeys, sessionPredicate} from './history-indexes.js';
 
 const BATCH = 1024;
@@ -13,6 +14,13 @@ type Stored = Omit<HistoryRow, 'record'> & {record: string};
  */
 function* candidates(db: DatabaseSync, filter: HistoryFilter): Generator<{where: string; args: (number | string)[]}> {
   let high = filter.beforeSeq === undefined ? Number.MAX_SAFE_INTEGER : filter.beforeSeq - 1;
+  if (filter.signalWindows !== undefined) {
+    const ids = receiptSequences(db, filter.signalWindows).filter(seq => seq <= high);
+    for (let i = 0; i < ids.length; i += BATCH) {
+      yield {where: 'seq IN (SELECT value FROM json_each(?))', args: [JSON.stringify(ids.slice(i, i + BATCH))]};
+    }
+    return;
+  }
   const session = filter.session;
   if (session !== undefined) {
     // Each equality range is already in rowid order. Fetching BATCH from each

@@ -76,15 +76,20 @@ export function slices({label, rows}: Example, signals: SignalBatch[]): Slice[] 
     bySecond.set(key, entries);
   }
   const edges = new Set([fromAtMs, toAtMs]);
+  const rawEdges = new Set([fromAtMs, toAtMs]);
   const changes = new Map<number, Interval[]>();
   for (const row of rows) {
     const start = Math.max(fromAtMs, row.fromAtMs);
     const list = changes.get(start) ?? [];
     list.push(row); changes.set(start, list);
     edges.add(start);
-    edges.add(Math.min(toAtMs, row.toAtMs));
+    const end = Math.min(toAtMs, row.toAtMs);
+    edges.add(end);
+    if (row.basis !== 'estimate') {rawEdges.add(start); rawEdges.add(end);}
   }
   for (let at = fromAtMs - fromAtMs % resolutionMs + resolutionMs; at < toAtMs; at += resolutionMs) edges.add(at);
+  const boundaries = [...rawEdges].sort((a, b) => a - b);
+  let segment = 0;
   const result: Slice[] = [];
   let active: Interval[] = [], start = fromAtMs;
   for (const end of [...edges].sort((a, b) => a - b)) {
@@ -99,8 +104,10 @@ export function slices({label, rows}: Example, signals: SignalBatch[]): Slice[] 
     const settled = estimates.some(row => !row.evidence.visual) ? true : raw === false ? false : undefined;
     // A filter checkpoint may split a scoring bin. It must not change which receipts the learner sees.
     const second = Math.floor(start / resolutionMs);
-    const bin = {fromAtMs: Math.max(fromAtMs, second * resolutionMs, ...original.map(row => row.fromAtMs)),
-      toAtMs: Math.min(toAtMs, (second + 1) * resolutionMs, ...original.map(row => row.toAtMs))};
+    // Even an interval that has just ended can separate this slice from a conflicting receipt.
+    while ((boundaries[segment + 1] ?? Infinity) <= start) segment++;
+    const bin = {fromAtMs: Math.max(boundaries[segment] ?? start, second * resolutionMs),
+      toAtMs: Math.min(boundaries[segment + 1] ?? end, (second + 1) * resolutionMs)};
     const input = raw === true ? features(original, [...(bySecond.get(second) ?? [])], bin) : {};
     const posture = new Set(estimates.filter(row => row.evidence.visual).map(row => row.posture));
     if (settled === true && posture.size === 1 && !estimates.some(row => row.evidence.ambiguousTargets)) input.visual = posture.has('sitting');

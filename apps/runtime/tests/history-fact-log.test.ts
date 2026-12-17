@@ -40,7 +40,10 @@ function dump(database: DatabaseSync, skip: readonly string[] = []): Record<stri
   const out: Record<string, unknown> = {
     schema: database.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name').all().map(row => ({...row})),
   };
-  for (const table of tables.filter(name => !skip.includes(name))) out[table] = database.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all().map(row => ({...row}));
+  for (const table of tables.filter(name => !skip.includes(name))) {
+    const order = table === 'core_history_signal_receipts' ? 'received_ms, seq' : 'rowid';
+    out[table] = database.prepare(`SELECT * FROM "${table}" ORDER BY ${order}`).all().map(row => ({...row}));
+  }
   return out;
 }
 

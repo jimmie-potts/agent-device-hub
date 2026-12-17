@@ -109,11 +109,14 @@ uncertain with its reservation kept, and resends nothing.
 
 ## History read indexes
 
-Prepare retained history in the stopped upgrade window. The five indexes cover
+Prepare retained history in the stopped upgrade window. Five indexes cover
 time, sequence with time, kind and source, and three session keys of at most
-128 bytes each. The core checks the actual definitions. A conflicting name
-or expression needs investigation. Never drop an index by hand to clear a
-refusal.
+128 bytes each. A sixth indexes Presence Pro readings by receipt time.
+It stores only distinct timestamp and history sequence pairs. Preparation
+loads the existing pairs and installs the insert trigger atomically.
+Normal startup checks the definitions. Investigate a missing half
+of the pair or a conflicting name or expression. Never drop an index by
+hand to clear a refusal.
 
 The [Mac batch](../../docs/bunny-container.md#prepare-history-before-activation)
 performs this step after backup. For a standalone runtime or a retained WSL
@@ -140,7 +143,10 @@ that table on first use.
 Account for the existing store and WAL and a separate verified stopped
 backup, including its own validation scratch. The preparation process
 checks remaining state space after backup. Allow 16 MiB plus 2 KiB per
-history row for new indexes and WAL. Allow 128 MiB plus 384 bytes per row
+history row for general indexes and WAL. When adding the receipt index,
+allow another 2 KiB per Presence Pro batch for up to 32 distinct receipt
+keys and their WAL. Use the total history row count as an upper bound
+when the batch count is unknown. Allow 128 MiB plus 384 bytes per row
 of available memory for the process and SQLite's in-memory sort. The
 dedicated worker samples memory before comparing the backup, since Linux
 charges the file cache from that read to the container. Leave
@@ -158,7 +164,7 @@ each occupied 1.35 GB before preparation. Sampling every 10 ms showed a
 peak of 4.72 GB including the core backup and WAL, with 2.01 GB extra for
 preparation. Peak resident memory in the worker was 439 MiB. No temporary
 mount use appeared in the samples. The prepared core restarted in 13 ms
-with the 10-second lag check active. These figures exclude unrelated
+with the 10-second lag check active. These measurements predate the receipt index and exclude unrelated
 module stores and client checks.
 
 ### Recover from a refusal

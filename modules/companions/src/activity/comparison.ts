@@ -38,18 +38,20 @@ function inputs(store: ActivityStore, period: Period, zone: string) {
     // Partial references still reserve every selected day they touch.
     assign('day/' + localDate(Math.max(period.fromAtMs, fromAtMs), zone), purpose);
     assign('day/' + localDate(Math.min(period.toAtMs, toAtMs) - 1, zone), purpose);
-    if (fromAtMs < period.fromAtMs || toAtMs > period.toAtMs) continue;
-    duration += toAtMs - fromAtMs;
-    if (duration > 8 * 3600000) fail('capacity');
-    if (fromAtMs < priorEnd) fail('revision-conflict');
-    priorEnd = toAtMs;
-    const rows = store.comparisonEvidence({fromAtMs, toAtMs}).filter(row => contributes(row, label));
+    const overlap = {fromAtMs: Math.max(period.fromAtMs, fromAtMs), toAtMs: Math.min(period.toAtMs, toAtMs)};
+    const rows = store.comparisonEvidence(overlap).filter(row => contributes(row, label));
     count += rows.length;
     if (count > 4096) fail('capacity');
     for (const row of rows) if (row.occupancy === 'occupied') {
       assign('visit/' + row.continuityId, purpose);
       visits.set(row.continuityId, purpose);
     }
+    // A clipped reference can still overlap a complete visit within this selection.
+    if (fromAtMs < period.fromAtMs || toAtMs > period.toAtMs) continue;
+    duration += toAtMs - fromAtMs;
+    if (duration > 8 * 3600000) fail('capacity');
+    if (fromAtMs < priorEnd) fail('revision-conflict');
+    priorEnd = toAtMs;
     examples.push({label, rows});
   }
   for (const row of store.comparisonExtensions([...visits.keys()], period)) {

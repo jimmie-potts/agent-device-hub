@@ -7,6 +7,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import {checkStateDirectory, freshModule, openModuleDatabase} from '../state.js';
 import {assertUnboundRuntimeOwnership, type RuntimeOwnership} from '../runtime-ownership.js';
 import {takeLock} from './lock.js';
+import {prepareReceipts, signalBatchCount} from './signal-receipts.js';
 import {hasHistory, HistoryPreparationRequired, missingHistoryIndexes} from './history-indexes.js';
 
 const MiB = 1024 ** 2;
@@ -19,9 +20,9 @@ function free(path: string): number {
 // Allow for both index pages and their WAL. Free space is sampled after
 // backup, with the current database, archive and any existing WAL still allocated.
 // See the synthetic upper-width measurements in UPGRADE.md.
-export function historyBudget(rows: number) {
+export function historyBudget(rows: number, signalBatches = 0) {
   return {
-    diskBytes: 16 * MiB + rows * 2048,
+    diskBytes: 16 * MiB + (rows + signalBatches) * 2048,
     memoryBytes: 128 * MiB + rows * 384,
     scratchBytes: 8 * MiB,
     estimatedSortSeconds: Math.ceil(rows / 150_000),
@@ -37,7 +38,7 @@ function prepare(db: DatabaseSync, folder: string, memoryBytes: number) {
   const missing = missingHistoryIndexes(db);
   if (missing.length === 0) return {built: 0, history: true};
   const rows = Number(db.prepare('SELECT count(*) AS n FROM core_history').get()?.n);
-  const budget = historyBudget(rows);
+  const budget = historyBudget(rows, missing.includes(prepareReceipts) ? signalBatchCount(db) : 0);
   // With SQLite temp_store=MEMORY, sort pages count against process memory.
   // Leave a separate reserve for the private temporary directory.
   if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(budget.diskBytes)

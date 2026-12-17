@@ -442,11 +442,11 @@ it('stopped preparation and startup add only the read indexes and empty span tab
     .map(table => [table, database.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row => ({...row}))]));
   const before = {schema: schema(), tables: tables()};
   database.close();
-  assert.equal((await prepareHistoryIndexes(root)).built, 5);
+  assert.equal((await prepareHistoryIndexes(root)).built, 6);
   database = openModuleDatabase(root, 'core');
   void new History(database, RULES);
   const added = ['core_history_filter', 'core_history_span', 'sqlite_autoindex_core_history_span_1', 'core_history_subject',
-    'core_history_session', 'core_history_data_session', 'core_history_time'];
+    'core_history_session', 'core_history_data_session', 'core_history_time', 'core_history_signal_receipts', 'core_history_index_signals'];
   assert.deepEqual(schema().filter(entry => !added.includes(entry.name)), before.schema);
   assert.deepEqual(schema().map(entry => entry.name).filter(name => added.includes(name)), added.sort());
   assert.deepEqual(tables(), before.tables);

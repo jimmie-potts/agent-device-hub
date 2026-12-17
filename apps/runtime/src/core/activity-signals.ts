@@ -3,6 +3,7 @@ import {MessageValidator, errorBody} from '@jimmie-potts/event-contracts/v2';
 import {PRESENCE_SOURCE, SIGNAL_SCHEMA, SIGNAL_TYPE, type SignalBatch} from '@jimmie-potts/event-contracts/v2/presence-data';
 import {registerPresenceFamilies} from '@jimmie-potts/presence-pro';
 import type {CoreModule} from './core.js';
+import {maxSignalBatches, ReceiptCapacity} from './signal-receipts.js';
 
 const limit = 500;
 /** Private, read-only handoff. Only validated Presence Pro receipts inside the selected windows can cross. */
@@ -18,14 +19,18 @@ export function activitySignals(page: CoreModule['history']['page']): ActivitySi
     const start = performance.now();
     if (windows.length > 64) return errorBody('capacity');
     if (windows.length === 0) return [];
-    // Commit time cannot bound receipt time. Scan the source once in descending
-    // sequence order and keep only permitted scalars. A timeout or capacity
-    // refusal discards the entire comparison, never just the end of a window.
+    // The index selects whole messages by receipt time. Filter individual
+    // readings again because a batch can straddle a window boundary.
     let beforeSeq: number | undefined;
     for (;;) {
       if (signal.aborted || performance.now() - start > 4000) return errorBody('unavailable');
-      const block = await page({source: PRESENCE_SOURCE, kind: 'occurrence', limit,
-        ...(beforeSeq === undefined ? {} : {beforeSeq})});
+      let block;
+      try {
+        block = await page({source: PRESENCE_SOURCE, kind: 'occurrence', limit, signalWindows: windows,
+          ...(beforeSeq === undefined ? {} : {beforeSeq})});
+      } catch (error) {
+        return errorBody(error instanceof ReceiptCapacity ? 'capacity' : 'unavailable');
+      }
       if ('error' in block) return errorBody(block.error.code);
       if (block.rows.length > limit) return errorBody('invalid-message');
       for (const row of block.rows) {
@@ -37,7 +42,7 @@ export function activitySignals(page: CoreModule['history']['page']): ActivitySi
         const readings = batch.readings.filter(({receivedAtMs}) =>
           windows.some(({fromAtMs, toAtMs}) => receivedAtMs >= fromAtMs && receivedAtMs < toAtMs));
         if (readings.length > 0) batches.push({...batch, readings});
-        if (batches.length > 8192) return errorBody('capacity');
+        if (batches.length > maxSignalBatches) return errorBody('capacity');
       }
       if (signal.aborted || performance.now() - start > 4000) return errorBody('unavailable');
       if (block.rows.length < limit) break;

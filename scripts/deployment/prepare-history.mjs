@@ -44,7 +44,7 @@ export async function runHistoryPreparation(run, {image, candidate, state, archi
   try {result = JSON.parse(response);} catch {throw refused();}
   if (result?.operation !== 'prepare-history' || result.status !== 'complete' || result.image !== image || result.candidate !== candidate
     || !/^[a-f0-9]{64}$/.test(result.manifestSha256 ?? '') || manifestSha256 !== undefined && result.manifestSha256 !== manifestSha256
-    || typeof result.history !== 'boolean' || !Number.isSafeInteger(result.built) || result.built < 0 || result.built > 5
+    || typeof result.history !== 'boolean' || !Number.isSafeInteger(result.built) || result.built < 0 || result.built > 6
     || !Number.isSafeInteger(result.durationMs) || result.durationMs < 0) throw refused();
   const {built, history, durationMs} = result;
   const receipt = {image, candidate, manifestSha256: result.manifestSha256, built, history, durationMs};

@@ -21,6 +21,7 @@
 // writes one gap row. The span table is never part of the log: `after` reads rows only, and rows are never updated.
 import {initializeHistoryIndexes} from './history-indexes.js';
 import {historyWindow} from './history-window.js';
+import type {ReceiptWindow} from './signal-receipts.js';
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync, StatementSync} from 'node:sqlite';
 import {compareDelivery, type ErrorDetail, type Message} from '@jimmie-potts/event-contracts/v2';
@@ -142,7 +143,8 @@ export const familyOf = (dataschema: string): string | undefined => {
 export const kept = (message: Pick<Message<unknown>, 'kind' | 'type'>): boolean =>
   ['state', 'removal', 'occurrence', 'outcome'].includes(message.kind) && message.type !== LIFECYCLE_TYPE && message.type !== DESKTOP_METADATA_TYPE && message.type !== VOLCANO_OBSERVATION_TYPE && message.type !== VOLCANO_STATUS_TYPE && message.type !== OUTCOME_RECORDED_TYPE;
 
-export type HistoryFilter = {fromAtMs?: number; toAtMs?: number; kind?: HistoryKind; source?: string; session?: string; limit?: number; beforeSeq?: number};
+// signalWindows is internal and intentionally absent from the gateway and tool schemas.
+export type HistoryFilter = {signalWindows?: readonly ReceiptWindow[]; fromAtMs?: number; toAtMs?: number; kind?: HistoryKind; source?: string; session?: string; limit?: number; beforeSeq?: number};
 export type HistoryRow = {seq: number; atMs: number; revision: number; kind: HistoryKind; source: string; messageId: string | null;
   type: string; subject: string; requestId: string | null; record: Record<string, unknown>};
 /**

@@ -3,8 +3,8 @@ import type {Area, Purpose} from './contract.js';
 import {groups, resolutionMs, slices, type Example, type Group, type Slice} from './features.js';
 
 export type {Example} from './features.js';
-export const settings = {model: 'bernoulli-v1', detail: 'within-second-change-v1', split: 'local-day-and-visit-v1', features: groups, resolutionMs,
-  smoothing: 1, prior: 'equal', threshold: .5, tie: 'unknown', score: 'episode-v1'} as const;
+export const settings = {model: 'bernoulli-v1', detail: 'continuous-second-change-v2', split: 'local-day-and-visit-v1', features: groups, resolutionMs,
+  smoothing: 1, prior: 'equal', threshold: .5, tie: 'unknown', score: 'episode-v2'} as const;
 type Outcome = 'stationary' | 'sitting';
 type Trial = {positive: boolean; purpose: Purpose; parts: Slice[]};
 type Prediction = (slice: Slice) => boolean | undefined;
@@ -91,16 +91,26 @@ function assess(area: Area, outcome: Outcome, trials: Trial[]): Result {
   const calibration = support(training, outcome), evaluation = support(held, outcome);
   const predict = fit(training, outcome, twoClasses(calibration));
   const raw = score(held, part => outcome === 'stationary' ? part.raw : undefined);
-  const rules = score(held, part => outcome === 'stationary' ? part.settled : part.features.visual);
-  const learned = score(held, predict());
+  const rule: Prediction = part => outcome === 'stationary' ? part.settled : part.features.visual;
+  const classify = predict();
+  const rules = score(held, rule);
+  const learned = score(held, classify);
+  // Abstaining on hard negatives must not look like fewer false positives.
+  const shared = counts();
+  let skippedRule = false;
+  for (const trial of held) for (const part of trial.parts) {
+    if (rule(part) === undefined) continue;
+    if (classify(part) === undefined) skippedRule = true;
+    else shared[trial.positive ? 'on' : 'off']++;
+  }
   const observedMs = Object.fromEntries(groups.map(group => [group, 0])) as Record<Group, number>;
   for (const trial of held) for (const part of trial.parts) for (const group of groups) {
     if (visible(part, outcome) && part.features[group] !== undefined) observedMs[group] += part.toAtMs - part.fromAtMs;
   }
   const without = Object.fromEntries(groups.map(group => [group, score(held, predict(group))])) as Record<Group, Scores>;
   let decision: Decision = 'insufficient-data';
-  if (twoClasses(calibration) && twoClasses(evaluation) && rules.coveredMs > 0 && learned.coveredMs > 0) {
-    decision = learned.durationErrorMs < rules.durationErrorMs && learned.coveredMs >= rules.coveredMs &&
+  if (twoClasses(calibration) && twoClasses(evaluation) && twoClasses(shared)) {
+    decision = !skippedRule && learned.durationErrorMs < rules.durationErrorMs && learned.coveredMs >= rules.coveredMs &&
       learned.falsePositives <= rules.falsePositives && learned.missed <= rules.missed &&
       learned.startErrorMs <= rules.startErrorMs && learned.endErrorMs <= rules.endErrorMs ? 'lower-error' : 'no-improvement';
   }

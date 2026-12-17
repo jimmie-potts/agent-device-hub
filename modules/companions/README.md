@@ -303,7 +303,8 @@ comparison uses standing. Unknown posture supplies neither class.
   alone. Each second of available evidence has equal weight, clipped at
   observation and coverage boundaries. Each class has equal prior weight
   and one added count per binary outcome. Missing or contradictory
-  features add no vote. Ties abstain.
+  features add no vote. A conflict splits a second. Its readings cannot
+  supply features to the intervals before or after it. Ties abstain.
 - `observedMs` reports available feature time during evaluation. Point,
   stock-zone and second-Pro support require actual evidence. PIR, static,
   tracking and mmWave use their reported states. Speed uses zero versus
@@ -319,8 +320,10 @@ comparison uses standing. Unknown posture supplies neither class.
   absolute offsets for matched windows only. Duration error sums the
   absolute difference per window, including misses. All times are in
   milliseconds. Check `unknownMs` and `coveredMs` alongside these errors.
-- `lower-error` requires lower duration error than the rules with no
-  worse misses, false positives, boundary errors or coverage. Otherwise
+- Both methods must make a prediction on shared evidence for each
+  held-out class. A learner that abstains where the rules made a
+  prediction cannot win. `lower-error` requires lower duration error with
+  no worse misses, false positives, boundary errors or coverage. Otherwise
   the result is `no-improvement` or `insufficient-data`. This score
   describes the selected examples. It sets no home accuracy threshold.
   The overall decision is `insufficient-data` when no outcome has enough
@@ -329,9 +332,9 @@ comparison uses standing. Unknown posture supplies neither class.
 The service handles one comparison at a time. A request covers at most
 32 elapsed days, 64 exact references, eight hours of eligible labels,
 4,096 overlapping evidence records and 8,192 matching signal batches.
-The runtime pages through the private source once, with a four-second
-read budget. It selects each reading by receipt time because a later
-commit can contain an earlier reading. An interrupted scan returns
+The runtime looks up the selected windows in the private receipt index
+with a four-second read budget. It checks individual reading times because
+a later commit can contain an earlier reading. An interrupted read returns
 `unavailable` without scoring a partial result. A capacity refusal calls
 for a smaller set of whole days. The read creates no model
 file, writes no history, never promotes a candidate and sends no command.

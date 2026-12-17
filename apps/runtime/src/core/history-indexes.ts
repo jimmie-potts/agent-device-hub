@@ -1,4 +1,5 @@
 import type {DatabaseSync} from 'node:sqlite';
+import {prepareReceipts, receiptTable, receiptTrigger} from './signal-receipts.js';
 
 // Keep these expressions identical on both sides of the SQLite planner. Old rows whose
 // record is malformed can still be indexed without decoding an unrelated page.
@@ -32,6 +33,10 @@ export function missingHistoryIndexes(db: DatabaseSync): string[] {
     if (row === undefined) missing.push(sql);
     else if (row.type !== 'index' || row.tbl_name !== 'core_history' || row.sql !== sql) throw new HistoryPreparationRequired();
   }
+  const table = lookup.get('core_history_signal_receipts'), trigger = lookup.get('core_history_index_signals');
+  if (table === undefined && trigger === undefined) missing.push(prepareReceipts);
+  else if (table?.type !== 'table' || table.sql !== receiptTable || trigger?.type !== 'trigger' ||
+    trigger.tbl_name !== 'core_history' || trigger.sql !== receiptTrigger) throw new HistoryPreparationRequired();
   return missing;
 }
 

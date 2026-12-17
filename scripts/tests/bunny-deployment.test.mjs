@@ -250,7 +250,20 @@ test('the deploy command reaches its entry point through a symlinked path',{skip
   }
 });
 
-for (const fault of ['lost reply', 'wrong backup', 'wrong image', 'moved writer', 'malformed']) {
+test('a stopped history worker can return all six prepared indexes', async t => {
+  const f = await fixture(t), run = f.run;
+  f.run = async args => {
+    const response = await run(args);
+    if (!args.includes('worker-prepare-history')) return response;
+    return JSON.stringify({...JSON.parse(response), built: 6, rows: 12,
+      budget: {diskBytes: 16_801_792, memoryBytes: 134_222_336, scratchBytes: 8_388_608, estimatedSortSeconds: 1}});
+  };
+  assert.equal((await f.deploy()).outcome, 'succeeded');
+  const record = JSON.parse(await readFile(join(f.root, 'synthetic.records', 'batch-synthetic.json'), 'utf8'));
+  assert.equal(record.historyPreparation.built, 6);
+});
+
+for (const fault of ['lost reply', 'wrong backup', 'wrong image', 'moved writer', 'malformed', 'too many indexes']) {
   test(`a history preparation fault holds the stopped instance before activation: ${fault}`, async t => {
     const f = await fixture(t);
     const run = f.run;
@@ -261,6 +274,8 @@ for (const fault of ['lost reply', 'wrong backup', 'wrong image', 'moved writer'
       if (fault === 'malformed') return '{}';
       if (fault === 'moved writer') f.info.State.Running = true;
       const result = JSON.parse(response);
+      if (fault === 'too many indexes') Object.assign(result, {built: 7, rows: 12,
+        budget: {diskBytes: 16_801_792, memoryBytes: 134_222_336, scratchBytes: 8_388_608, estimatedSortSeconds: 1}});
       if (fault === 'wrong backup') result.manifestSha256 = 'e'.repeat(64);
       if (fault === 'wrong image') result.image = oldImage;
       return JSON.stringify(result);

@@ -57,7 +57,7 @@ function setup(t: TestContext) {
 void test('identical days reproduce private scores, gaps, misses, boundary errors and each omitted feature', async t => {
   const {store, add, run, batches} = setup(t);
   add(example(a, true)); add(example(a + 5000, false));
-  add(example(b, true), 3000, 2500); add(example(b + 5000, false)); add(example(b + 10000, true), 0);
+  add(example(b, true), 3000, 2500); add(example(b + 5000, false), 3000, 500); add(example(b + 10000, true), 0);
   const revision = store.revision();
   const report = await run();
   assert.deepEqual(await run({...query, expected: report.fingerprint}), report);
@@ -72,7 +72,8 @@ void test('identical days reproduce private scores, gaps, misses, boundary error
   assert.equal(stationary.rules.missed, 1);
   assert.equal(stationary.rules.startErrorMs, 250);
   assert.equal(stationary.rules.endErrorMs, 250);
-  assert.equal(stationary.rules.durationErrorMs, 3500);
+  assert.equal(stationary.rules.durationErrorMs, 4000);
+  assert.equal(stationary.rules.falsePositives, 1);
   assert.equal(stationary.learned.unknownMs, 3000);
   assert.equal(stationary.learned.coveredMs, 6000);
   assert.equal(stationary.learned.falsePositives, 0);
@@ -147,7 +148,7 @@ void test('a stored filtered result can change on fixed evidence without changin
   const after = await run({...query, evidence: before.evidence});
   assert.notEqual(after.fingerprint, before.fingerprint);
   assert.equal(after.evidence, before.evidence);
-  assert.equal(after.results[0]?.decision, 'no-improvement');
+  assert.equal(after.results[0]?.decision, 'insufficient-data');
   assert.deepEqual(after.results[0]?.learned, before.results[0]?.learned);
   const first = batches[0]; assert.ok(first);
   first.dropped++;
@@ -284,4 +285,44 @@ void test('target detail groups qualify independently by slot, unit, freshness a
   const unavailable = (await run()).results[0]; assert.ok(unavailable);
   for (const key of ['angle', 'distance', 'resolution']) assert.equal((unavailable.observedMs as Record<string, number>)[key], 0);
   assert.equal(unavailable.learned.coveredMs, 0);
+});
+
+void test('a clipped label reserves visits inside the range without becoming an example', async t => {
+  for (const side of ['start', 'end']) {
+    const {add, run, store} = setup(t);
+    const start = side === 'start' ? a - 1000 : b + day - 1000;
+    add(example(start, side === 'start'), 0);
+    add(example(side === 'start' ? b : a, false), 0);
+    store.save(visit('shared', a, b + day));
+    await assert.rejects(run(), /revision-conflict/, side);
+  }
+});
+
+void test('a receipt during a raw disagreement cannot leak to either side of that disagreement', async t => {
+  const {add, batches, run, store} = setup(t);
+  add(example(b, true), 1000);
+  store.save({...visit('gap', b + 200, b + 800), occupancy: 'vacant'});
+  const batch = batches[0]; assert.ok(batch);
+  batch.readings = [{channel: 'pir', value: true, unit: 'binary', receivedAtMs: b + 500, status: 'reported', possiblyCached: false},
+    ...[500, 600].map(offset => ({channel: 'target-1-distance', value: offset, unit: 'mm' as const,
+      receivedAtMs: b + offset, status: 'reported' as const, possiblyCached: false}))];
+  const result = (await run()).results[0]; assert.ok(result);
+  assert.equal(result.observedMs.pir, 0);
+  assert.equal(result.observedMs.distance, 0);
+  const first = batch.readings[0]; assert.ok(first);
+  first.receivedAtMs = b + 100;
+  assert.equal((await run()).results[0]?.observedMs.pir, 200);
+});
+
+void test('a learner abstaining on one class cannot beat rules covering disjoint evidence', async t => {
+  for (const mode of ['no-negative', 'disjoint', 'partial']) {
+    const {add, batches, run, store} = setup(t);
+    add(example(a, true)); add(example(a + 5000, false));
+    add(example(b, true)); add(example(b + 5000, false));
+    store.save(visit('negative-only', b + 5000, b + 6000, true));
+    if (mode !== 'no-negative') store.save(visit('positive-too', b, b + 1000, true));
+    for (const batch of batches) if (batch.receivedAtMs >= b + 5000 &&
+      (mode === 'no-negative' || batch.receivedAtMs < b + 6000 || mode === 'partial' && batch.receivedAtMs > b + 6000)) batch.dropped++;
+    assert.equal((await run()).results[0]?.decision, 'insufficient-data', mode);
+  }
 });
