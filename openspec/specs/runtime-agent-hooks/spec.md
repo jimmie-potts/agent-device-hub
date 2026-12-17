@@ -343,6 +343,13 @@ An explicit Mac launch SHALL keep the official terminal UI and its native app se
 - **WHEN** startup fails before the terminal launches or the selected terminal exits
 - **THEN** the launcher removes its temporary listeners and stops its own server. A cancelled startup cannot launch another CLI, including during cleanup. The launcher never replays a session
 
+#### Scenario: Redirected streams and failed launches
+
+- **WHEN** the caller supplies delayed input or pauses while reading redirected output
+- **THEN** the selected CLI retains its blocking streams, literal arguments and native exit behavior
+- **WHEN** the selected command cannot start
+- **THEN** the launcher exits 127 with a fixed error, without disclosing paths or arguments or running plain text as a shell script
+
 #### Scenario: A blocked read outlives the terminal
 
 - **WHEN** the terminal exits while the observer is still waiting on the producer or its receipt

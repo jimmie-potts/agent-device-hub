@@ -82,8 +82,14 @@ node /reviewed/release/apps/runtime/bin/codex-with-cli.mjs /opt/homebrew/bin/cod
 | Launch | Coverage |
 | --- | --- |
 | Terminal on both stdin and stdout, Codex 0.163.0, no arguments or only `--no-alt-screen` | The launcher starts a private server from the same executable and connects the official terminal through its [Unix transport](https://developers.openai.com/codex/app-server). The observer checks the terminal's initialization, the matching successful server reply and support for resolution notifications. |
-| `exec`, `exec --ephemeral`, a prompt argument, other options, redirected input or output, a script, another binary format or a different version | The launcher passes the original arguments and streams to Codex. Ordinary hooks remain available. |
+| `exec`, `exec --ephemeral`, a prompt argument, other options, redirected input or output, an executable script, a universal Mac binary or a different version | The launcher passes the original arguments and streams to Codex. Ordinary hooks remain available. |
 | Direct `codex`, including a nested CLI | Native behavior and existing hooks. The observer attaches to no running client. |
+
+Native fallback inherits stdin, stdout and stderr. It passes each argument
+literally and preserves blocking pipes, termination signals and exit status.
+Choose a readable executable. A script needs an explicit interpreter line.
+If the command cannot start, the launcher exits 127 with a fixed message
+that contains no path or arguments.
 
 The selected terminal uses the same request matching, publication and hook
 handoff as [Desktop](#observed-desktop-approvals). Only the selected server
