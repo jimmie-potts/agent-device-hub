@@ -26,7 +26,7 @@ function setup(areas = config, options: {
     (period, zones) => store.vacancies(period, zones));
   let sequence = 0;
   let previous: PresenceObservation[] = [];
-  const frame = (at: number, xs = [.6], calibration = 3, map = plan) => {
+  const frame = (at: number, xs = [.6], calibration = 3, map = plan, now = at) => {
     const receivedAtMs = known(at);
     sequence++;
     const sensors = xs.map((x, index): PresenceObservation => {
@@ -45,18 +45,18 @@ function setup(areas = config, options: {
           xReceivedAtMs: receivedAtMs, yReceivedAtMs: receivedAtMs}, calibrationRevision: known(calibration), apartmentMeters: known({x, z: .5})}]};
       options.adjust?.(batch, sensor);
       if (options.projectionFirst === at || options.projectionFirst === 'always') {
-        estimates.update(map, [sensor], observations(areas, map, [sensor], at, 0, new Map()).at(at), at);
+        estimates.update(map, [sensor], observations(areas, map, [sensor], now, 0, new Map()).at(now), now);
       }
-      if (options.dropAt !== at) estimates.receive(batch, at);
+      if (options.dropAt !== at) estimates.receive(batch, now);
       if (previous.length > 0 && options.first === index) {
         const interim = [...previous]; interim[index] = sensor;
-        estimates.update(map, interim, observations(areas, map, interim, at, 0, new Map()).at(at), at);
+        estimates.update(map, interim, observations(areas, map, interim, now, 0, new Map()).at(now), now);
       }
       return sensor;
     });
     if (options.skipProjectionAt === at) return;
     previous = sensors;
-    estimates.update(map, sensors, observations(areas, map, sensors, at, 0, new Map()).at(at), at);
+    estimates.update(map, sensors, observations(areas, map, sensors, now, 0, new Map()).at(now), now);
   };
   const project = (at: number, extra: PresenceObservation[]) => {
     const sensors = [...previous, ...extra];
@@ -892,45 +892,64 @@ void test('edits and a short transit reset movement evidence without granting a 
   }
 });
 
+function stockWalk(withdraw: number, edit: boolean, projectionFirst?: 'always') {
+  const stamp = edit ? 56900 : 57000;
+  const map: ApartmentZonesRecord = {...plan, zones: [
+    {id: 'left', roomId: 'studio', name: 'Sink', start: [0, 0], end: [1, 1]},
+    {id: 'right', roomId: 'studio', name: 'Counter', start: [1, 0], end: [2, 1]}]};
+  const {frame, estimates, store, db} = setup({singleOccupant: true, areas: [
+    {area: 'kitchen', zoneId: 'left', workArea: 'sink', reports: [{sensorId: 'east', zoneId: 'sink'}]},
+    {area: 'kitchen', zoneId: 'right', workArea: 'preparation', reports: []},
+  ]}, {...(projectionFirst !== undefined ? {projectionFirst} : {}), adjust(batch, sensor) {
+    const at = batch.receivedAtMs;
+    const present = at >= 57000 && at < withdraw;
+    sensor.zones = [{id: 'sink', roomId: 'studio', value: present ? 'occupied' : 'unknown', receivedAtMs: known(present ? stamp : at)}];
+    const flag = {channel: 'zone-sink', unit: 'binary' as const, receivedAtMs: at, possiblyCached: false};
+    if (at === 57000) {
+      batch.receivedAtMs = stamp;
+      batch.readings.unshift({...flag, receivedAtMs: stamp, status: 'reported', value: true});
+    }
+    if (at === withdraw) batch.readings.push({...flag, status: 'missing'});
+  }});
+  const advance = (start: number, seconds: number) => {
+    for (let i = 0; i < seconds; i++) frame(start + i * 1000, [Math.floor(i / 8) % 2 === 0 ? .5 : 1.5], 3, map);
+  };
+  advance(1000, 56);
+  const before = estimates.kitchenOpportunity(56000); assert.ok(before);
+  if (edit) {
+    const active = store.document(read, 'UTC', false).intervals.at(-1); assert.ok(active);
+    const {id, revision: expectedRevision, fromAtMs, toAtMs} = active;
+    store.edit({action: 'correct', id, expectedRevision, replacement:
+      {fromAtMs, toAtMs, occupancy: 'occupied', posture: 'standing', association: 'anonymous'}}, 56950);
+    estimates.edited(active.id, 56950);
+  }
+  frame(57000, [.5], 3, map);
+  return {before, db, estimates, advance, frame, map};
+}
+
 void test('a corroborating stock report cannot grant another opener on the same kitchen track', () => {
   for (const withdraw of [58000, 59000, 59499, 59500, 60000, 60499, 60500, 61000, 63000]) for (const edit of [true, false]) for (const projectionFirst of [undefined, 'always'] as const) {
-    const stamp = edit ? 56900 : 57000;
-    const map: ApartmentZonesRecord = {...plan, zones: [
-      {id: 'left', roomId: 'studio', name: 'Sink', start: [0, 0], end: [1, 1]},
-      {id: 'right', roomId: 'studio', name: 'Counter', start: [1, 0], end: [2, 1]}]};
-    const {frame, estimates, store, db} = setup({singleOccupant: true, areas: [
-      {area: 'kitchen', zoneId: 'left', workArea: 'sink', reports: [{sensorId: 'east', zoneId: 'sink'}]},
-      {area: 'kitchen', zoneId: 'right', workArea: 'preparation', reports: []},
-    ]}, {...(projectionFirst !== undefined ? {projectionFirst} : {}), adjust(batch, sensor) {
-      const at = batch.receivedAtMs;
-      const present = at >= 57000 && at < withdraw;
-      sensor.zones = [{id: 'sink', roomId: 'studio', value: present ? 'occupied' : 'unknown', receivedAtMs: known(present ? stamp : at)}];
-      const flag = {channel: 'zone-sink', unit: 'binary' as const, receivedAtMs: at, possiblyCached: false};
-      if (at === 57000) {
-        batch.receivedAtMs = stamp;
-        batch.readings.unshift({...flag, receivedAtMs: stamp, status: 'reported', value: true});
-      }
-      if (at === withdraw) batch.readings.push({...flag, status: 'missing'});
-    }});
-    const advance = (start: number, seconds: number) => {
-      for (let i = 0; i < seconds; i++) frame(start + i * 1000, [Math.floor(i / 8) % 2 === 0 ? .5 : 1.5], 3, map);
-    };
-    advance(1000, 56);
-    const before = estimates.kitchenOpportunity(56000); assert.ok(before);
-    if (edit) {
-      const active = store.document(read, 'UTC', false).intervals.at(-1); assert.ok(active);
-      const {id, revision: expectedRevision, fromAtMs, toAtMs} = active;
-      store.edit({action: 'correct', id, expectedRevision, replacement:
-        {fromAtMs, toAtMs, occupancy: 'occupied', posture: 'standing', association: 'anonymous'}}, 56950);
-      estimates.edited(active.id, 56950);
-    }
-    frame(57000, [.5], 3, map);
+    const {before, db, estimates, advance, frame, map} = stockWalk(withdraw, edit, projectionFirst);
     if (withdraw > 58000) frame(58000, [.5], 3, map);
     if (withdraw > 60500) for (let at = 59000; at < withdraw; at += 1000) frame(at, [.5], 3, map);
     assert.equal(estimates.kitchenOpportunity(withdraw), undefined);
     advance(withdraw, 40);
     const after = estimates.kitchenOpportunity(withdraw + 39000); assert.ok(after);
     assert.equal(after.visitId === before.visitId, withdraw !== 60500, JSON.stringify({withdraw, edit, projectionFirst}));
+    db.close();
+  }
+});
+
+void test('the delivery time of disagreeing stock cannot break a continuous kitchen track', () => {
+  for (const delivered of [58700, 58701, 58800]) for (const projection of [undefined, 'always'] as const) {
+    const {before, db, estimates, advance, frame, map} = stockWalk(58700, false, projection);
+    frame(58300, [.5], 3, map, delivered);
+    frame(58700, [.5], 3, map, 58900);
+    assert.equal(estimates.kitchenOpportunity(58900), undefined);
+    advance(60800, 40);
+    const after = estimates.kitchenOpportunity(99800);
+    assert.ok(after && after.fromAtMs >= 58700);
+    assert.equal(after.visitId, before.visitId, JSON.stringify({delivered, projection}));
     db.close();
   }
 });

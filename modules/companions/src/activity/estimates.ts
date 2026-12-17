@@ -79,8 +79,9 @@ export class ZoneEstimates {
     const points = support.evidence.sources.filter(source => source.channel.startsWith('target-'));
     if (points.length === 0 || support.evidence.ambiguousTargets) return;
     const at = Math.min(...points.map(point => point.receivedAtMs));
-    if (at < (this.#earliestStart.get(zone.id) ?? 0) || this.#signals.contested(points, at) ||
-      this.#signals.vacancy(support.bindings, at, now)) return;
+    // A stock conflict or an edit can advance the measurement cutoff past a
+    // delayed point. Neither changes when the person was last tracked.
+    if (this.#signals.contested(points, at) || this.#signals.vacancy(support.bindings, at, now)) return;
     const matches: Match[] = [];
     for (const point of points) {
       const sensor = sensors.find(item => item.sensorId === point.sensorId);
