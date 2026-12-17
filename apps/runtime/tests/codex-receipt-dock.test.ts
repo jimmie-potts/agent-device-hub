@@ -132,7 +132,73 @@ void test('the Mac role filter returns only a unique execution helper under the 
     assert.equal(isDesktopExecutionHelper(parent, pid, executable.replace('[1]+', '1')), false);
     await run(valid, () => assert.equal(isDesktopExecutionHelper(parent, pid, executable), false));
   });
+  const delegated = ['--config', 'session=example', ...valid];
+  await run(delegated, pid => {
+    assert.equal(isDesktopExecutionHelper(parent, pid, executable), false);
+    assert.equal(isDesktopExecutionHelper(parent, pid, executable, 'delegated'),
+      existsSync('/Library/Developer/CommandLineTools/usr/bin/python3'));
+  });
+  for (const args of [valid, [delegated.join(' ')], ['--config', 'one field', ...valid], [...delegated, 'unexpected']]) {
+    await run(args, pid => assert.equal(isDesktopExecutionHelper(parent, pid, executable, 'delegated'), false));
+  }
   for (const args of [[valid.join(' ')], ['app-server', ...flags], ['app-server', ...valid], [...valid, 'extra'], [...valid.slice(0, -1), 'app-server']]) {
     await run(args, pid => assert.equal(isDesktopExecutionHelper(parent, pid, executable), false));
+  }
+});
+
+const framework = bundle + '/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.108/Helpers/';
+const helper = '200 181 S ' + framework + 'Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)';
+const pair = [app, helper, '201 200 S BunnyObserving', '202 201 S ' + binary,
+  '203 200 S BunnyObserving', '204 203 S ' + bundle + '/Contents/Resources/codex-cli/bin/../CodexCLI.app/Contents/MacOS/codex'];
+
+void test('Desktop can host two initialized connections under one bundled helper', () => {
+  const other = helper.replace('200 181', '205 181');
+  assert.equal(coverage(...pair, other), 'observing');
+  assert.equal(coverage(...pair.map(row => row.replace('201 200 S BunnyObserving', '201 200 S BunnyPublished'))), 'observing');
+  assert.equal(coverage(...pair.map(row => row.replace('BunnyObserving', 'BunnyPublished')).reverse()), 'published');
+});
+
+const replaceRow = (index: number, value: string) => pair.map((row, i) => i === index ? value : row);
+
+void test('partial, mixed and competing helper connections stay degraded', () => {
+  for (const [index, row] of pair.entries()) {
+    assert.equal(coverage(...pair.filter((_, i) => i !== index)), 'degraded');
+    for (const state of ['T', 'Z', '?']) {
+      assert.equal(coverage(...replaceRow(index, row.replace(' S ', ' ' + state + ' '))), 'degraded');
+    }
+  }
+  for (const changed of [
+    helper.replace('Aperitif', 'Aperitif Renderer'), helper.replace('159.0', 'other'),
+    helper.replace(bundle, bundle + '-copy'), helper + '-unknown',
+  ]) assert.equal(coverage(...replaceRow(1, changed)), 'degraded');
+  for (const name of ['BunnyDegraded', 'BunnyPublish', 'node']) {
+    assert.equal(coverage(...replaceRow(4, '203 200 S ' + name)), 'degraded');
+  }
+  const other = helper.replace('200 181', '205 181');
+  assert.equal(coverage(...replaceRow(4, '203 205 S BunnyObserving'), other), 'degraded');
+  assert.equal(coverage(...replaceRow(5, '204 201 S ' + binary)), 'degraded');
+  assert.equal(coverage(...replaceRow(5, '202 203 S ' + binary)), 'degraded');
+  for (const extra of [
+    [observed, child], [observed], ['207 181 S ' + native], ['207 200 S ' + native],
+    ['207 203 S ' + native], ['207 200 S BunnyObserving', '208 207 S ' + binary],
+    [other, '206 205 S node', '207 206 S ' + native],
+  ]) assert.equal(coverage(...pair, ...extra), 'degraded');
+  assert.equal(coverage(app, observed, child, helper, '207 200 S node', '208 207 S ' + native), 'degraded');
+});
+
+void test('the paired layout admits one separately verified execution delegate under Desktop', () => {
+  const delegate = '205 181 S node';
+  const exec = '206 205 S ' + binary;
+  const result = desktopCoverage([...pair, delegate, exec].join('\n'), application, native, (...args) => {
+    assert.deepEqual(args, ['205', '206', binary, 'delegated']);
+    return true;
+  });
+  assert.equal(result, 'observing');
+  assert.equal(coverage(...pair, delegate, exec), 'degraded');
+  assert.equal(desktopCoverage([...pair, delegate, exec].join('\n'), application, native, () => false), 'degraded');
+  for (const extra of [[delegate, exec, '207 205 S ' + native], [delegate.replace(' S ', ' T '), exec],
+    [delegate, exec.replace(' S ', ' Z ')], [delegate + '-other', exec], ['206 181 S ' + binary]]) {
+    assert.equal(desktopCoverage([...pair, ...extra].join('\n'), application, native,
+      () => assert.fail('unexpected process lookup')), 'degraded');
   }
 });

@@ -285,25 +285,31 @@ received no request (`not-requested`). If the bundle or its executable
 is missing, `--dock` reports `unavailable` and `degraded`, exits nonzero
 and makes no activation attempt. Check `coverage` separately.
 
-- `observing` means the selected app has one observer reporting initialization
-  and enrollment with one live bundled server.
-- `published` means that observer also reports SDK acceptance. It gives no
-  assurance about a specific event, read receipt or physical display.
-- `degraded` means the connection could not be confirmed. Examples include
-  an ordinary launch, startup still in progress, missing enrollment, failed
-  publication, a suspended app, observer or server, or a second possible
-  app server under the same app.
+- `observing` means each expected connection has an initialized, enrolled
+  observer with its own running bundled server.
+- `published` means every such observer also reports SDK acceptance. A mix
+  of initialized and published connections still reads `observing`. Neither
+  result verifies a specific event, read receipt or physical display.
+- `degraded` means the check could not confirm every connection. Examples
+  include an ordinary launch, incomplete startup, missing enrollment,
+  failed publication, a suspended process or a competing server.
 
-Desktop can start an execution helper (`exec-server`) directly alongside
-the observed `app-server`. Both use the same executable. If the active
-observer has exactly one running server and Desktop has one extra direct
-candidate, the launcher asks macOS `pgrep` to match the helper’s full
-launch form under that parent. The only match must be that candidate.
-A positional argument containing the same words can look identical to
-`pgrep`, so the launcher also checks the process’s argument count.
+The launcher recognizes one observer directly under Desktop or two under
+the same bundled Codex (Aperitif) framework helper. The paired layout needs
+both connections. A partial pair, a different helper or a mix of layouts
+leaves coverage degraded.
 
-For this two-process layout, the Mac needs the Python executable in
-`/Library/Developer/CommandLineTools/usr/bin`. The isolated helper asks
+Desktop can also run an execution helper (`exec-server`) from the same
+executable as the observed `app-server`. In the direct layout, Desktop
+runs it with one configuration pair. In the paired layout, a separate
+Node child of Desktop runs it with two pairs. The launcher asks macOS
+`pgrep` to match the full launch form under the expected parent. The
+only match must be the extra candidate. A positional argument can look
+identical to `pgrep`, so the launcher also checks for ten or twelve
+arguments respectively, counting the executable.
+
+When the execution helper is present, the Mac needs the Python executable
+in `/Library/Developer/CommandLineTools/usr/bin`. The isolated helper asks
 [Darwin](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sysctl.c#L1286-L1295)
 only for the count and one padding byte. It returns an exit status.
 Neither check gives the launcher argument text. Missing tools, different

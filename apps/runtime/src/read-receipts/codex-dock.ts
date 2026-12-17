@@ -6,16 +6,20 @@ import {setTimeout as wait} from 'node:timers/promises';
 type Coverage = 'observing' | 'published' | 'degraded';
 type Process = {pid: string; parent: string; name: string; active: boolean};
 
-type ExecutionProbe = (parent: string, candidate: string, executable: string) => boolean;
+type Layout = 'direct' | 'delegated';
+type ExecutionProbe = (parent: string, candidate: string, executable: string, layout: Layout) => boolean;
 
-// Desktop also runs a direct exec-server from the same executable. Only the OS
+// Desktop also runs an exec-server from the same executable. Only the OS
 // matches its complete launch form. Never request argument text or pass values
 // from configuration to the launcher. A different layout stays ambiguous.
-export function isDesktopExecutionHelper(parent: string, candidate: string, executable: string): boolean {
+export function isDesktopExecutionHelper(parent: string, candidate: string, executable: string,
+  layout: Layout = 'direct'): boolean {
   const literal = executable.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  // pgrep matches flattened arguments. Require a single config field, the
+  // pgrep matches flattened arguments. Require the exact configuration pairs, the
   // known flag sequence, a remote URL and an ID longer than "app-server".
-  const pattern = '^' + literal + ' (-c|--config) [^[:space:]=]+=[^[:space:]]* exec-server' +
+  const pairs = layout === 'direct' ? 1 : 2;
+  const config = ' (-c|--config) [^[:space:]=]+=[^[:space:]]*';
+  const pattern = '^' + literal + config.repeat(pairs) + ' exec-server' +
     ' --concurrent-requests [1-9][0-9]* --remote [[:alpha:]][[:alnum:]+.-]*://[^[:space:]]+' +
     ' --environment-id [[:alnum:]_-]{11,}$';
   const result = spawnSync('/usr/bin/pgrep', ['-P', parent, '-f', '-x', pattern],
@@ -24,9 +28,20 @@ export function isDesktopExecutionHelper(parent: string, candidate: string, exec
   // A positional prompt can contain the entire apparent command. Check the
   // kernel's count separately. Avoid Apple's tool-install prompt if absent.
   const check = fileURLToPath(new URL('../../../bin/codex-execution-argc.py', import.meta.url));
-  const count = spawnSync('/Library/Developer/CommandLineTools/usr/bin/python3', ['-I', '-B', '-S', check, candidate],
+  const count = spawnSync('/Library/Developer/CommandLineTools/usr/bin/python3', ['-I', '-B', '-S', check, candidate, String(8 + 2 * pairs)],
     {timeout: 750, env: {}, stdio: 'ignore'});
   return count.status === 0 && !count.error;
+}
+
+function isFrameworkHelper(name: string, application: string): boolean {
+  const prefix = join(dirname(application), '../Frameworks/Codex Framework.framework/Versions/');
+  return name.startsWith(prefix) &&
+    /^(?:[0-9]+\.){3}[0-9]+\/Helpers\/Codex \(Aperitif\)\.app\/Contents\/MacOS\/Codex \(Aperitif\)$/u.test(name.slice(prefix.length));
+}
+
+function childrenOf(rows: Process[], parents: Process[]): Process[] {
+  const pids = new Set(parents.map(row => row.pid));
+  return rows.filter(row => pids.has(row.parent));
 }
 
 /** Only advisory. The observer owns its title. No title or process identity authorizes a lifecycle event. */
@@ -44,28 +59,44 @@ export function desktopCoverage(table: string, application: string, native: stri
   const apps = rows.filter(row => row.name === application);
   const [app] = apps;
   if (!app || !app.active || apps.length !== 1) return 'degraded';
-  const direct = rows.filter(row => row.parent === app.pid);
-  const observers = direct.filter(row => row.name.startsWith('Bunny'));
-  const [observer] = observers;
-  if (!observer || !observer.active || observers.length !== 1) return 'degraded';
-  // The bundled bin/codex shim execs CodexCLI.app. A direct native server can also indicate a bypass.
-  // On macOS ps can preserve the shim's literal bin/.. spelling. Match only that exact alternative.
+  // Inspect both launch layouts even when one looks healthy. A server under
+  // an untitled sibling can bypass observation at either depth.
+  const direct = childrenOf(rows, [app]);
+  const nested = childrenOf(rows, direct);
+  const descendants = [...direct, ...nested, ...childrenOf(rows, nested)];
+  // Overlapping process identities cannot prove distinct connections.
+  if (new Set([app.pid, ...descendants.map(row => row.pid)]).size !== descendants.length + 1) return 'degraded';
+  const observers = descendants.filter(row => row.name.startsWith('Bunny'));
+  const [first, second] = observers;
+  if (!first || observers.length > 2 || observers.some(row =>
+    !row.active || (row.name !== 'BunnyObserving' && row.name !== 'BunnyPublished'))) return 'degraded';
+
+  if (second) {
+    // The newer app hosts both stdio connections in the same framework helper.
+    const host = direct.find(row => row.pid === first.parent);
+    if (host?.active !== true || !isFrameworkHelper(host.name, application) ||
+      second.parent !== host.pid) return 'degraded';
+  } else if (first.parent !== app.pid) return 'degraded';
+
+  // macOS can preserve the shim's literal bin/.. spelling.
   const relative = '../CodexCLI.app/Contents/MacOS/codex';
   const bin = dirname(native);
   const executables = new Set([native, join(bin, relative), bin + '/' + relative]);
-  const isNative = (row: Process) => executables.has(row.name);
-  // Even a sibling without an observer title can own a competing connection.
-  const parents = new Set([app.pid, ...direct.map(row => row.pid)]);
-  const servers = rows.filter(row => parents.has(row.parent) && isNative(row));
-  const owned = servers.filter(row => row.parent === observer.pid);
-  if (owned.length !== 1 || owned[0]?.active !== true) return 'degraded';
-  if (servers.length > 1) {
-    const extra = servers.find(row => row.parent === app.pid);
-    if (servers.length !== 2 || extra?.active !== true || checkHelper?.(app.pid, extra.pid, extra.name) !== true) return 'degraded';
+  const servers = descendants.filter(row => executables.has(row.name));
+  for (const observer of observers) {
+    const owned = servers.filter(row => row.parent === observer.pid);
+    if (owned.length !== 1 || owned[0]?.active !== true) return 'degraded';
   }
-  if (observer.name === 'BunnyObserving') return 'observing';
-  if (observer.name === 'BunnyPublished') return 'published';
-  return 'degraded';
+  if (servers.length !== observers.length) {
+    const extra = servers.find(row => row.parent !== first.pid && row.parent !== second?.pid);
+    if (extra?.active !== true || servers.length !== observers.length + 1) return 'degraded';
+    if (second) {
+      const delegate = direct.find(row => row.pid === extra.parent);
+      if (delegate?.active !== true || delegate.name !== 'node') return 'degraded';
+    } else if (extra.parent !== app.pid) return 'degraded';
+    if (checkHelper?.(extra.parent, extra.pid, extra.name, second ? 'delegated' : 'direct') !== true) return 'degraded';
+  }
+  return observers.every(row => row.name === 'BunnyPublished') ? 'published' : 'observing';
 }
 
 export type DesktopLaunch = {
