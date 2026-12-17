@@ -40,9 +40,10 @@ it('only the converted Codex feed can publish a continuation through the gateway
   const token = randomBytes(32).toString('base64url');
   const files = await edgeConfig(context, [{source, token, scopes: ['ingest']}]);
   const {runtime, logs} = await run(context, {modules: [createCoreModule()], configFile: files.config, edge: {schemas: {}}});
-  const send = async (id: LifecycleObservation['identity']) => {
-    const {key, draft} = lifecycleMessage(lifecycleOf(continuation(1), Date.now(), {identity: id, turn: 'next', parent: unknown}));
-    assert.equal(draft.dataschema, 'https://bunny.invalid/events/lifecycle/2.6');
+  const send = async (id: LifecycleObservation['identity'], resume = false) => {
+    const at = Date.now();
+    const {key, draft} = lifecycleMessage(lifecycleOf(resume ? fresh(at) : continuation(1), at, {identity: id, turn: 'next', parent: unknown}));
+    assert.equal(draft.dataschema, 'https://bunny.invalid/events/lifecycle/' + (resume ? '2.7' : '2.6'));
     const message = prepareMessage(source, draft);
     const result = await publishOnce({url: runtime.url, source, token, timeoutMs: 3000}, key, message);
     return {result, message};
@@ -53,6 +54,12 @@ it('only the converted Codex feed can publish a continuation through the gateway
   assert.equal(own.result.status, 'published');
   await waitFor(() => logs.some(log => log.attributes['bunny.message.id'] === own.message.id && log.attributes['bunny.outcome'] === 'stale'),
     5000, 'the authenticated continuation has no predecessor');
+  const refused = await send({...identity, sourceId: 'other'}, true);
+  assert.equal(refused.result.status === 'rejected' && refused.result.error.error.code, 'forbidden');
+  const resumed = await send(identity, true);
+  assert.equal(resumed.result.status, 'published');
+  await waitFor(() => logs.some(log => log.attributes['bunny.message.id'] === resumed.message.id && log.attributes['bunny.outcome'] === 'accepted'),
+    5000, 'the authenticated fresh resume reached the core');
 });
 
 it('a continuation needs a completed predecessor in this generation and cannot replace a newer prompt', async context => {
@@ -314,4 +321,78 @@ it('at the guard limit no delayed start can evict an earlier interruption or hid
   await take(w, turnStarted, 'real');
   await take(w, turnEnded, 'real');
   assert.equal(await take(w, continuation(gen, 'real'), 'fresh'), 'applied');
+});
+
+function fresh(startedAtMs: number, kind: 'turn-started' | 'turn-ended' | 'turn-interrupted' = 'turn-started'): LifecycleEvent {
+  return {kind, resume: {startedAtMs}};
+}
+
+it('fresh work survives either SessionStart order, including a missing hook after an earlier generation ended', async context => {
+  for (const order of ['before', 'after', 'missing']) {
+    const w = await World.open(context);
+    const gen = await finish(w);
+    await take(w, runtimeEnded);
+    assert.equal(w.store.records().length, 0);
+    if (order === 'before') await take(w, {kind: 'session-started'}, 'resume');
+    const start = w.clock.now() + 1;
+    assert.equal(await take(w, fresh(start), 'resume'), 'applied');
+    if (order === 'after') await take(w, {kind: 'session-started'}, 'resume');
+    const current = record(w);
+    assert.ok(current.generation > gen);
+    assert.deepEqual(current.turn, {status: 'known', id: 'resume'});
+    assert.equal(current.work.state, 'active');
+    assert.equal(await take(w, fresh(start), 'resume', {observedAtMs: start}), 'stale');
+    await take(w, approvalPrompt('legitimate'), 'resume');
+    assert.equal(await take(w, fresh(start + 1, 'turn-ended'), 'resume'), 'stale');
+    assert.equal(await take(w, fresh(start, 'turn-ended'), 'other'), 'stale');
+    assert.equal(await take(w, fresh(start, 'turn-ended'), 'resume'), 'applied');
+    assert.equal(record(w).work.state, 'idle');
+    assert.equal(record(w).attention.items.length, 1);
+    assert.equal(record(w).outcome.notices.length, 1);
+    await take(w, turnEnded, 'resume');
+    assert.equal(record(w).outcome.notices.length, 1);
+    await take(w, runtimeEnded, 'resume');
+    assert.equal(await take(w, fresh(start), 'resume', {observedAtMs: start}), 'stale');
+    assert.equal(w.store.records().length, 0);
+  }
+});
+
+it('a fresh resume can never switch selected work, replace a finish, or end an ordinary prompt', async context => {
+  const w = await World.open(context);
+  await take(w, turnStarted);
+  const before = record(w), t = w.clock.now() + 1;
+  assert.equal(await take(w, fresh(t), 'other'), 'stale');
+  assert.equal(await take(w, fresh(t, 'turn-ended')), 'stale');
+  assert.deepEqual(record(w), before);
+  await take(w, turnEnded);
+  assert.equal(await take(w, fresh(w.clock.now() + 1), 'other'), 'stale');
+  await take(w, runtimeEnded);
+  await take(w, {kind:'session-started'}, 'new');
+  await take(w, unknownApproval, 'pending');
+  const waiting = record(w);
+  assert.equal(await take(w, fresh(w.clock.now() + 1), 'other'), 'stale');
+  assert.deepEqual(record(w), waiting);
+});
+
+it('neither a restart, a newer retirement nor an overtaking terminal can revive an unseen resume', async context => {
+  const w = await World.open(context);
+  const expired = w.clock.now();
+  w.clock.advance(30_001);
+  assert.equal(await take(w, fresh(expired), 'unseen', {observedAtMs: expired}), 'stale');
+  const t = w.clock.now();
+  w.clock.advance(1); await w.crashAndRestart();
+  assert.equal(await take(w, fresh(t), 'unseen', {observedAtMs:t}), 'stale');
+  await take(w, turnStarted);
+  const initial = w.clock.now();
+  await take(w, runtimeEnded);
+  assert.equal(await take(w, fresh(initial), 'unseen', {observedAtMs:initial}), 'stale');
+  for (const kind of ['turn-ended', 'turn-interrupted'] as const) {
+    const at = w.clock.now() + 1;
+    await take(w, {kind}, kind);
+    assert.equal(await take(w, fresh(at), kind, {observedAtMs:at}), 'stale');
+    assert.equal(w.store.records().length, 0);
+  }
+  await take(w, {kind:'session-started'}, 'new');
+  assert.equal(await take(w, fresh(w.clock.now() + 1), 'turn-interrupted'), 'stale');
+  assert.equal(await take(w, fresh(w.clock.now() + 1), 'new'), 'applied');
 });

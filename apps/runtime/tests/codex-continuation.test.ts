@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {CodexReadObserver, type CodexReadTarget} from '../src/read-receipts/codex-observer.js';
+import type {ResumeTarget} from '../src/read-receipts/codex-resumes.js';
 import type {CodexAttention} from '../src/read-receipts/codex-requests.js';
 
 const target: CodexReadTarget = {turnId: 'before', generation: 8, noticeId: 'finish',
   identity: {provider: 'codex', client: 'local', sourceId: 'hooks', hostId: 'host', sessionId: 'thread'}};
 const secret = 'PRIVATE_SYNTHETIC_GOAL';
-function fixture(omit: string[] = [], bound: CodexReadTarget | null = target, client = 'Codex Desktop') {
+function fixture(omit: string[] = [], bound: CodexReadTarget | null = target, client = 'Codex Desktop',
+  resume: ResumeTarget | null = {identity: target.identity}) {
   const facts: CodexAttention[] = [];
   let at = 120;
   const options = {
     now: () => at, bind: () => bound ?? undefined, accept: () => {},
+    bindResume: () => resume ?? undefined,
     onAttention: (fact: CodexAttention) => {facts.push(fact);},
     onContinuation: (fact: CodexAttention) => {facts.push(fact);},
   };
@@ -115,4 +118,108 @@ void test('the bound terminal survives replay, a competing next start, steering,
     stopped.prompt(); stopped.turn('next'); disturb(stopped); stopped.hook('next','interrupt'); stopped.turn('next','interrupted');
     assert.deepEqual(stopped.facts.map(item => item.event.kind), ['turn-started']);
   }
+});
+
+type Probe = ReturnType<typeof fixture>;
+function arm(f: Probe) {
+  f.request('thread/resume');
+  f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'blocked'}});
+  f.frame('server', {id: 2, result: {thread: {id: 'thread', source: 'vscode', parentThreadId: null, status: {type: 'idle'}}}});
+  f.request('thread/goal/set', {status: 'active'});
+  f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'active'}});
+  f.notice('thread/status/changed', {status: {type: 'active'}});
+}
+
+const accepted = {id: 3, result: {goal: {threadId: 'thread', status: 'active'}}};
+
+void test('a fresh root resumes once after the server confirms its activation without a prompt', () => {
+  const f = fixture();
+  arm(f);
+  f.turn('resumed');
+  f.hook('resumed', 'sessionStart');
+  assert.equal(f.facts.length, 0);
+  f.frame('server', accepted);
+  f.frame('server', accepted);
+  f.turn('resumed');
+  assert.deepEqual(f.facts.map(({event}) => event), [{kind: 'turn-started', resume: {startedAtMs: 120}}]);
+  f.turn('resumed', 'failed');
+  assert.deepEqual(f.facts.map(item => item.event.kind), ['turn-started', 'turn-ended']);
+});
+
+void test('the same connection uses the owner’s completed generation and leaves ordinary terminal hooks in charge', () => {
+  const f = fixture([], target, 'Codex Desktop', {identity: target.identity, previous: {generation: 8, previousTurnId: 'before'}});
+  arm(f);
+  f.frame('server', accepted);
+  assert.equal(f.facts.length, 0);
+  f.turn('resumed');
+  f.hook('resumed', 'interrupt');
+  f.turn('resumed', 'interrupted');
+  assert.deepEqual(f.facts.map(({event}) => event), [{kind: 'turn-started', continuation: {generation: 8, previousTurnId: 'before'}}]);
+});
+
+void test('an unloaded activation waits for the matching root load even if native work starts first', () => {
+  for (const source of ['vscode', {subAgent: {}}]) {
+    const f = fixture();
+    f.request('thread/goal/get');
+    f.frame('server', {id: 2, result: {goal: {threadId: 'thread', status: 'paused'}}});
+    f.request('thread/goal/set', {status: 'active'});
+    f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'active'}});
+    f.frame('server', accepted);
+    f.request('thread/resume');
+    f.notice('thread/status/changed', {status: {type: 'active'}});
+    f.turn('resumed');
+    assert.equal(f.facts.length, 0);
+    f.frame('server', {id: 4, result: {thread: {id: 'thread', source, parentThreadId: null, status: {type: 'idle'}}}});
+    assert.equal(f.facts.length, source === 'vscode' ? 1 : 0);
+  }
+});
+
+void test('a conflicting request, opt-out, unconfirmed reply, duplicate or gap cannot arm work', () => {
+  for (const breakSequence of [
+    (f: Probe) => {f.request('turn/start');},
+    (f: Probe) => {f.request('turn/steer');},
+    (f: Probe) => {f.request('thread/goal/clear');},
+    (f: Probe) => {f.notice('thread/closed', {});},
+    (f: Probe) => {f.hook('resumed', 'userPromptSubmit');},
+    (f: Probe) => {f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'other', status: 'active'}});},
+    (f: Probe) => {f.frame('server', {id: 3, error: {code: -1}});},
+    (f: Probe) => {f.frame('server', {id: 3, result: {goal: {threadId: 'other', status: 'active'}}});},
+    (f: Probe) => {f.turn('resumed', 'completed');},
+    (f: Probe) => {f.observer.reset();},
+    (f: Probe) => {f.advance();},
+  ]) {
+    const f = fixture();
+    arm(f); f.turn('resumed'); breakSequence(f); f.frame('server', accepted);
+    assert.deepEqual(f.facts, []);
+  }
+  for (const f of [fixture(['thread/status/changed']), fixture(['turn/started']), fixture([], target, 'Codex Desktop', null)]) {
+    arm(f); f.turn('resumed'); f.frame('server', accepted);
+    assert.deepEqual(f.facts, []);
+  }
+  for (const extra of [{clientTurnId:'prompt'}, {rootTurnId:'other'}, {status:'completed'}]) {
+    const f = fixture();
+    arm(f); f.turn('resumed', 'inProgress', extra); f.frame('server', accepted);
+    assert.deepEqual(f.facts, []);
+  }
+  const f = fixture();
+  f.turn('resumed'); f.turn('resumed', 'completed');
+  arm(f); f.turn('resumed'); f.frame('server', accepted);
+  assert.deepEqual(f.facts, []);
+});
+
+void test('another observed connection sharing goal and turn notifications cannot claim the activation', () => {
+  const owner = fixture(), peer = fixture();
+  for (const f of [owner, peer]) {
+    f.request('thread/resume');
+    f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'paused'}});
+    f.frame('server', {id: 2, result: {thread: {id: 'thread', source: 'vscode', parentThreadId: null, status: {type: 'idle'}}}});
+    if (f === owner) f.request('thread/goal/set', {status: 'active'});
+    f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'active'}});
+    f.notice('thread/status/changed', {status: {type: 'active'}});
+    f.turn('resumed');
+    f.frame('server', accepted);
+    f.turn('resumed', 'interrupted');
+  }
+  assert.deepEqual(owner.facts.map(value => value.event.kind), ['turn-started', 'turn-interrupted']);
+  assert.deepEqual(peer.facts, []);
 });

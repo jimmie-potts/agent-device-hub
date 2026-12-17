@@ -57,6 +57,8 @@ it('the synced Codex publisher binds exact existing targets and commits through 
   assert.equal(publisher.bind('thread-a', 'missing'), undefined);
   const target = publisher.bind('thread-a', 'turn-a'); assert.ok(target);
   const before = (await world.records())[0]; assert.ok(before);
+  assert.deepEqual(publisher.bindResume('missing'), {identity: {...FEED, sessionId: 'missing'}});
+  assert.deepEqual(publisher.bindResume('thread-a'), {identity: IDENTITY, previous: {generation: before.generation, previousTurnId: 'turn-a'}});
   assert.equal(before.outcome.read, 'unknown');
   assert.equal(target.noticeId, before.outcome.notices[0]?.id);
   const receipt = {target, seenRevision: 'native-before', acceptedRevision: 'native-after', observedAtMs: Date.now()};
@@ -96,6 +98,8 @@ it('a lost owner connection immediately invalidates bindings and tells native ob
   assert.ok(publisher.bind('thread-a', 'turn-a'));
   await world.runtime.stop();
   await waitFor(() => publisher.bind('thread-a', 'turn-a') === undefined);
+  assert.equal(publisher.bindResume('missing'), undefined);
+  assert.equal(publisher.bindResume('thread-a'), undefined);
   assert.ok(gaps > 0);
 });
 

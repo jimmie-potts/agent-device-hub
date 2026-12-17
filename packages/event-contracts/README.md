@@ -371,6 +371,14 @@ unknown parent and ordering, and `observedAtMs`. The edge and core require
 the converted hook producer for that identity. The [core checks the binding](MAPPING.md#lifecycle-observation)
 before it changes the session. The event conveys no permission decision.
 
+### Fresh Codex goal resumes (`lifecycle/2.7`)
+
+The same producer can report an explicit resume without a completed
+predecessor. Its start, end or interruption carries `resume: {startedAtMs}`
+instead of a predecessor. The start instant must match `observedAtMs` on
+the start and cannot follow the terminal observation. The [owner checks](MAPPING.md#lifecycle-observation)
+preserve other turns and attention. No new device record is needed.
+
 ### Explicit client read receipts (`lifecycle/2.1`, opt-in)
 
 `@jimmie-potts/event-contracts/v2/read-receipts` exports

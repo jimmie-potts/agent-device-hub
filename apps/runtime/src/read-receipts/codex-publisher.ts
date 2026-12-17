@@ -7,10 +7,12 @@ import type {SessionView} from '@jimmie-potts/event-contracts/v2/session';
 import {connectRemote, prepareMessage, publishOnce, type RemoteParticipant, type SyncedCopy} from '@jimmie-potts/sdk';
 import {canonical, readProducer} from '../hook/producer.js';
 import {CODEX_RECEIPT_FEED, codexReceiptSource, type ReceiptFeed} from './qualification.js';
+import type {ResumeTarget} from './codex-resumes.js';
 import type {AcceptedCodexRead, CodexReadTarget} from './codex-observer.js';
 import {coreSession} from './session.js';
 
 export type CodexReadPublisher = {
+  bindResume(threadId: string): ResumeTarget | undefined;
   bind(threadId: string, turnId: string): CodexReadTarget | undefined;
   accept(receipt: AcceptedCodexRead): void;
   close(): Promise<void>;
@@ -63,7 +65,19 @@ export async function openCodexReadPublisher(path: string, onGap: () => void, ti
       const notice = view.outcome.notices.find(item => item.kind === 'turn-ended' && item.turn.status === 'known' && item.turn.id === turnId);
       return notice === undefined ? undefined : {identity: {...view.identity}, turnId, generation: view.generation, noticeId: notice.id};
     };
-    return {bind, close, accept: receipt => {
+    const bindResume = (threadId: string): ResumeTarget | undefined => {
+      if (!fresh || closed || !copy) return undefined;
+      const identity = {...feed, sessionId: threadId};
+      const held = copy.get({family: 'session', id: sessionEntityId(identity)});
+      if (!held) return {identity};
+      const view = session(held)?.view;
+      if (!view || canonical(view.identity) !== canonical(identity) || view.parent.status === 'known' ||
+        view.work.state !== 'idle' || view.attention.items.length !== 0) return undefined;
+      if (view.turn.status !== 'known') return view.outcome.notices.length === 0 ? {identity} : undefined;
+      const finished = bind(threadId, view.turn.id);
+      return finished && {identity, previous: {generation: finished.generation, previousTurnId: finished.turnId}};
+    };
+    return {bind, bindResume, close, accept: receipt => {
       const target = receipt.target, latest = bind(target.identity.sessionId, target.turnId);
       if (sending >= 4 || latest === undefined || canonical(latest) !== canonical(target) ||
         receipt.seenRevision === receipt.acceptedRevision || Date.now() - receipt.observedAtMs >= 30_000) return;

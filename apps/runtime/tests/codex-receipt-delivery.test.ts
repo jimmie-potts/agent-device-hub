@@ -115,8 +115,8 @@ it('a continuation requires the same feed and stays ahead of later approvals dur
   assert.equal(messages[0]?.includes('wrong-owner'), false);
 });
 
-for (const loss of ['sync', 'coverage', 'closed', 'archive-other'] as const) {
-  it(`queued starts respect ${loss} scope without losing an admitted approval pair`, async context => {
+for (const variant of ['continuation', 'resume']) for (const loss of ['sync', 'coverage', 'closed', 'archive-other'] as const) {
+  it(`queued ${variant} starts respect ${loss} scope without losing an admitted approval pair`, async context => {
     const messages: string[] = [];
     let release = () => {};
     const hold = new Promise<void>(resolve => {release = resolve;});
@@ -142,6 +142,7 @@ for (const loss of ['sync', 'coverage', 'closed', 'archive-other'] as const) {
     const observer = new CodexReadObserver({
       accept: () => {}, bind: () => ({identity: {...source,sessionId:'other'}, turnId:'before', generation:1, noticeId:'notice'}),
       onReady: () => {publisher.initialized();}, onGap: () => {publisher.gap();},
+      bindResume: thread => ({identity: {...source, sessionId: thread}}),
       onContinuationGap: thread => {publisher.discardStarts(thread);},
       onAttention: value => {publisher.accept(value);}, onContinuation: value => {publisher.continueTurn(value);},
     });
@@ -154,10 +155,20 @@ for (const loss of ['sync', 'coverage', 'closed', 'archive-other'] as const) {
     frame('server', {id:1,result:{}});
     publisher.accept(fact('attention-approval'));
     await waitFor(() => messages.length === 1);
-    turn('before','inProgress');
-    notice('hook/started',{turnId:'before',run:{eventName:'stop'}});
-    notice('thread/goal/updated',{turnId:'before',goal:{threadId,status:'active'}});
-    turn('before','completed');
+    if (variant === 'resume') {
+      frame('client', {id: 2, method: 'thread/resume', params: {threadId}});
+      frame('server', {id: 2, result: {thread: {id: threadId, parentThreadId: null, source: 'vscode', status: {type: 'idle'}}}});
+      notice('thread/goal/updated', {turnId: null, goal: {threadId, status: 'paused'}});
+      frame('client', {id: 3, method: 'thread/goal/set', params: {threadId, status: 'active'}});
+      frame('server', {id: 3, result: {goal: {threadId, status: 'active'}}});
+      notice('thread/goal/updated', {turnId: null, goal: {threadId, status: 'active'}});
+      notice('thread/status/changed', {status: {type: 'active'}});
+    } else {
+      turn('before','inProgress');
+      notice('hook/started',{turnId:'before',run:{eventName:'stop'}});
+      notice('thread/goal/updated',{turnId:'before',goal:{threadId,status:'active'}});
+      turn('before','completed');
+    }
     turn('automatic','inProgress');
     if (loss === 'sync') observer.reset();
     else if (loss === 'coverage') publisher.gap();
@@ -169,6 +180,7 @@ for (const loss of ['sync', 'coverage', 'closed', 'archive-other'] as const) {
     await waitFor(() => messages.at(-1)?.includes('attention-resolved') === true);
     assert.equal(messages.length,loss === 'archive-other' ? 4 : 2);
     if (loss === 'archive-other') {
+      assert.equal(messages[1]?.includes(variant === 'resume' ? 'lifecycle/2.7' : 'lifecycle/2.6'), true);
       assert.equal(messages[1]?.includes('turn-started'), true);
       assert.equal(messages[2]?.includes('turn-ended'), true);
     }

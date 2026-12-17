@@ -147,7 +147,17 @@ target to have directly replaced that predecessor, even when a prompt hook
 selected the target first. It follows the existing Stop or Interrupt rules
 on that turn. Identified approvals, questions and other turns' waits stay
 visible. A delayed Stop can supply metadata without publishing another
-finish. The 1.x mappings below remain unchanged.
+finish.
+
+For an explicit goal resume without a completed predecessor, `lifecycle/2.7`
+uses the same source and root restrictions. The core accepts the start only
+for an absent or unselected idle root with no attention, conflict or notices.
+It rejects evidence before restart, through the latest retirement or outside
+the observer's 30-second delivery window. A terminal that beats the start
+under an existing retirement guard blocks that turn's resume. The guard
+holds up to 256 such turns, then refuses fresh resumes until the guard changes.
+A fallback requires the same active turn and original start instant.
+The 1.x mappings below remain unchanged.
 
 | 1.x field | 2.0 home | Notes |
 | --- | --- | --- |

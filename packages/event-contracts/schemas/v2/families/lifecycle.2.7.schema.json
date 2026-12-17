@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bunny.invalid/events/lifecycle/2.7",
+  "description": "Explicit Codex goal resume with no preceding finish. The core binds the root turn and its start instant.",
+  "type": "object", "additionalProperties": false,
+  "required": ["identity", "turn", "parent", "event", "observedAtMs", "ordering"],
+  "properties": {
+    "identity": {"$ref": "https://bunny.invalid/events/session/2.0#/$defs/identity"},
+    "turn": {
+      "type": "object", "additionalProperties": false, "required": ["status", "id"],
+      "properties": {"status": {"const": "known"}, "id": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/id"}}
+    },
+    "parent": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/unknown"},
+    "event": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "resume"],
+      "properties": {
+        "kind": {"enum": ["turn-started", "turn-ended", "turn-interrupted"]},
+        "resume": {
+          "type": "object", "additionalProperties": false, "required": ["startedAtMs"],
+          "properties": {
+            "startedAtMs": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/instantMs"}
+          }
+        }
+      }
+    },
+    "observedAtMs": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/instantMs"},
+    "ordering": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/unknown"}
+  },
+  "allOf": [{"properties": {"identity": {"type": "object", "properties": {
+    "provider": {"const": "codex"}, "client": {"const": "local"}
+  }}}}]
+}

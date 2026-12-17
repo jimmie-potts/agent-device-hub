@@ -28,7 +28,7 @@ export class CodexAttentionPublisher {
   readonly #report: (coverage: Coverage) => void;
   #queue: CodexAttention[] = [];
   // A pair shares its binding by reference only inside this observer. An unsent start cannot arm an end.
-  readonly #dispatched = new WeakSet<CodexContinuation['event']['continuation']>();
+  readonly #dispatched = new WeakSet<object>();
   // A degraded connection can still finish its own requests. Never take over a fallback hint mid-turn.
   readonly #admitted = new Set<string>();
   #enrollment: Enrollment | undefined;
@@ -58,7 +58,7 @@ export class CodexAttentionPublisher {
     // A start in backoff is no longer in the queue. A lost binding must also prevent its next attempt.
     if (thread === undefined || this.#sendingStart?.sessionId === thread) this.#sendingStart = undefined;
     this.#queue = this.#queue.filter(({event, sessionId}) => !(event.kind === 'turn-started' &&
-      'continuation' in event && (thread === undefined || thread === sessionId)));
+      ('continuation' in event || 'resume' in event) && (thread === undefined || thread === sessionId)));
   }
 
   gap(): void {
@@ -117,11 +117,12 @@ export class CodexAttentionPublisher {
       const fact = this.#queue.shift();
       if (!fact) break;
       const {sessionId, observedAtMs, event, turn} = fact;
-      if ('continuation' in event && event.kind !== 'turn-started' && !this.#dispatched.delete(event.continuation)) continue;
+      const binding = 'continuation' in event ? event.continuation : 'resume' in event ? event.resume : undefined;
+      if (binding && event.kind !== 'turn-started' && !this.#dispatched.delete(binding)) continue;
       const {key, draft} = lifecycleMessage({identity: {...feed, sessionId}, parent: {status: 'unknown'},
         ordering: {status: 'unknown'}, turn, observedAtMs, event});
       const message = prepareMessage(source, draft, {now: () => observedAtMs});
-      const start = 'continuation' in event && event.kind === 'turn-started' ? event.continuation : undefined;
+      const start = event.kind === 'turn-started' ? binding : undefined;
       this.#sendingStart = start ? fact : undefined;
       for (let backoff = 200; !this.#closed; backoff = Math.min(2000, backoff * 2)) {
         if (start && this.#sendingStart !== fact) break;

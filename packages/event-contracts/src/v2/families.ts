@@ -135,6 +135,8 @@ export type LifecycleEvent =
   /** Display metadata only: Codex Desktop's archived state or title, and from `lifecycle/2.3` a native conversation's title (Hub #2025). */
   | {kind: 'metadata-observed'; archived?: boolean}
   | {kind: 'session-started' | 'turn-started' | 'activity-observed' | 'turn-ended' | 'turn-interrupted' | 'runtime-ended'}
+  /** Explicit resume with no completed predecessor, bound to the observed root start. */
+  | {kind: 'turn-started' | 'turn-ended' | 'turn-interrupted'; resume: {startedAtMs: number}}
   /** Codex Desktop goal continuation (lifecycle/2.6), bound to one completed turn in the same generation. */
   | {kind: 'turn-started' | 'turn-ended' | 'turn-interrupted'; continuation: {generation: number; previousTurnId: string}}
   /**
@@ -389,6 +391,12 @@ const checkSession30: PayloadCheck = message => {
 const checkLifecycle: PayloadCheck = message => {
   const observation = message.data as LifecycleObservation;
   if (message.subject !== sessionEntityId(observation.identity)) return 'envelope /subject not the session';
+  if ('resume' in observation.event) {
+    const start = observation.event.resume.startedAtMs;
+    if (start > observation.observedAtMs || (observation.event.kind === 'turn-started' && start !== observation.observedAtMs)) {
+      return 'payload /event/resume does not match the observed start';
+    }
+  }
   if ('continuation' in observation.event && observation.turn.status === 'known' &&
     observation.event.continuation.previousTurnId === observation.turn.id) return 'payload /turn matches its predecessor';
   return parentage(observation.identity, observation.parent) ?? authority(observation.identity, observation.ordering) ?? repeatedCompanion(observation.companions);
@@ -524,6 +532,7 @@ export const coreFamilies: readonly CoreFamily[] = [
   define('lifecycle', 'occurrence', 'org.bunny.lifecycle.observed', checkLifecycle, '2.4'),
   define('lifecycle', 'occurrence', 'org.bunny.lifecycle.observed', checkLifecycle, '2.5'),
   define('lifecycle', 'occurrence', 'org.bunny.lifecycle.observed', checkLifecycle, '2.6'),
+  define('lifecycle', 'occurrence', 'org.bunny.lifecycle.observed', checkLifecycle, '2.7'),
   define('desktop-metadata', 'occurrence', 'org.bunny.desktop-metadata.observed', checkDesktopMetadata),
   define('volcano-observation', 'occurrence', 'org.bunny.volcano-observation.observed', checkVolcanoObservation),
   define('attention-raised', 'occurrence', 'org.bunny.attention.raised', checkRaised),

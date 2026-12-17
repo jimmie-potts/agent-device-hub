@@ -235,6 +235,13 @@ function occurrencesOf(observation: LifecycleObservation, before: StoredSession 
   return occurrences;
 }
 
+function conflictsWithGoalTurn(previous: StoredSession): boolean {
+  return previous.parent.status === 'known' || previous.ordering.status === 'known' ||
+    previous.watermarks.some(item => item.dimension === 'activity') ||
+    previous.unavailable.some(item => (item.dimension === 'turn' || item.dimension === 'activity' || item.dimension === 'parent') &&
+      (item.reason === 'ambiguous' || item.reason === 'lost'));
+}
+
 /**
  * Recheck the observer's binding in the same transition that selects or ends the turn. A continuation
  * cannot create a session, recover a conflict, or retire a wait by selecting a newer turn. The prompt
@@ -244,11 +251,8 @@ function matchesContinuation(previous: StoredSession | undefined, observation: L
   const {event, turn} = observation;
   if (!('continuation' in event)) return true;
   const {generation, previousTurnId} = event.continuation;
-  if (previous === undefined || previous.generation !== generation || previous.parent.status === 'known' ||
+  if (previous === undefined || previous.generation !== generation || conflictsWithGoalTurn(previous) ||
     previous.turn.status !== 'known' || turn.status !== 'known' || turn.id === previousTurnId) return false;
-  if (previous.ordering.status === 'known' || previous.watermarks.some(item => item.dimension === 'activity') ||
-    previous.unavailable.some(item => (item.dimension === 'turn' || item.dimension === 'activity' || item.dimension === 'parent') &&
-      (item.reason === 'ambiguous' || item.reason === 'lost'))) return false;
   if (!previous.notices.some(notice => notice.turn.status === 'known' && notice.turn.id === previousTurnId) ||
     previous.notices.some(notice => sameTurn(notice.turn, turn)) || previous.retiredTurns.includes(turn.id)) return false;
   if (event.kind === 'turn-started') {
@@ -259,6 +263,23 @@ function matchesContinuation(previous: StoredSession | undefined, observation: L
       previous.activity === 'idle' && previous.attention.length === 0;
   }
   return previous.activity === 'active' && previous.turn.id === turn.id && previous.retiredTurns.at(-1) === previousTurnId;
+}
+
+// A new root may race SessionStart. A finish with a predecessor needs the stricter continuation path.
+function matchesResume(previous: StoredSession | undefined, guard: RetirementGuard | undefined,
+  observation: LifecycleObservation, context: TransitionContext): boolean {
+  const {event, turn} = observation;
+  if (!('resume' in event)) return true;
+  if (turn.status !== 'known' || previous && conflictsWithGoalTurn(previous)) return false;
+  const start = event.resume.startedAtMs;
+  if (event.kind !== 'turn-started') {
+    return previous?.activity === 'active' && sameTurn(previous.turn, turn) && previous.codexResumeAtMs === start;
+  }
+  const closed = guard?.closedResumes ?? [];
+  return start >= context.startedAtMs && start <= context.wallMs && context.wallMs - start < 30_000 && (!guard || start > guard.atMs) &&
+    closed.length < SESSION_LIMITS.retiredTurns && !closed.includes(turn.id) &&
+    (!previous || (previous.turn.status === 'unknown' && previous.activity === 'idle' &&
+      previous.attention.length === 0 && previous.notices.length === 0 && previous.retiredTurns.length === 0));
 }
 
 function observe(state: SessionState, observation: LifecycleObservation, context: TransitionContext): TransitionResult {
@@ -275,6 +296,17 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   const guardOf = (key: string): RetirementGuard | undefined => state.guards.find(guard => guard.id === key);
   const old = guardOf(id);
   const parent = observation.parent;
+  if (!matchesResume(previous, old, observation, context)) return empty(state, 'stale');
+  // A terminal for a missing guarded session normally has no effect. Keep the turn private so a
+  // delayed resume cannot undo it. No new session, attention effect or change to the guard lifetime.
+  if (!previous && old && observation.identity.provider === 'codex' && observation.identity.client === 'local' &&
+    observation.parent.status !== 'known' && observation.turn.status === 'known' &&
+    (kind === 'turn-ended' || kind === 'turn-interrupted') && !guarded(observation, old)) {
+    const closed = old.closedResumes ?? [];
+    if (closed.length >= SESSION_LIMITS.retiredTurns || closed.includes(observation.turn.id)) return empty(state, 'stale');
+    const replacement = {...old, closedResumes: [...closed, observation.turn.id]};
+    return {...empty(state, 'applied'), guards: state.guards.map(item => item === old ? replacement : item)};
+  }
   if (guarded(observation, old) || previous === undefined && old !== undefined && !eligibleStart(observation) ||
     previous === undefined && parent.status === 'known' && !state.sessions.has(entityOf(parent.identity)) && guardOf(entityOf(parent.identity)) !== undefined) {
     return empty(state, 'stale');

@@ -1,3 +1,4 @@
+import type {ResumeTarget} from './codex-resumes.js';
 import {CodexContinuations, type CodexContinuation} from './codex-continuations.js';
 import {CodexRequests, requestKey, type CodexAttention} from './codex-requests.js';
 import {OversizedClientEnvelope} from './oversized-client-envelope.js';
@@ -10,6 +11,7 @@ export type CodexObserverOptions = {
   accept: (receipt: AcceptedCodexRead) => void;
   now?: () => number;
   onAttention?: (fact: CodexAttention) => void;
+  bindResume?: (threadId: string) => ResumeTarget | undefined;
   onContinuation?: (fact: CodexContinuation) => void;
   onContinuationGap?: (thread?: string) => void;
   onReady?: () => void;
@@ -178,6 +180,7 @@ export class CodexReadObserver {
       if (direction === 'client' && 'id' in raw) {
         const key = this.#reserve(raw.id);
         if (key === undefined) return;
+        if (this.#initialized) this.#continuations?.request(key, raw.method, params, now);
         this.#request(key, raw.method, params, now);
       } else if (direction === 'server' && token(params.threadId)) {
         if (['turn/started', 'turn/completed', 'thread/closed', 'thread/archived'].includes(raw.method) ||
@@ -188,6 +191,7 @@ export class CodexReadObserver {
     if (direction !== 'server') return;
     const key = requestKey(raw.id);
     if (key === undefined) return;
+    if (this.#initialized) this.#continuations?.reply(key, 'error' in raw ? undefined : raw.result, now);
     const pending = this.#pending.get(key); this.#pending.delete(key);
     if (pending === undefined || 'error' in raw || !fields(raw.result)) return;
     this.#response(pending, raw.result, now);
@@ -202,7 +206,8 @@ export class CodexReadObserver {
       if ((capabilities != null && !fields(capabilities)) || (omitted != null && (!Array.isArray(omitted) ||
         omitted.some(method => typeof method !== 'string' || method === 'serverRequest/resolved')))) this.#lostCoverage();
       if (!this.#gap && this.#options.onContinuation && CodexContinuations.supported(omitted)) {
-        this.#continuations = new CodexContinuations(this.#options.bind, this.#options.onContinuation, this.#options.onContinuationGap);
+        this.#continuations = new CodexContinuations(this.#options.bind, this.#options.onContinuation, this.#options.onContinuationGap,
+          Array.isArray(omitted) && omitted.includes('thread/status/changed') ? undefined : this.#options.bindResume);
       }
       this.#track(key, {kind: 'initialize', at: now}); return;
     }

@@ -95,6 +95,8 @@ export type StoredSession = {
   retiredTurns: string[];
   /** Interrupt overtook these possible Codex starts on the selected finish. Never filters requests. */
   codexInterruptedStarts?: string[];
+  /** Bind a fresh resume's terminal to the exact observed start, even across a core restart. */
+  codexResumeAtMs?: number;
   /** Root Claude denials and Stops received during other work. A Stop can be blocked and allow another request. */
   claudePromptEnds?: {id: string; kind: 'denial' | 'unselected-stop'}[];
   /** Latest producer instant through which a card was actually retired on each retained Claude prompt. */
@@ -107,6 +109,8 @@ export type StoredSession = {
 
 /** What the core keeps of a retired session for a day, so its delayed events cannot bring it back. */
 export type RetirementGuard = {
+  /** A terminal can arrive before a resumed turn. Block only that resume, never a hook or approval. */
+  closedResumes?: string[];
   /** A late child start must not restore displaced work. */
   childWorkAtMs?: number;
   id: string; identity: Identity; atMs: number; turns: string[]; keys: string[]; ordering: {epoch: string; sequence: number}[];
