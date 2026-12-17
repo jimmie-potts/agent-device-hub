@@ -21,6 +21,7 @@ export async function runCodexProxy(options: CodexProxyOptions): Promise<{code: 
       onContinuation: fact => {lifecycle.continueTurn(fact);},
       onGap: () => {lifecycle.gap();},
     }),
+    bindResume: thread => publisher?.bindResume(thread),
     bind: (thread, turn) => publisher?.bind(thread, turn), accept: receipt => {publisher?.accept(receipt);}});
   const client = (bytes: Buffer) => {observer.observe('client', bytes);}, server = (bytes: Buffer) => {observer.observe('server', bytes);};
   const failed = () => {observer.close();};

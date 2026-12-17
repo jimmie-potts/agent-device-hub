@@ -2,7 +2,7 @@
 
 [Hub #2](https://github.com/jimmie-potts/agent-device-hub/issues/2) owns this source contract. [Provider qualification](provider-qualification.md) owns the version/evidence matrix and required-client stops. The `agent-lifecycle-contract` OpenSpec capability defines the observable requirements. This package validates metadata; it implements no reducer, emitter, listener, storage or installation.
 
-The current runtime uses [versioned lifecycle observations](../packages/event-contracts/MAPPING.md#lifecycle-observation). Its Claude question card extension uses `lifecycle/2.5` for a request without an ID and its identified completion. The runtime also checks the predecessor and generation of [automatic Codex goal turns](mac-codex-hook-qualification.md#automatic-goal-continuations) in `lifecycle/2.6`. This 1.x contract and the retained Hub keep their released rules.
+The current runtime uses [versioned lifecycle observations](../packages/event-contracts/MAPPING.md#lifecycle-observation). Its Claude question card extension uses `lifecycle/2.5` for a request without an ID and its identified completion. The runtime also checks the predecessor and generation of [automatic Codex goal turns](mac-codex-hook-qualification.md#automatic-goal-continuations) in `lifecycle/2.6`. A [fresh goal resume](mac-codex-hook-qualification.md#explicit-goal-resume) uses `lifecycle/2.7`. This 1.x contract and the retained Hub keep their released rules.
 
 ## Artifact and validation
 

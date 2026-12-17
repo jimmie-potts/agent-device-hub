@@ -103,6 +103,36 @@ evidence from observation alone. A missing enrollment, stale copy, incompatible
 notification or unobserved launch can leave a start unreported. A permission
 hint cannot repair it.
 
+## Explicit goal resume
+
+A paused or blocked goal can resume without a new prompt. The enrolled
+observer checks the loaded root, the status-only activation request and
+matching successful replies on the same connection. It requires an active
+goal update, active thread status and a distinct in-progress root start
+with no client turn ID. The turn can start before the reply. Activation
+alone also succeeds for an unloaded thread and establishes no work.
+
+The observer binds the synced finish when available. For an absent or
+unselected idle root, the [fresh resume](../packages/event-contracts/MAPPING.md#lifecycle-observation)
+identifies the start separately. A delayed SessionStart keeps current work.
+Outstanding prompt requests and turn IDs from prompt replies or loaded
+history exclude competing starts. The observer forwards a routed wait
+immediately. A matching start preserves the wait, even if the activation
+reply arrived later.
+A conflicting selection or wait, unsupported thread, incomplete
+sequence or lost copy prevents admission. The ordinary Stop and Interrupt
+hooks still own the terminal. Only a matching failed or interrupted native
+completion without its terminal hook supplies a fallback.
+
+To check this path, use a private server with a synthetic profile and
+loopback model. Hold the first turn while setting a goal and blocking it.
+Finish that turn, then activate the goal on the same connection and in a
+separate run after closing the server and resuming the stored thread.
+Expect the same working status on the dashboard and both display readers
+during the second turn, including with SessionStart absent. Verify the
+matching terminal and repeat with an ordinary prompted turn. Keep account
+access, real conversations and physical displays outside the exercise.
+
 ## Observe one terminal launch
 
 Use Node 24, the absolute path to the official Mac CLI and the **same absolute

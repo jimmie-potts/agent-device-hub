@@ -28,6 +28,7 @@ const IDENTITIES = [
   ['lifecycle/2.5', '#/properties/identity', 'hook'],
   // The continuation schema further narrows this identity to local Codex.
   ['lifecycle/2.6', '#/properties/identity', 'hook'],
+  ['lifecycle/2.7', '#/properties/identity', 'hook'],
   ['lifecycle/2.1', '#/oneOf/1/properties/identity', 'hook'],
   ['session/2.0', '#/$defs/occurrence/properties/identity', 'hook'],
   ['session/3.1', '#/$defs/identity', 'all'],

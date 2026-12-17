@@ -130,6 +130,19 @@ it('an in-process module cannot start a continuation for the local Codex produce
   assert.deepEqual(core.sessions(), []);
 });
 
+it('an in-process module cannot start a fresh resume for the local Codex producer', async context => {
+  const core = await coreRun(context), startedAtMs = Date.now();
+  const {key, draft} = lifecycleMessage({
+    identity: {provider: 'codex', client: 'local', hostId: 'host', sourceId: 'hooks', sessionId: 'root'},
+    turn: {status: 'known', id: 'next'}, parent: {status: 'unknown'}, ordering: {status: 'unknown'}, observedAtMs: startedAtMs,
+    event: {kind: 'turn-started', resume: {startedAtMs}},
+  });
+  const sent = await core.hook.publish(key, draft);
+  await waitFor(() => core.logs.some(log => log.attributes['bunny.message.id'] === sent.id && log.attributes['bunny.code'] === 'forbidden'),
+    5000, 'the resume producer refusal');
+  assert.deepEqual(core.sessions(), []);
+});
+
 it('an in-process module cannot raise a Claude card as a different producer', async context => {
   const core = await coreRun(context);
   const {key, draft} = lifecycleMessage({

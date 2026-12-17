@@ -995,7 +995,9 @@ ordinary local hook.
 For [automatic Codex goal turns](../../docs/mac-codex-hook-qualification.md#automatic-goal-continuations),
 the enrolled Desktop observer can report a start that has no prompt hook.
 The core checks the previous completed turn and session generation from
-`lifecycle/2.6` before applying it.
+`lifecycle/2.6` before applying it. When the owner [resumes a held goal](../../docs/mac-codex-hook-qualification.md#explicit-goal-resume)
+after the previous session has ended, `lifecycle/2.7` can identify the
+fresh root turn without a new prompt.
 
 Qualified explicit read actions use the separate
 [Claude terminal plugin and Codex Desktop observer](READ-RECEIPTS.md). Ordinary

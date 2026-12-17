@@ -147,7 +147,33 @@ target to have directly replaced that predecessor, even when a prompt hook
 selected the target first. It follows the existing Stop or Interrupt rules
 on that turn. Identified approvals, questions and other turns' waits stay
 visible. A delayed Stop can supply metadata without publishing another
-finish. The 1.x mappings below remain unchanged.
+finish.
+
+For an explicit goal resume without a completed predecessor, `lifecycle/2.7`
+uses the same source and root restrictions. The core accepts the start only
+for an absent or unselected idle root or for work awaiting confirmation
+after an identified request on the same turn. A routed request with a
+known unretired turn and request ID can establish attention before the
+activation reply, even after retirement. The matching start preserves it.
+A conflict, prior notice or different wait prevents selection.
+
+The core rejects fresh starts from before restart, through retirement or
+outside the observer's 30-second delivery window. An overtaking SessionEnd
+blocks older starts. A matching terminal can also prevent a delayed start.
+The owner retains these markers privately for the delivery window under
+separate keys in the existing guard table. At 128 roots or 256 closed turns
+on one root, the owner refuses fresh starts in the affected scope. Further
+closures extend protection through their own delivery window. Ordinary
+retirements keep their own capacity and expiry. If the retirement list is
+full, a start without its own guard must postdate the oldest retained receipt.
+
+A delayed local SessionEnd cannot erase a newer resume or request. A
+timestamp tie preserves the request without establishing work. An older
+SessionStart or identified wait cannot recreate an ended root. The owner
+compares observation times when available so late delivery of an end
+does not discard newer requests. A fallback can end work
+only on the same active turn and original start instant.
+The 1.x mappings below remain unchanged.
 
 | 1.x field | 2.0 home | Notes |
 | --- | --- | --- |

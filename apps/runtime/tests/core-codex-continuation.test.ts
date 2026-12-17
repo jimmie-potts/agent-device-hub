@@ -5,7 +5,7 @@ import {prepareMessage, publishOnce} from '@jimmie-potts/sdk';
 import {createCoreModule} from '../src/index.js';
 import {lifecycleMessage} from '../src/hook/observation.js';
 import {producerSource} from '../src/hook/producer.js';
-import {approvalPrompt, lifecycleOf, runtimeEnded, turnEnded, turnStarted, unknownApproval} from './fixtures/agents.js';
+import {approvalPrompt, approvalResolved, lifecycleOf, runtimeEnded, turnEnded, turnStarted, unknownApproval} from './fixtures/agents.js';
 import {World} from './fixtures/store-world.js';
 import {edgeConfig, it, run, waitFor} from './support.js';
 
@@ -40,9 +40,10 @@ it('only the converted Codex feed can publish a continuation through the gateway
   const token = randomBytes(32).toString('base64url');
   const files = await edgeConfig(context, [{source, token, scopes: ['ingest']}]);
   const {runtime, logs} = await run(context, {modules: [createCoreModule()], configFile: files.config, edge: {schemas: {}}});
-  const send = async (id: LifecycleObservation['identity']) => {
-    const {key, draft} = lifecycleMessage(lifecycleOf(continuation(1), Date.now(), {identity: id, turn: 'next', parent: unknown}));
-    assert.equal(draft.dataschema, 'https://bunny.invalid/events/lifecycle/2.6');
+  const send = async (id: LifecycleObservation['identity'], resume = false) => {
+    const at = Date.now();
+    const {key, draft} = lifecycleMessage(lifecycleOf(resume ? fresh(at) : continuation(1), at, {identity: id, turn: 'next', parent: unknown}));
+    assert.equal(draft.dataschema, 'https://bunny.invalid/events/lifecycle/' + (resume ? '2.7' : '2.6'));
     const message = prepareMessage(source, draft);
     const result = await publishOnce({url: runtime.url, source, token, timeoutMs: 3000}, key, message);
     return {result, message};
@@ -53,6 +54,12 @@ it('only the converted Codex feed can publish a continuation through the gateway
   assert.equal(own.result.status, 'published');
   await waitFor(() => logs.some(log => log.attributes['bunny.message.id'] === own.message.id && log.attributes['bunny.outcome'] === 'stale'),
     5000, 'the authenticated continuation has no predecessor');
+  const refused = await send({...identity, sourceId: 'other'}, true);
+  assert.equal(refused.result.status === 'rejected' && refused.result.error.error.code, 'forbidden');
+  const resumed = await send(identity, true);
+  assert.equal(resumed.result.status, 'published');
+  await waitFor(() => logs.some(log => log.attributes['bunny.message.id'] === resumed.message.id && log.attributes['bunny.outcome'] === 'accepted'),
+    5000, 'the authenticated fresh resume reached the core');
 });
 
 it('a continuation needs a completed predecessor in this generation and cannot replace a newer prompt', async context => {
@@ -314,4 +321,260 @@ it('at the guard limit no delayed start can evict an earlier interruption or hid
   await take(w, turnStarted, 'real');
   await take(w, turnEnded, 'real');
   assert.equal(await take(w, continuation(gen, 'real'), 'fresh'), 'applied');
+});
+
+function fresh(startedAtMs: number, kind: 'turn-started' | 'turn-ended' | 'turn-interrupted' = 'turn-started'): LifecycleEvent {
+  return {kind, resume: {startedAtMs}};
+}
+
+it('fresh work survives either SessionStart order, including a missing hook after an earlier generation ended', async context => {
+  for (const order of ['before', 'after', 'missing']) {
+    const w = await World.open(context);
+    const gen = await finish(w);
+    await take(w, runtimeEnded);
+    assert.equal(w.store.records().length, 0);
+    if (order === 'before') await take(w, {kind: 'session-started'}, 'resume');
+    const start = w.clock.now() + 1;
+    assert.equal(await take(w, fresh(start), 'resume'), 'applied');
+    if (order === 'after') await take(w, {kind: 'session-started'}, 'resume');
+    const current = record(w);
+    assert.ok(current.generation > gen);
+    assert.deepEqual(current.turn, {status: 'known', id: 'resume'});
+    assert.equal(current.work.state, 'active');
+    assert.equal(await take(w, fresh(start), 'resume', {observedAtMs: start}), 'stale');
+    await take(w, approvalPrompt('legitimate'), 'resume');
+    assert.equal(await take(w, fresh(start + 1, 'turn-ended'), 'resume'), 'stale');
+    assert.equal(await take(w, fresh(start, 'turn-ended'), 'other'), 'stale');
+    assert.equal(await take(w, fresh(start, 'turn-ended'), 'resume'), 'applied');
+    assert.equal(record(w).work.state, 'idle');
+    assert.equal(record(w).attention.items.length, 1);
+    assert.equal(record(w).outcome.notices.length, 1);
+    await take(w, turnEnded, 'resume');
+    assert.equal(record(w).outcome.notices.length, 1);
+    await take(w, runtimeEnded, 'resume');
+    assert.equal(await take(w, fresh(start), 'resume', {observedAtMs: start}), 'stale');
+    assert.equal(w.store.records().length, 0);
+  }
+});
+
+it('a fresh resume can never switch selected work, replace a finish, or end an ordinary prompt', async context => {
+  const w = await World.open(context);
+  await take(w, turnStarted);
+  const before = record(w), t = w.clock.now() + 1;
+  assert.equal(await take(w, fresh(t), 'other'), 'stale');
+  assert.equal(await take(w, fresh(t, 'turn-ended')), 'stale');
+  assert.deepEqual(record(w), before);
+  await take(w, turnEnded);
+  assert.equal(await take(w, fresh(w.clock.now() + 1), 'other'), 'stale');
+  await take(w, runtimeEnded);
+  await take(w, {kind:'session-started'}, 'new');
+  await take(w, unknownApproval, 'pending');
+  const waiting = record(w);
+  assert.equal(await take(w, fresh(w.clock.now() + 1), 'other'), 'stale');
+  assert.deepEqual(record(w), waiting);
+});
+
+it('neither a restart, a newer retirement nor an overtaking terminal can revive an unseen resume', async context => {
+  const w = await World.open(context);
+  const expired = w.clock.now();
+  w.clock.advance(30_001);
+  assert.equal(await take(w, fresh(expired), 'unseen', {observedAtMs: expired}), 'stale');
+  const t = w.clock.now();
+  w.clock.advance(1); await w.crashAndRestart();
+  assert.equal(await take(w, fresh(t), 'unseen', {observedAtMs:t}), 'stale');
+  await take(w, turnStarted);
+  const initial = w.clock.now();
+  await take(w, runtimeEnded);
+  assert.equal(await take(w, fresh(initial), 'unseen', {observedAtMs:initial}), 'stale');
+  for (const kind of ['turn-ended', 'turn-interrupted'] as const) {
+    const at = w.clock.now() + 1;
+    await take(w, {kind}, kind);
+    assert.equal(await take(w, fresh(at), kind, {observedAtMs:at}), 'stale');
+    assert.equal(w.store.records().length, 0);
+  }
+  await take(w, {kind:'session-started'}, 'new');
+  assert.equal(await take(w, fresh(w.clock.now() + 1), 'turn-interrupted'), 'stale');
+  assert.equal(await take(w, fresh(w.clock.now() + 1), 'new'), 'applied');
+});
+
+it('SessionEnd or a matching bound fallback before delivery prevents a fresh start even without a session', async context => {
+  for (const guarded of [false, true]) for (const end of ['runtime', 'runtime-no-turn', 'turn-ended', 'turn-interrupted'] as const) {
+    const w = await World.open(context);
+    if (guarded) {await finish(w); await take(w, runtimeEnded);}
+    const at = w.clock.now() + 1;
+    w.clock.advance(1);
+    if (end === 'runtime' || end === 'runtime-no-turn') {
+      await take(w, runtimeEnded, 'late', end === 'runtime' ? {} : {turn: unknown});
+    } else await take(w, fresh(at, end), 'late');
+    assert.equal(await take(w, fresh(at), 'late', {observedAtMs: at}), 'stale', end);
+    assert.equal(w.store.records().length, 0);
+    await w.crashAndRestart();
+    assert.equal(w.rows('SELECT * FROM core_session_guards').length, guarded ? 2 : 1);
+    assert.equal(await take(w, fresh(w.clock.now() + 1), 'new'), 'applied');
+  }
+});
+
+it('early identified waits survive retirement and bind only their own subsequent start', async context => {
+  for (const source of ['new', 'retired', 'idle']) {
+    const w = await World.open(context);
+    if (source !== 'new') {
+      await finish(w);
+      await take(w, runtimeEnded);
+      assert.equal(await take(w, approvalPrompt('retired')), 'stale');
+      assert.equal(await take(w, unknownApproval, 'next'), 'stale');
+      assert.equal(w.store.records().length, 0);
+    }
+    if (source === 'idle') await take(w, {kind: 'session-started'}, 'next');
+    const start = w.clock.now() + 1;
+    w.clock.advance(1);
+    assert.equal(await take(w, approvalPrompt('request'), 'next'), 'applied');
+    await take(w, approvalPrompt('another'), 'next');
+    await take(w, approvalResolved('another'), 'next');
+    const waiting = record(w);
+    assert.equal(waiting.attention.items.length, 1);
+    assert.notEqual(waiting.work.state, 'active');
+    assert.equal(await take(w, fresh(start), 'wrong', {observedAtMs: start}), 'stale');
+    assert.equal(await take(w, fresh(start), 'next', {observedAtMs: start}), 'applied');
+    assert.equal(record(w).work.state, 'active');
+    assert.deepEqual(record(w).attention.items, waiting.attention.items);
+    await w.crashAndRestart();
+    assert.deepEqual(record(w).attention.items, waiting.attention.items);
+    assert.equal(await take(w, fresh(start, 'turn-ended'), 'next'), 'applied');
+    assert.equal(record(w).attention.items.length, 1);
+    await take(w, approvalResolved('request'), 'next');
+    assert.deepEqual(record(w).attention.items, []);
+  }
+});
+
+it('a near-expired retirement cannot lose a newer end or extend its original lifetime', async context => {
+  const w = await World.open(context);
+  await finish(w); await take(w, runtimeEnded);
+  w.clock.advance(86_400_000 - 5);
+  const at = w.clock.now();
+  await take(w, fresh(at, 'turn-interrupted'), 'unseen');
+  w.clock.advance(6);
+  await w.store.refresh();
+  assert.equal(await take(w, fresh(at), 'unseen', {observedAtMs: at}), 'stale');
+  assert.equal(w.store.records().length, 0);
+  assert.equal(await take(w, approvalPrompt('ordinary'), 'first'), 'applied');
+  assert.equal(record(w).attention.items.length, 1);
+});
+
+it('an excess of unseen ends cannot evict ordinary guards or restore work at the resume limit', async context => {
+  const w = await World.open(context);
+  await finish(w); await take(w, runtimeEnded);
+  const at = w.clock.now() + 1;
+  w.clock.advance(1);
+  for (let n = 0; n < 129; n++) {
+    await take(w, runtimeEnded, 'missing', {identity: {...identity, sessionId: 'other-' + String(n)}});
+  }
+  assert.equal(w.rows('SELECT * FROM core_session_guards').length, 129);
+  assert.equal(await take(w, fresh(at), 'missing', {identity: {...identity, sessionId: 'other-0'}, observedAtMs: at}), 'stale');
+  assert.equal(await take(w, turnStarted, 'first'), 'stale');
+  assert.equal(await take(w, approvalPrompt('real'), 'legitimate'), 'applied');
+  assert.equal(record(w).attention.items.length, 1);
+  w.clock.advance(30_001); await w.store.refresh();
+  assert.equal(w.rows('SELECT * FROM core_session_guards').length, 1);
+  assert.equal(await take(w, fresh(w.clock.now() + 1), 'new', {identity: {...identity, sessionId: 'other-0'}}), 'applied');
+});
+
+for (const source of ['fallback', 'stop'] as const) {
+  it('the 257th ' + source + ' keeps the closed-turn limit in force for its whole delivery window', async context => {
+    const w = await World.open(context);
+    await finish(w); await take(w, runtimeEnded);
+    const close = (id: string, at: number) => take(w, source === 'stop' ? turnEnded : fresh(at, 'turn-ended'), id);
+    for (let i = 0; i < 256; i++) await close('old-' + String(i), w.clock.now() + 1);
+    w.clock.advance(25_000);
+    const at = w.clock.now();
+    await close('overtaken', at);
+    w.clock.advance(6_000); await w.store.refresh();
+    assert.equal(await take(w, fresh(at), 'overtaken', {observedAtMs: at}), 'stale');
+    assert.equal(w.store.records().length, 0);
+    await w.crashAndRestart();
+    assert.equal(await take(w, fresh(w.clock.now() + 1), 'unknown'), 'stale');
+    w.clock.advance(24_001); await w.store.refresh();
+    assert.equal(await take(w, fresh(w.clock.now() + 1), 'new'), 'applied');
+  });
+}
+
+it('a delayed start cannot outlive an ordinary retirement evicted during its delivery window', async context => {
+  const w = await World.open(context);
+  await take(w, {kind: 'session-started'});
+  const at = w.clock.now();
+  await take(w, runtimeEnded, 'old', {turn: unknown});
+  for (let n = 0; n < 128; n++) {
+    const other = {identity: {...identity, sessionId: 'retired-' + String(n)}};
+    await take(w, turnStarted, 'first', other);
+    await take(w, runtimeEnded, 'first', other);
+  }
+  assert.equal(w.rows('SELECT * FROM core_session_guards').length, 128);
+  assert.equal(await take(w, fresh(at), 'delayed', {observedAtMs: at}), 'stale');
+  assert.equal(await take(w, fresh(w.clock.now() + 1), 'fresh'), 'applied');
+});
+
+for (const kind of ['working', 'before-start', 'known', 'ambiguous'] as const) {
+  it('an old SessionEnd cannot erase newer ' + kind + ' evidence, including after reopening', async context => {
+    const w = await World.open(context);
+    const start = w.clock.now() + 1;
+    if (kind !== 'before-start') await take(w, fresh(start), 'next');
+    if (kind !== 'working') await take(w, kind === 'ambiguous' ? unknownApproval : approvalPrompt('held'), 'next');
+    const latest = w.clock.now();
+    // A late hook must not lower the cutoff for a later SessionEnd.
+    await take(w, {kind: 'session-started'}, 'next', {turn: unknown, observedAtMs: start - 1});
+    await w.crashAndRestart();
+    const live = record(w);
+    if (kind !== 'working') assert.equal(live.attention.items.length, 1);
+    for (const observedAtMs of [latest - 1, latest]) {
+      assert.equal(await take(w, runtimeEnded, 'old', {turn: unknown, observedAtMs}), 'stale');
+      assert.deepEqual(record(w), live);
+    }
+    assert.equal(await take(w, runtimeEnded, 'next', {turn: unknown}), 'applied');
+    assert.equal(w.store.records().length, 0);
+  });
+}
+
+for (const existing of [false, true]) {
+  it('only evidence newer than an observed end can restore an identified wait on a ' + (existing ? 'retired' : 'missing') + ' root', async context => {
+    const w = await World.open(context);
+    if (existing) await finish(w);
+    w.clock.advance(10);
+    const end = w.clock.now();
+    w.clock.advance(5);
+    await take(w, runtimeEnded, 'old', {observedAtMs: end, turn: unknown});
+    assert.equal(await take(w, {kind: 'session-started'}, 'old', {turn: unknown, observedAtMs: end - 3}), 'stale');
+    assert.equal(await take(w, approvalPrompt('old'), 'delayed', {observedAtMs: end - 1}), 'stale');
+    assert.equal(w.store.records().length, 0);
+    assert.equal(await take(w, approvalPrompt('new'), 'next', {observedAtMs: end + 1}), 'applied');
+    assert.equal(await take(w, approvalPrompt('late'), 'delayed', {observedAtMs: end - 1}), 'stale');
+    assert.equal(await take(w, unknownApproval, 'next'), 'applied');
+    assert.equal(record(w).attention.items.length, 2);
+  });
+}
+
+it('a late end uses its observation instant to distinguish an old request from a new activation', async context => {
+  const w = await World.open(context);
+  await finish(w);
+  const end = w.clock.now() + 1;
+  w.clock.advance(10);
+  await take(w, runtimeEnded, 'old', {observedAtMs: end, turn: unknown});
+  await take(w, runtimeEnded, 'old', {observedAtMs: end + 2, turn: unknown});
+  assert.equal(await take(w, approvalPrompt('late'), 'delayed', {observedAtMs: end + 1}), 'stale');
+  const next = end + 3;
+  assert.equal(await take(w, approvalPrompt('new'), 'next', {observedAtMs: next + 1}), 'applied');
+  assert.equal(await take(w, fresh(next), 'next', {observedAtMs: next}), 'applied');
+  assert.equal(record(w).work.state, 'active');
+  assert.equal(record(w).attention.items.length, 1);
+  assert.equal(await take(w, runtimeEnded, 'next', {turn: unknown}), 'applied');
+});
+
+it('a tied request remains uncertain without establishing active work', async context => {
+  const w = await World.open(context);
+  await finish(w);
+  const end = w.clock.now() + 1;
+  await take(w, runtimeEnded, 'old', {turn: unknown});
+  assert.equal(await take(w, approvalPrompt('tied'), 'next', {observedAtMs: end}), 'applied');
+  assert.equal(await take(w, fresh(end), 'next', {observedAtMs: end}), 'stale');
+  assert.equal(record(w).attention.items.length, 1);
+  assert.notEqual(record(w).work.state, 'active');
+  assert.equal(await take(w, runtimeEnded, 'next', {turn: unknown}), 'applied');
 });

@@ -84,14 +84,17 @@ export type TransitionResult = {
 const empty = (state: SessionState, outcome: TransitionResult['outcome'], refusal?: Refusal): TransitionResult =>
   ({outcome, ...(refusal === undefined ? {} : {refusal}), changed: [], removed: [], ended: [], occurrences: [], dueMs: expiryOf(state.sessions.values(), state.guards)});
 
+const guardExpiry = (guard: RetirementGuard): number =>
+  guard.atMs + (guard.resumeOnly === true ? SESSION_LIMITS.resumeWindowMs : SESSION_LIMITS.sessionAgeMs);
+
 /**
- * The next instant a session goes a day without lifecycle evidence or a guard is a day old, which an expiry transition
+ * The next instant a session goes a day without lifecycle evidence or a guard expires, which an expiry transition
  * handles. It is the only change that falls due without evidence besides the core's start.
  */
 export function expiryOf(sessions: Iterable<StoredSession>, guards: readonly RetirementGuard[]): number | undefined {
   let due = Infinity;
   for (const session of sessions) due = Math.min(due, session.lastEvidenceAtMs + SESSION_LIMITS.sessionAgeMs);
-  for (const guard of guards) due = Math.min(due, guard.atMs + SESSION_LIMITS.sessionAgeMs);
+  for (const guard of guards) due = Math.min(due, guardExpiry(guard));
   return due === Infinity ? undefined : due;
 }
 
@@ -151,9 +154,12 @@ function subtree(sessions: ReadonlyMap<string, StoredSession>, root: string): Se
   return ids;
 }
 
-/** Guards after a change at `atMs`: a day's worth, at most `SESSION_LIMITS.retirements`, the newest kept. */
-const pruned = (guards: readonly RetirementGuard[], atMs: number): RetirementGuard[] =>
-  guards.filter(guard => guard.atMs > atMs - SESSION_LIMITS.sessionAgeMs).slice(-SESSION_LIMITS.retirements);
+/** The two independent FIFO limits keep short-lived resume markers from displacing any retirement. */
+function pruned(guards: readonly RetirementGuard[], atMs: number): RetirementGuard[] {
+  const active = guards.filter(guard => guardExpiry(guard) > atMs);
+  return [...active.filter(guard => guard.resumeOnly !== true).slice(-SESSION_LIMITS.retirements),
+    ...active.filter(guard => guard.resumeOnly === true).slice(-SESSION_LIMITS.resumeMarkers)];
+}
 
 /**
  * Retires the named sessions and every descendant in one change, leaving a bounded guard for each against recognizable
@@ -235,6 +241,13 @@ function occurrencesOf(observation: LifecycleObservation, before: StoredSession 
   return occurrences;
 }
 
+function conflictsWithGoalTurn(previous: StoredSession): boolean {
+  return previous.parent.status === 'known' || previous.ordering.status === 'known' ||
+    previous.watermarks.some(item => item.dimension === 'activity') ||
+    previous.unavailable.some(item => (item.dimension === 'turn' || item.dimension === 'activity' || item.dimension === 'parent') &&
+      (item.reason === 'ambiguous' || item.reason === 'lost'));
+}
+
 /**
  * Recheck the observer's binding in the same transition that selects or ends the turn. A continuation
  * cannot create a session, recover a conflict, or retire a wait by selecting a newer turn. The prompt
@@ -244,11 +257,8 @@ function matchesContinuation(previous: StoredSession | undefined, observation: L
   const {event, turn} = observation;
   if (!('continuation' in event)) return true;
   const {generation, previousTurnId} = event.continuation;
-  if (previous === undefined || previous.generation !== generation || previous.parent.status === 'known' ||
+  if (previous === undefined || previous.generation !== generation || conflictsWithGoalTurn(previous) ||
     previous.turn.status !== 'known' || turn.status !== 'known' || turn.id === previousTurnId) return false;
-  if (previous.ordering.status === 'known' || previous.watermarks.some(item => item.dimension === 'activity') ||
-    previous.unavailable.some(item => (item.dimension === 'turn' || item.dimension === 'activity' || item.dimension === 'parent') &&
-      (item.reason === 'ambiguous' || item.reason === 'lost'))) return false;
   if (!previous.notices.some(notice => notice.turn.status === 'known' && notice.turn.id === previousTurnId) ||
     previous.notices.some(notice => sameTurn(notice.turn, turn)) || previous.retiredTurns.includes(turn.id)) return false;
   if (event.kind === 'turn-started') {
@@ -261,26 +271,110 @@ function matchesContinuation(previous: StoredSession | undefined, observation: L
   return previous.activity === 'active' && previous.turn.id === turn.id && previous.retiredTurns.at(-1) === previousTurnId;
 }
 
+// A new root may race SessionStart. A finish with a predecessor needs the stricter continuation path.
+function matchesResume(previous: StoredSession | undefined, through: number, markers: readonly RetirementGuard[], marker: RetirementGuard | undefined,
+  observation: LifecycleObservation, context: TransitionContext): boolean {
+  const {event, turn} = observation;
+  if (!('resume' in event)) return true;
+  if (turn.status !== 'known' || previous && conflictsWithGoalTurn(previous)) return false;
+  const start = event.resume.startedAtMs;
+  if (event.kind !== 'turn-started') {
+    return previous?.activity === 'active' && sameTurn(previous.turn, turn) && previous.codexResumeAtMs === start;
+  }
+  // At saturation, a missing marker could have been evicted. Once one expires, every
+  // earlier eviction is outside the same delivery window too.
+  if (markers.length >= SESSION_LIMITS.resumeMarkers) return false;
+  const closed = marker?.closedResumes ?? [];
+  if (!afterRetirement(start, through, context) || closed.length >= SESSION_LIMITS.retiredTurns || closed.includes(turn.id)) return false;
+  if (!previous) return true;
+  if (previous.notices.length !== 0 || previous.retiredTurns.length !== 0) return false;
+  const idle = previous.turn.status === 'unknown' && previous.activity === 'idle';
+  if (idle && previous.attention.length === 0) return true;
+  const early = previous.codexEarlyRequest;
+  return early?.turn === turn.id && early.atMs >= start &&
+    (idle || previous.activity === 'unknown' && sameTurn(previous.turn, turn)) &&
+    previous.attention.every(wait => wait.id.status === 'known' && sameTurn(wait.turn, turn));
+}
+
+function afterRetirement(at: number, through: number, context: TransitionContext): boolean {
+  return at > through && at >= context.startedAtMs && at <= context.wallMs && context.wallMs - at < SESSION_LIMITS.resumeWindowMs;
+}
+
+// Retain an overtaking end without creating a session. A marker for a missing root affects only
+// resume admission. In particular it must never suppress an ordinary hook, request or child.
+function closeResume(state: SessionState, observation: LifecycleObservation, old: RetirementGuard | undefined, now: number): TransitionResult {
+  const guard: RetirementGuard = old ? {...old, atMs: now} : {id: 'resume:' + entityOf(observation.identity), identity: observation.identity,
+    atMs: now, resumeOnly: true, turns: [], keys: [], ordering: []};
+  const {turn, event, observedAtMs} = observation;
+  if (event.kind === 'runtime-ended') {
+    if ((guard.resumeThroughMs ?? -1) >= observedAtMs) return empty(state, 'stale');
+    guard.resumeThroughMs = observedAtMs;
+  } else {
+    const closed = guard.closedResumes ?? [];
+    if (turn.status !== 'known' || closed.includes(turn.id)) return empty(state, 'stale');
+    // At capacity the full list blocks every resume. Renew its deadline for each
+    // further close, so none can arrive after the guard but inside its own window.
+    if (closed.length < SESSION_LIMITS.retiredTurns) guard.closedResumes = [...closed, turn.id];
+  }
+  const guards = pruned([...state.guards.filter(item => item !== old), guard], now);
+  return {...empty(state, 'applied'), guards, dueMs: expiryOf(state.sessions.values(), guards)};
+}
+
 function observe(state: SessionState, observation: LifecycleObservation, context: TransitionContext): TransitionResult {
   const {nowMs: now} = context;
   const id = entityOf(observation.identity);
   const kind = observation.event.kind;
   const previous = state.sessions.get(id);
   if (!matchesContinuation(previous, observation, context.startedAtMs)) return empty(state, 'stale');
-  // Read evidence and a runtime end describe a known session; alone they cannot establish one.
-  if (previous === undefined && (kind === 'read-observed' || kind === 'runtime-ended')) return empty(state, 'stale');
-  // An observation older than the retention window is not new activity. It is judged by the wall clock, not the change's
-  // instant, so a corrected clock jump cannot strand producers.
+  if (previous === undefined && kind === 'read-observed') return empty(state, 'stale');
   if (observation.observedAtMs <= context.wallMs - SESSION_LIMITS.sessionAgeMs) return empty(state, 'stale');
-  const guardOf = (key: string): RetirementGuard | undefined => state.guards.find(guard => guard.id === key);
-  const old = guardOf(id);
-  const parent = observation.parent;
-  if (guarded(observation, old) || previous === undefined && old !== undefined && !eligibleStart(observation) ||
-    previous === undefined && parent.status === 'known' && !state.sessions.has(entityOf(parent.identity)) && guardOf(entityOf(parent.identity)) !== undefined) {
+  const old = state.guards.find(item => item.id === id);
+  const markers = state.guards.filter(item => item.resumeOnly === true);
+  const marker = markers.find(item => item.id === 'resume:' + id);
+  // For a delayed local SessionEnd, its receipt can follow the next activation.
+  // Older guards lack the observation instant and retain the receipt cutoff.
+  const through = Math.max(old?.resumeThroughMs ?? old?.atMs ?? -1, marker?.resumeThroughMs ?? -1);
+  const {event, parent, turn, identity, observedAtMs} = observation;
+  const localRoot = identity.provider === 'codex' && identity.client === 'local' && parent.status !== 'known';
+  if (previous === undefined && kind === 'runtime-ended') {
+    return localRoot && afterRetirement(observedAtMs, through, context) ?
+      closeResume(state, observation, marker, now) : empty(state, 'stale');
+  }
+  if (guarded(observation, old)) return empty(state, 'stale');
+  // Ordinary retirements are also FIFO. If full, the oldest retained receipt is
+  // an upper bound on any evicted cutoff. Apply this uncertainty only to starts.
+  if (!old && 'resume' in event && event.kind === 'turn-started' &&
+    state.guards.length - markers.length === SESSION_LIMITS.retirements) {
+    const oldest = state.guards.find(item => item.resumeOnly !== true);
+    if (oldest && event.resume.startedAtMs <= oldest.atMs) return empty(state, 'stale');
+  }
+  if (!matchesResume(previous, through, markers, marker, observation, context)) {
+    // An uncertain SDK delivery may send the matching terminal before the first start reaches the core.
+    if ('resume' in event && event.kind !== 'turn-started' && afterRetirement(event.resume.startedAtMs, through, context) &&
+      (!previous || previous.turn.status === 'unknown' || previous.codexEarlyRequest?.turn === (turn.status === 'known' ? turn.id : undefined) &&
+        previous.activity === 'unknown')) return closeResume(state, observation, marker, now);
     return empty(state, 'stale');
   }
+  if (!previous && old && localRoot && (kind === 'turn-ended' || kind === 'turn-interrupted')) {
+    return closeResume(state, observation, marker, now);
+  }
+  // The Desktop observer forwards routed waits immediately, even when activation is still awaiting a reply.
+  // No hint, unknown turn or old request can establish a new root through a retirement guard.
+  const request = localRoot &&
+    (event.kind === 'attention-approval' || event.kind === 'attention-input' || event.kind === 'question-continuing');
+  const identified = request && turn.status === 'known' && event.attention.status === 'known' && observation.ordering.status === 'unknown';
+  // A delayed session hook cannot reopen the old wait. A tie is not proof a request predates the end.
+  if ((localRoot && kind === 'session-started' || identified) && observedAtMs < through) return empty(state, 'stale');
+  const earlyRequest = identified && afterRetirement(observedAtMs, -1, context);
+  if (previous === undefined && old !== undefined && !eligibleStart(observation) && !earlyRequest ||
+    previous === undefined && parent.status === 'known' && !state.sessions.has(entityOf(parent.identity)) &&
+      state.guards.some(item => item.id === entityOf(parent.identity))) return empty(state, 'stale');
   if (previous !== undefined && kind === 'runtime-ended') {
     if (oldEnd(observation, previous)) return empty(state, 'stale');
+    // A turnless end can race a new activation or its request. Preserve both
+    // when producer instants tie, even if another delayed hook arrived later.
+    if (localRoot && observedAtMs <= Math.max(through, previous.codexResumeAtMs ?? -1,
+      previous.codexEarlyRequest?.atMs ?? -1, previous.codexRequestAtMs ?? -1)) return empty(state, 'stale');
     const {removed, guards} = retireTrees(state, [id], now, observation);
     const sessions = [...state.sessions.values()].filter(session => !removed.has(session.id));
     return {
@@ -296,6 +390,10 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   if (reduced.capacity === true) return empty(state, 'refused', 'capacity');
   const session = reduced.session;
   if (session === undefined) return empty(state, reduced.outcome);
+  if (request) session.codexRequestAtMs = Math.max(session.codexRequestAtMs ?? -1, Math.min(observedAtMs, context.wallMs));
+  if (earlyRequest && turn.status === 'known' && (!previous || previous.turn.status === 'unknown' && previous.activity === 'idle')) {
+    session.codexEarlyRequest ??= {turn: turn.id, atMs: observedAtMs};
+  }
   const outcome = reduced.outcome === 'ambiguous' ? 'ambiguous' : 'applied';
   // A terminal hook naming an unselected prompt can only change its own waits and private guard.
   if (reduced.attentionOnly === true) return changedOne(state, session, outcome, occurrencesOf(observation, previous, session, reduced.fresh));
@@ -387,7 +485,7 @@ function archived(state: SessionState, observation: LifecycleObservation, contex
  */
 function expire(state: SessionState, now: number): TransitionResult {
   const gone = [...state.sessions.values()].filter(session => session.lastEvidenceAtMs <= now - SESSION_LIMITS.sessionAgeMs);
-  if (gone.length === 0 && !state.guards.some(guard => guard.atMs <= now - SESSION_LIMITS.sessionAgeMs)) return empty(state, 'duplicate');
+  if (gone.length === 0 && !state.guards.some(guard => guardExpiry(guard) <= now)) return empty(state, 'duplicate');
   const guards = pruned(state.guards, now);
   const sessions = [...state.sessions.values()].filter(session => !gone.includes(session));
   return {

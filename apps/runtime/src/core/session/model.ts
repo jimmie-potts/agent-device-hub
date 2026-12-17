@@ -13,6 +13,8 @@ export const SESSION_LIMITS = Object.freeze({
   sessions: 128,
   /** Retirement guards it keeps. */
   retirements: 128,
+  /** Independently bounded replay markers only for the observer delivery window. */
+  resumeMarkers: 128, resumeWindowMs: 30_000,
   /**
    * Per session. Retry keys and retired turns keep the newest; past its notice or watermark limit a session retires
    * superseded notices and drops answered attention's watermarks below a floor (Hub #2021, `reducer.ts`), and is
@@ -95,6 +97,12 @@ export type StoredSession = {
   retiredTurns: string[];
   /** Interrupt overtook these possible Codex starts on the selected finish. Never filters requests. */
   codexInterruptedStarts?: string[];
+  /** Bind a fresh resume's terminal to the exact observed start, even across a core restart. */
+  codexResumeAtMs?: number;
+  /** A routed wait can reach a root before the reply that confirms its start. */
+  codexEarlyRequest?: {turn: string; atMs: number};
+  /** A later-delivered hook cannot lower the latest local request time for SessionEnd. */
+  codexRequestAtMs?: number;
   /** Root Claude denials and Stops received during other work. A Stop can be blocked and allow another request. */
   claudePromptEnds?: {id: string; kind: 'denial' | 'unselected-stop'}[];
   /** Latest producer instant through which a card was actually retired on each retained Claude prompt. */
@@ -107,6 +115,11 @@ export type StoredSession = {
 
 /** What the core keeps of a retired session for a day, so its delayed events cannot bring it back. */
 export type RetirementGuard = {
+  /** A terminal can arrive before a resumed turn. Block only that resume, never a hook or approval. */
+  closedResumes?: string[];
+  /** A missing root's end prevents delayed resume, but does not itself retire other evidence. */
+  resumeOnly?: true;
+  resumeThroughMs?: number;
   /** A late child start must not restore displaced work. */
   childWorkAtMs?: number;
   id: string; identity: Identity; atMs: number; turns: string[]; keys: string[]; ordering: {epoch: string; sequence: number}[];

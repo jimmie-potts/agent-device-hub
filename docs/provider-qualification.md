@@ -111,6 +111,13 @@ procedure](mac-codex-hook-qualification.md#automatic-goal-continuations)
 describes the required binding and gaps. This exercise covers the bundled
 server. Verify the installed Desktop connection separately.
 
+The same bundled server produced a new root turn without UserPromptSubmit
+when a paused or blocked goal resumed on a loaded thread. After a restart
+the first work could carry SessionStart. Activating before loading the
+thread produced no work until the resume. The [explicit resume checks](mac-codex-hook-qualification.md#explicit-goal-resume)
+use synthetic Desktop requests. The actual client can omit evidence and
+requires separate verification.
+
 ## Mac Codex approvals and subagents
 
 [Hub #1867](https://github.com/jimmie-potts/agent-device-hub/issues/1867) forwards Codex PermissionRequest, SubagentStart and SubagentStop from the Mac Codex hook wrapper (`apps/runtime/bin/mac-codex-hook.mjs`). The [Codex hook reference](https://learn.chatgpt.com/docs/hooks) was read on 2026-11-19. The evidence classes for that path differ:

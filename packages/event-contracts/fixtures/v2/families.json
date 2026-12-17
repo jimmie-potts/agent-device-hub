@@ -2689,6 +2689,27 @@
     "ordering": {"status": "unknown"}
    }
   },
+  "lifecycle-resume": {
+   "specversion": "1.0",
+   "bunnyprofile": "2.0",
+   "id": "obs-resume",
+   "source": "bunny/parts/hub-e6a2d6a4e0ad3addcbbe9a512caa9dbd",
+   "type": "org.bunny.lifecycle.observed",
+   "subject": "696dc7b2fdd35f4e9dc98dafb31d68d30cdd5209fd617dab6570a243855f18a5",
+   "time": "2026-10-06T12:00:00.000Z",
+   "kind": "occurrence",
+   "datacontenttype": "application/json",
+   "dataschema": "https://bunny.invalid/events/lifecycle/2.7",
+   "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+   "data": {
+    "identity": {"provider": "codex", "client": "local", "hostId": "host-a", "sourceId": "codex-hooks", "sessionId": "session-root"},
+    "turn": {"status": "known", "id": "turn-8"},
+    "parent": {"status": "unknown"},
+    "event": {"kind": "turn-started", "resume": {"startedAtMs": 1791288000000}},
+    "observedAtMs": 1791288000000,
+    "ordering": {"status": "unknown"}
+   }
+  },
   "lifecycle-child": {
    "specversion": "1.0",
    "bunnyprofile": "2.0",

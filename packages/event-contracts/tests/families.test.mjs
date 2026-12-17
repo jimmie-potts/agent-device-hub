@@ -161,6 +161,7 @@ test('each family has one kind and one type, and its schema is built from the sh
       || (family === 'lifecycle' && dataschema === 'https://bunny.invalid/events/lifecycle/2.5')
       // Codex goal continuations (Hub #2312).
       || (family === 'lifecycle' && dataschema === 'https://bunny.invalid/events/lifecycle/2.6')
+      || (family === 'lifecycle' && dataschema === 'https://bunny.invalid/events/lifecycle/2.7')
       || (['attention-raised', 'attention-cleared', 'turn-ended'].includes(family) && dataschema === `https://bunny.invalid/events/${family}/2.1`));
     assert.ok(usesBlocks(schema), `${family} uses the blocks`);
     for (const uri of refs(schema)) assert.ok(profile(uri) || coreFamilies.some(other => other.dataschema === uri), `${family}: ${uri}`);
@@ -344,4 +345,27 @@ test('core automation definitions admit only their owner, entity and declared fi
   const message = structuredClone(fixtures.valid['automation-routine']);
   message.data.actions[0].data.expectedGeneration = {epoch: 'synthetic', sequence: 1};
   assert.equal(v.validate(message).ok, false, 'a stored routine action has no runtime guard');
+});
+
+test('a fresh Codex resume uses the local feed and a matching start instant', () => {
+  const original = fixtures.valid.lifecycle;
+  const identity = {...original.data.identity, provider: 'codex', client: 'local'};
+  const unknown = {status: 'unknown'}, turn = {status: 'known', id: 'next'};
+  const resume = {startedAtMs: 100};
+  const start = {kind: 'turn-started', resume};
+  const valid = (event, changes = {}, version = '2.7') => {
+    const data = {identity, event, turn, parent: unknown, ordering: unknown, observedAtMs: 100, ...changes};
+    return coreValidator().validate({...original, dataschema: 'https://bunny.invalid/events/lifecycle/' + version, subject: sessionEntityId(data.identity), data}).ok;
+  };
+  assert.equal(valid(start), true);
+  for (const kind of ['turn-ended', 'turn-interrupted']) assert.equal(valid({kind, resume}, {observedAtMs: 110}), true);
+  for (const invalid of [{kind: 'turn-started'}, {...start, kind: 'attention-resolved'}, {...start, result: 'succeeded'},
+    {...start, resume: {startedAtMs: 99}}, {...start, resume: {...resume, prompt: 'excluded'}}]) assert.equal(valid(invalid), false);
+  assert.equal(valid({kind: 'turn-ended', resume}, {observedAtMs: 99}), false);
+  for (const changes of [{identity: {...identity, client: 'desktop'}}, {identity: {...identity, provider: 'claude', client: 'code'}},
+    {turn: unknown}, {parent: {status: 'top-level'}}, {parent: {status: 'known', identity: {...identity, sessionId: 'root'}}},
+    {ordering: {status: 'known', authority: identity.sourceId, epoch: 'one', sequence: 1}}, {occurredAtMs: 99}, {title: original.data.title}]) {
+    assert.equal(valid(start, changes), false);
+  }
+  for (const version of ['2.0', '2.2', '2.3', '2.4', '2.5', '2.6']) assert.equal(valid(start, {}, version), false);
 });

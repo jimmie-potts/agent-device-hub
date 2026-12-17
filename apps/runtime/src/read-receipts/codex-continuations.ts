@@ -1,14 +1,15 @@
 import type {Identity} from '@jimmie-potts/event-contracts/v2/families';
+import {CodexResumes, type ResumeTarget} from './codex-resumes.js';
 import type {CodexReadTarget} from './codex-observer.js';
 
-type Binding = Readonly<{previousTurnId: string; generation: number}>;
+type Binding = Readonly<{previousTurnId: string; generation: number} | {startedAtMs: number}>;
 type Kind = 'turn-started' | 'turn-ended' | 'turn-interrupted';
 export type CodexContinuation = {
   identity: Identity;
   sessionId: string;
   turn: {status: 'known'; id: string};
   observedAtMs: number;
-  event: {kind: Kind; continuation: Binding};
+  event: {kind: Kind} & ({continuation: {previousTurnId: string; generation: number}} | {resume: {startedAtMs: number}});
 };
 type Running = {
   id: string;
@@ -17,7 +18,7 @@ type Running = {
   interrupt: boolean;
 };
 // A start and its possible fallback share one immutable binding on this connection.
-type Bound = {id: string; target: CodexReadTarget; binding: Binding};
+type Bound = {id: string; target: Pick<CodexReadTarget, 'identity'>; binding: Binding};
 type Cursor = {running: Running} | {completed: string; at: number};
 
 const required = new Set(['turn/started', 'turn/completed', 'hook/started', 'thread/goal/updated',
@@ -29,6 +30,7 @@ const identifier = (value: unknown): value is string => typeof value === 'string
 
 /** One stream only. Retain no message bodies or goal text. Losing a candidate never invalidates another request. */
 export class CodexContinuations {
+  readonly #resumes: CodexResumes | undefined;
   readonly #threads = new Map<string, Cursor>();
   // Replaying a predecessor or steering work can invalidate the next candidate, never the active terminal.
   readonly #terminals = new Map<string, Bound>();
@@ -37,7 +39,14 @@ export class CodexContinuations {
   readonly #discard: ((thread?: string) => void) | undefined;
 
   constructor(bind: (thread: string, turn: string) => CodexReadTarget | undefined, emit: (fact: CodexContinuation) => void,
-    discard?: (thread?: string) => void) {
+    discard?: (thread?: string) => void, resume?: (thread: string) => ResumeTarget | undefined) {
+    if (resume) this.#resumes = new CodexResumes(resume, (target, id, startedAtMs) => {
+      const thread = target.identity.sessionId;
+      if (this.#terminals.has(thread) || this.#terminals.size >= 128) return;
+      const active = {id, target, binding: target.previous ?? {startedAtMs}};
+      this.#terminals.set(thread, active);
+      this.#report(active, 'turn-started', startedAtMs);
+    });
     this.#discard = discard;
     this.#bind = bind;
     this.#emit = emit;
@@ -47,11 +56,19 @@ export class CodexContinuations {
     return omitted == null || (Array.isArray(omitted) && omitted.every(method => typeof method === 'string' && !required.has(method)));
   }
 
-  reset(): void {this.#threads.clear(); this.#discard?.();}
+  request(key: string, method: string, params: Record<string, unknown> | undefined, now: number): void {
+    this.#resumes?.trackStart(key, method, params?.threadId);
+    if (params) this.#resumes?.request(key, method, params, now);
+  }
+
+  reply(key: string, result: unknown, now: number, refused: boolean): void {this.#resumes?.reply(key, result, now, refused);}
+
+  reset(): void {this.#resumes?.reset(); this.#threads.clear(); this.#discard?.();}
 
   client(method: string, params: Record<string, unknown>): void {
     if (!competing.has(method)) return;
     if (!identifier(params.threadId)) {this.reset(); return;}
+    this.#resumes?.competing(params.threadId, method);
     const cursor = this.#threads.get(params.threadId);
     if (cursor && 'running' in cursor && (method === 'thread/goal/set' || method === 'thread/goal/clear')) {
       cursor.running.goal = false;
@@ -59,6 +76,7 @@ export class CodexContinuations {
   }
 
   server(method: string, params: Record<string, unknown>, now: number): void {
+    this.#resumes?.server(method, params, now);
     if (!required.has(method)) return;
     const thread = params.threadId;
     if (!identifier(thread)) {this.reset(); return;}
@@ -123,6 +141,6 @@ export class CodexContinuations {
 
   #report({target, id, binding}: Bound, kind: Kind, observedAtMs: number): void {
     this.#emit({identity: target.identity, sessionId: target.identity.sessionId, turn: {status: 'known', id}, observedAtMs,
-      event: {kind, continuation: binding}});
+      event: 'startedAtMs' in binding ? {kind, resume: binding} : {kind, continuation: binding}});
   }
 }
