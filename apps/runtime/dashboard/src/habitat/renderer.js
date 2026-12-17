@@ -15,6 +15,8 @@ export function mountHabitat(root, callbacks={}) {
   if(!ctx){$('loading').textContent='Canvas is unavailable. Use the session status list below.';callbacks.unavailable?.();controller.abort();return null;}
   const W=world.width,H=world.height;
   const labels={working:'Working',idle:'Idle',approval:'Waiting for approval',input:'Waiting for input','needs-owner':'Needs you',question:'Question · continuing',finished:'Finished · unread',interrupted:'Interrupted',unknown:'Activity unknown'};
+  const approvalHint=a=>a.liveBound?a.approvalHint:undefined;
+  const statusLabel=a=>approvalHint(a)??labels[a.state];
   const names=['Clover','Pip','Hazel','Fern','Moss','Juniper','Olive','Maple','Sage','Basil'];
   const mixed=['working','working','working','working','idle','idle','approval','finished','idle','input'];
   let storageAvailable=true;
@@ -99,15 +101,18 @@ export function mountHabitat(root, callbacks={}) {
     $('motion-note').textContent=reduced.matches?'Reduced motion · poses update without travel':motionPaused?'Motion paused · poses update without travel':'Candles on. Make yourself at home.';
     const working=agents.filter(a=>a.state==='working'||a.state==='question').length;
     const waiting=agents.filter(a=>a.state==='approval'||a.state==='input'||a.state==='needs-owner').length;
-    $('summary').textContent=`10 bunnies · ${working} working${waiting?` · ${waiting} waiting`:''}`;
+    const countLabel=agents.some(approvalHint)?(waiting===1?'needs attention':'need attention'):'waiting';
+    $('summary').textContent=`10 bunnies · ${working} working${waiting?` · ${waiting} ${countLabel}`:''}`;
     for(const a of agents){
       const btn=$(`agent-${a.id}`);btn.dataset.state=a.state;btn.dataset.assigned=String(!!a.liveBound);btn.dataset.uncertain=String(!!a.liveUncertain);btn.setAttribute('aria-pressed',String(a.id===selected));
       btn.style.setProperty('--apron',a.apron);btn.querySelector('.agent-name').textContent=a.name;btn.querySelector('.client').textContent=a.client;
       const dest=a.route.length?` → ${rooms[a.targetRoom].name}`:` · ${rooms[a.room].name}`;
-      btn.querySelector('.agent-status-text').textContent=(a.liveBound?(a.liveUncertain?'Live · uncertain · ':'Live · '):a.liveResident?'No session · ':'')+labels[a.state]+dest;
+      btn.querySelector('.agent-status-text').textContent=(a.liveBound?(a.liveUncertain?'Live · uncertain · ':'Live · '):a.liveResident?'No session · ':'')+statusLabel(a)+dest;
       btn.querySelector('.dot').className='dot'+(['approval','input','needs-owner','finished'].includes(a.state)?' waiting':['unknown','interrupted'].includes(a.state)?' unknown':'');
     }
     const a=agents[selected];$('selected-name').textContent=`${a.id+1}. ${a.name} · ${a.client}`;$('agent-state').value=a.state;$('agent-state').disabled=!!(a.liveResident||a.liveBound);root.querySelector('label[for="agent-state"]').textContent=a.liveBound?'Observed agent state':a.liveResident?'Unassigned resident':'Simulated agent state';
+    const approvalOption=$('agent-state').querySelector('option[value=approval]'),approvalText=approvalHint(a)??labels.approval;
+    if(approvalOption.textContent!==approvalText)approvalOption.textContent=approvalText;
     const target=conversation(selected);
     if(conversationSelection&&(conversationSelection.id!==selected||conversationSelection.key!==target.key||!target.href))conversationSelection=null;
     const hint=target.href?(conversationSelection?`Click Bunny ${selected+1} again to open this conversation in Codex. You can also press Enter or Space on its resident entry.`:`Click Bunny ${selected+1} for details, then click it again to open this conversation in Codex.`):target.reason;
@@ -456,7 +461,7 @@ export function mountHabitat(root, callbacks={}) {
     ctx.fillStyle=['approval','input','needs-owner','finished'].includes(a.state)?'#ecd19a':'#292515';ctx.strokeStyle='#dfcfaa';ctx.lineWidth=1.4;
     ctx.beginPath();ctx.arc(a.x-24,badgeY,13,0,Math.PI*2);ctx.fill();ctx.stroke();ctx.fillStyle=['approval','input','needs-owner','finished'].includes(a.state)?'#2a2010':'#f6e6c7';ctx.fillText(mark,a.x-24,badgeY+.5);
     if((a.id===selected||a.id===hovered)&&!workshopFocus&&!dormFocus&&!mailFocus){
-      const text=`${a.name} · ${labels[a.state]}`;ctx.font='500 19px system-ui';const tw=ctx.measureText(text).width+24;
+      const text=`${a.name} · ${statusLabel(a)}`;ctx.font='500 19px system-ui';const tw=ctx.measureText(text).width+24;
       const xx=Math.max(8,Math.min(W-tw-8,a.x-tw/2)),yy=badgeY-44;
       ctx.fillStyle='#1c170ff2';ctx.strokeStyle='#bc9e69';roundRect(xx,yy,tw,30,8);ctx.fill();ctx.stroke();ctx.fillStyle='#fff0cf';ctx.fillText(text,xx+tw/2,yy+16);
     }
@@ -546,7 +551,7 @@ export function mountHabitat(root, callbacks={}) {
     apply(id,data){
       const a=agents[id];if(!a)return;const changed=a.state!==data.state,wasUncertain=a.liveUncertain;
       a.liveResident=true;a.liveBound=true;setLiveUncertainty(a,!!data.uncertain);a.name=data.name;a.client=data.client;
-      a.state=data.state;
+      a.state=data.state;a.approvalHint=data.approvalHint;
       if(!a.liveUncertain&&(changed||wasUncertain||!a.liveApplied)){plan(a);a.liveApplied=true;}
       $('demo').disabled=true;refreshControls();
     },

@@ -71,6 +71,28 @@ void test('the chip follows the hub status: attention over work over a finished 
   assert.equal(CHIP_TEXT.finished, 'Finished · unread');
 });
 
+void test('only unconfirmed anonymous approvals in local Codex call for a check, with attention intact', () => {
+  const local = {...record().identity, provider: 'codex', client: 'local'} as const;
+  const marker = {...approval, id: {status: 'unknown'}} as const;
+  const pending = {identity: local, work: 'active', attention: [marker], unavailable: [{dimension: 'attention', reason: 'ambiguous'}]} satisfies Partial<SessionFacts>;
+  const row = sessionRow(view(pending));
+  assert.equal(row.chip, 'approval');
+  assert.equal(faceText(row, true), 'Check approval');
+  assert.equal(faceText(row, false), 'Stale');
+  assert.equal(row.uncertain, false);
+  assert.deepEqual(row.attention, ['Approval · unconfirmed']);
+  assert.deepEqual(agentSummary([row], true), {working: 0, attention: 1, unread: 0});
+  assert.equal(chipTextOf(view({...pending, unavailable: [{dimension: 'attention', reason: 'lost'}]})), 'Check approval');
+  for (const other of [
+    view({...pending, unavailable: []}),
+    view({...pending, attention: [approval]}),
+    view({...pending, attention: [marker, approval]}),
+    view({...pending, attention: [marker, question]}),
+    view({...pending, identity: {...local, client: 'desktop'}}),
+    view({...pending, identity: record().identity}),
+  ]) assert.equal(chipTextOf(other), 'Waiting for approval');
+});
+
 void test('a detail this version does not know falls back to its class', () => {
   const waiting = view({attention: [question]});
   assert.equal(chipOf({...waiting, status: {class: 'needs-owner', detail: 'review'}}), 'needs-owner');

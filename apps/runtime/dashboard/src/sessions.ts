@@ -5,7 +5,7 @@
 // and never infers readership from missing evidence: a finished turn shows unread until the record holds the evidence
 // that clears it on the devices too (owner decision, 2026-10-08).
 import type {Attention, Companion, Identity} from '@jimmie-potts/event-contracts/v2/families';
-import {forConsumer, knownDetail, noticeCounts, type ConsumerPolicy, type SessionView} from '@jimmie-potts/event-contracts/v2/session-view';
+import {forConsumer, knownDetail, noticeCounts, unconfirmedCodexApproval, type ConsumerPolicy, type SessionView} from '@jimmie-potts/event-contracts/v2/session-view';
 
 /**
  * The state a session's chip shows, most pressing first: an approval, an input or a question to answer (or, for a
@@ -118,12 +118,19 @@ export function chipOf(view: SessionView): SessionChip {
 
 const RESULT_TEXT: Readonly<Record<string, string>> = {succeeded: 'Succeeded', failed: 'Failed', cancelled: 'Cancelled'};
 
+// Keep approval priority without claiming the local hook reached a person. Both displays use the same test.
+export function approvalHint(view: SessionView): string | undefined {
+  return unconfirmedCodexApproval({identity: view.identity, attention: view.attention.items, unavailable: view.unavailable})
+    ? 'Check approval' : undefined;
+}
+
 /**
- * The chip's words for a session: the chip's own, except that a finished turn that records its task's result names it
+ * Name an uncertain approval or the recorded result of a finished turn, when available
  * (Hub #505): `Failed · unread` while it counts as finished, and `Failed` once the dashboard's policy retired it. A
  * finished turn without a result never names one, so the dashboard never claims success it has no evidence of.
  */
 export function chipTextOf(view: SessionView, chip: SessionChip = chipOf(view)): string {
+  if (chip === 'approval') return approvalHint(view) ?? CHIP_TEXT.approval;
   const counting = view.outcome.notices.filter(notice => noticeCounts(notice, view.turn));
   const result = [...counting].reverse().find(notice => notice.result !== undefined)?.result;
   const text = result === undefined ? undefined : RESULT_TEXT[result];
@@ -179,7 +186,8 @@ export function sessionRow(view: SessionView): SessionRow {
     id: view.id, generation: view.generation, revision: view.revision, label: view.label, name, where,
     companions, companionTag, companionMore,
     chip, chipText: chipTextOf(view, chip), unread: finishedUnread(view), uncertain: uncertainty !== undefined, uncertainty,
-    attention: view.attention.items.map(attentionLine),
+    attention: chip === 'approval' && approvalHint(view) !== undefined
+      ? view.attention.items.map(() => 'Approval · unconfirmed') : view.attention.items.map(attentionLine),
     notices: view.outcome.notices.map(notice => ({id: notice.id, turn: notice.turn.status === 'known' ? notice.turn.id : 'unknown turn', acknowledgedBy: notice.acknowledgedBy})),
     lastEvidenceAtMs: view.lastEvidenceAtMs,
     facts: {

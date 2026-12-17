@@ -1,5 +1,5 @@
 // Presentation only: the runtime core and dashboard helpers own the meaning.
-import {chipOf,sessionName,clientName,uncertainOf} from '../sessions.ts';
+import {approvalHint,chipOf,sessionName,clientName,uncertainOf} from '../sessions.ts';
 import type {SessionView} from '@jimmie-potts/event-contracts/v2/session-view';
 import {THREAD_ID} from '../../../../chompi-bridge/src/windows/uri.ts';
 export type Binding={sessionId:string;bunnyId:number};
@@ -41,7 +41,8 @@ export function assignSession(bindings:readonly Binding[],sessionId:string,bunny
 }
 /** A resident's presentation: the dashboard's chip and the same uncertainty rule as its rows (Hub #1865). */
 export function presentation(record:SessionView,synced:boolean){
- return {state:chipOf(record),name:sessionName(record),client:clientName(record.identity),uncertain:!synced||uncertainOf(record)!==undefined};
+ const state=chipOf(record),hint=state==='approval'?approvalHint(record):undefined;
+ return {state,...(hint===undefined?{}:{approvalHint:hint}),name:sessionName(record),client:clientName(record.identity),uncertain:!synced||uncertainOf(record)!==undefined};
 }
 export type ConversationDestination={href?:string;key?:string;reason:string};
 export function conversationFor(record:SessionView,platform:string):ConversationDestination{
