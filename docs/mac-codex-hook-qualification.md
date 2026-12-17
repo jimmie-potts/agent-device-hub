@@ -84,7 +84,11 @@ A sync gap drops starts still waiting in the observer queue. A turn already
 sent can still report its exact terminal on the same native connection.
 Steering work or replaying the previous completion does not erase this
 binding. An Interrupt that reaches the owner before a queued start prevents
-it from reviving that turn.
+it from reviving that turn. The owner keeps at most 256 interrupted turn
+IDs privately on the selected finish. At that limit it refuses further
+automatic starts on that finish. A new prompt can still select work. The
+guard never hides a later permission request. A closure or gap also cancels
+future attempts to send a refused start for the affected connection or thread.
 
 The core accepts the handoff only on the same generation and completed
 predecessor with no pending attention. Stop and Interrupt remain the usual

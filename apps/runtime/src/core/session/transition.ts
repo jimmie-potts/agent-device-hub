@@ -252,7 +252,10 @@ function matchesContinuation(previous: StoredSession | undefined, observation: L
   if (!previous.notices.some(notice => notice.turn.status === 'known' && notice.turn.id === previousTurnId) ||
     previous.notices.some(notice => sameTurn(notice.turn, turn)) || previous.retiredTurns.includes(turn.id)) return false;
   if (event.kind === 'turn-started') {
-    return observation.observedAtMs >= startedAtMs && previous.turn.id === previousTurnId &&
+    // At capacity, refuse automatic selection until another turn supersedes this predecessor.
+    const blocked = previous.codexInterruptedStarts ?? [];
+    return blocked.length < SESSION_LIMITS.retiredTurns && !blocked.includes(turn.id) &&
+      observation.observedAtMs >= startedAtMs && previous.turn.id === previousTurnId &&
       previous.activity === 'idle' && previous.attention.length === 0;
   }
   return previous.activity === 'active' && previous.turn.id === turn.id && previous.retiredTurns.at(-1) === previousTurnId;

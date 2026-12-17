@@ -35,6 +35,7 @@ export class CodexAttentionPublisher {
   #ready = false;
   #lost = false;
   #sending = false;
+  #sendingStart: CodexAttention | undefined;
   #closed = false;
 
   constructor(path: string, report: (coverage: Coverage) => void) {
@@ -54,6 +55,8 @@ export class CodexAttentionPublisher {
   }
 
   discardStarts(thread?: string): void {
+    // A start in backoff is no longer in the queue. A lost binding must also prevent its next attempt.
+    if (thread === undefined || this.#sendingStart?.sessionId === thread) this.#sendingStart = undefined;
     this.#queue = this.#queue.filter(({event, sessionId}) => !(event.kind === 'turn-started' &&
       'continuation' in event && (thread === undefined || thread === sessionId)));
   }
@@ -118,12 +121,15 @@ export class CodexAttentionPublisher {
       const {key, draft} = lifecycleMessage({identity: {...feed, sessionId}, parent: {status: 'unknown'},
         ordering: {status: 'unknown'}, turn, observedAtMs, event});
       const message = prepareMessage(source, draft, {now: () => observedAtMs});
+      const start = 'continuation' in event && event.kind === 'turn-started' ? event.continuation : undefined;
+      this.#sendingStart = start ? fact : undefined;
       for (let backoff = 200; !this.#closed; backoff = Math.min(2000, backoff * 2)) {
+        if (start && this.#sendingStart !== fact) break;
         const remaining = observedAtMs + 30_000 - Date.now();
         if (remaining <= 0) {this.gap(); break;}
-        if ('continuation' in event && event.kind === 'turn-started') this.#dispatched.add(event.continuation);
         const result = await publishOnce({source, token, url, timeoutMs: Math.min(2400, remaining)}, key, message);
         if (this.#closed) return;
+        if (start && result.status !== 'rejected') this.#dispatched.add(start);
         if (result.status === 'published') {
           if (!this.#lost) this.#report('published');
           break;
@@ -133,6 +139,7 @@ export class CodexAttentionPublisher {
         if (!this.#lost) this.#report('observing');
         await delay(backoff, undefined, {ref: false});
       }
+      this.#sendingStart = undefined;
     }
   }
 }

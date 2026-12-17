@@ -273,3 +273,45 @@ it('an overtaking Interrupt keeps unrelated waits and prevents revival after the
   assert.equal(await take(w, continuation(gen), 'next'), 'stale');
   assert.equal(record(w).work.state, 'idle');
 });
+
+it('guarding an overtaken start never retires a later approval, even on the same turn', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  const interrupt = {kind: 'turn-interrupted'} as const;
+  await take(w, unknownApproval, 'next');
+  await take(w, interrupt, 'next');
+  const at = w.clock.now();
+  assert.equal(record(w).attention.items.length, 0);
+  await take(w, unknownApproval, 'next');
+  await take(w, approvalPrompt('identified'), 'next');
+  const after = record(w);
+  assert.deepEqual(after.attention.items.map(item => item.id.status), ['unknown','known']);
+  await w.crashAndRestart();
+  assert.equal(await take(w, interrupt, 'next', {observedAtMs: at}), 'duplicate');
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  assert.deepEqual(record(w), after);
+  await take(w, interrupt, 'next');
+  assert.deepEqual(record(w).attention.items.map(item => item.id), [{status: 'known', id: 'identified'}]);
+  await take(w, {kind: 'attention-resolved', attention: {status: 'known', id: 'identified'}}, 'next');
+  assert.equal(record(w).attention.items.length, 0);
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+});
+
+it('at the guard limit no delayed start can evict an earlier interruption or hide fresh attention', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  const selected = record(w);
+  for (let index = 0; index < 257; index++) await take(w, {kind: 'turn-interrupted'}, 'interrupted-' + index);
+  await w.crashAndRestart();
+  for (const turn of ['interrupted-0', 'interrupted-256', 'unverified']) {
+    assert.equal(await take(w, continuation(gen), turn), 'stale');
+  }
+  assert.deepEqual(record(w), selected);
+  await take(w, unknownApproval, 'interrupted-0');
+  assert.equal(record(w).attention.items.length, 1);
+  await take(w, {kind: 'turn-interrupted'}, 'interrupted-0');
+  assert.equal(record(w).attention.items.length, 0);
+  await take(w, turnStarted, 'real');
+  await take(w, turnEnded, 'real');
+  assert.equal(await take(w, continuation(gen, 'real'), 'fresh'), 'applied');
+});

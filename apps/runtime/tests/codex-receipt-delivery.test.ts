@@ -175,3 +175,43 @@ for (const loss of ['sync', 'coverage', 'closed', 'archive-other'] as const) {
     assert.equal(messages[0]?.includes('attention-approval'), true);
   });
 }
+
+for (const loss of ['gap', 'thread', 'unrelated'] as const) {
+  it(`a refused automatic start respects ${loss} invalidation before retry and still drains approvals`, async context => {
+    const messages: string[] = [];
+    const server = createServer((request, response) => {
+      let data = '';
+      request.setEncoding('utf8').on('data', chunk => {data += String(chunk);});
+      request.on('end', () => {
+        messages.push(data);
+        if (messages.length === 1) response.writeHead(503).end(JSON.stringify(errorBody('unavailable')));
+        else response.end(JSON.stringify({schema: REMOTE_SCHEMA, status: 'published'}));
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    context.after(() => {server.closeAllConnections(); server.close();});
+    const address = server.address(); assert.ok(address !== null && typeof address !== 'string');
+    const path = join(await stateDir(context), 'producer.json');
+    const source = {provider: 'codex', client: 'local', hostId: 'test', sourceId: 'hooks'} as const;
+    await writeFile(path, JSON.stringify({source, token: 'x'.repeat(43), qualified: true, enabled: true,
+      endpoint: `http://127.0.0.1:${address.port}/api/monitor/v1/events`}), {mode: 0o600});
+    const publisher = new CodexAttentionPublisher(path, coverage => {
+      // The second observing report is synchronous, immediately before the retry timer starts.
+      if (messages.length !== 1 || coverage !== 'observing') return;
+      if (loss === 'gap') publisher.gap();
+      else publisher.discardStarts(loss === 'thread' ? 'other' : 'separate');
+    });
+    context.after(() => publisher.close());
+    await publisher.enrollment;
+    publisher.initialized();
+    publisher.continueTurn({identity: {...source, sessionId: 'other'}, sessionId:'other', turn:{status:'known', id:'auto'},
+      observedAtMs: Date.now(), event:{kind:'turn-started', continuation:{generation:2,previousTurnId:'before'}}});
+    publisher.accept(fact('attention-approval'));
+    publisher.accept(fact('attention-resolved'));
+    await waitFor(() => messages.at(-1)?.includes('attention-resolved') === true);
+    assert.equal(messages.at(-2)?.includes('attention-approval'),true);
+    assert.equal(messages.length,loss === 'unrelated' ? 4 : 3);
+    if (loss === 'unrelated') assert.equal(messages[1],messages[0]);
+  });
+}
