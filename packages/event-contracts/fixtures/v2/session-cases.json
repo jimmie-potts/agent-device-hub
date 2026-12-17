@@ -251,7 +251,7 @@
   {
    "id": "parent-child",
    "name": "parent and child updates",
-   "covers": "design decisions 3 and 6: a child start is child work, and a child counts as working only while its own work is confirmed",
+   "covers": "design decisions 3 and 6: a child start is child work, and a child counts as working only while its own work is confirmed. A child stop settles the work without a reply (#1952)",
    "since": "now",
    "steps": [
     {"atMs": 0, "observe": {"session": "claude", "turn": "p1", "event": {"kind": "turn-started"}}},
@@ -271,15 +271,13 @@
      }},
     {"after": 3, "atMs": 4000,
      "records": [
-      {"session": "claude", "revision": 3, "generation": 1, "turn": "p1", "work": "active", "unavailable": [["ordering", "missing"]], "observedAtMs": 0, "lastEvidenceAtMs": 0, "children": [0, 1]},
-      {"session": "claude-agent", "revision": 3, "generation": 2, "turn": null, "work": "unknown",
-       "notices": [{"turn": null, "acknowledgedBy": [], "id": "589a0209d7321f39b91485fb57e2f05e73d34cbe22f5bd86477f38f677507f77"}],
-       "unavailable": [["turn", "missing"], ["ordering", "missing"], ["activity", "ambiguous"]], "observedAtMs": 3000, "lastEvidenceAtMs": 3000}
+      {"session": "claude", "revision": 3, "generation": 1, "turn": "p1", "work": "active", "unavailable": [["ordering", "missing"]], "observedAtMs": 0, "lastEvidenceAtMs": 0, "children": [0, 0]},
+      {"session": "claude-agent", "revision": 3, "generation": 2, "turn": null, "work": "idle",
+       "unavailable": [["turn", "missing"], ["ordering", "missing"]], "observedAtMs": 3000, "lastEvidenceAtMs": 3000}
      ],
-     "occurrences": [{"kind": "turn-ended", "session": "claude-agent", "notice": "589a0209d7321f39b91485fb57e2f05e73d34cbe22f5bd86477f38f677507f77"}],
      "readers": {
-      "status": {"claude": "working/confirmed", "claude-agent": "finished/turn-ended"}, "lifx": "working", "tronbyt": [["RUN", false]], "pixoo": {"claude": false}, "pixooChildren": {"claude": true},
-      "nanoleaf": {"tasks": {"claude": "working"}, "steady": []}, "dashboard": {"claude": "working", "claude-agent": "finished"}
+      "status": {"claude": "working/confirmed", "claude-agent": "quiet/idle"}, "lifx": "working", "tronbyt": [["RUN", false]], "pixoo": {"claude": false}, "pixooChildren": {"claude": false},
+      "nanoleaf": {"tasks": {"claude": "working"}, "steady": []}, "dashboard": {"claude": "working", "claude-agent": "idle"}
      }}
    ]
   },

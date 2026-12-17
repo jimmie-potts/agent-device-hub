@@ -726,11 +726,9 @@ it('running, unknown or attended subtrees are never displaced', async context =>
   const under = (parent: string): Options => ({parent: {status: 'known', identity: source(parent)}, turn: null});
   s.advance(1);
   await s.observe('running', {kind: 'session-started'}, under('root-parent'));
-  // A subagent's start and stop on its unknown turn leave its activity unknown.
+  // A turn start missing its ID is uncertain. A subagent stop now settles the child's work (#1952).
   s.advance(1);
-  await s.observe('subagent', {kind: 'session-started'}, under('root-parent'));
-  s.advance(1);
-  await s.observe('subagent', ended, under('root-parent'));
+  await s.observe('subagent', started, under('root-parent'));
   s.advance(1);
   await finishedChild(s, 'attended', 'root-parent');
   s.advance(1);
@@ -750,6 +748,22 @@ it('running, unknown or attended subtrees are never displaced', async context =>
   s.advance(1);
   assert.equal(await s.observe('another-root', {kind: 'session-started'}), 'capacity', 'with no eligible child left, the next root is refused');
   assert.deepEqual(s.ids(), before);
+});
+
+it('a stopped child can make room for a root, but its pending approval still protects it', async context => {
+  const s = await Sessions.open(context, source);
+  await s.observe('root-parent', started);
+  for (const id of ['waiting', 'idle']) {
+    await s.child(id, 'root-parent', {kind: 'session-started'});
+    if (id === 'waiting') await s.child(id, 'root-parent', unknownApproval);
+    s.advance(1);
+    await s.child(id, 'root-parent', ended);
+  }
+  await fillRoots(s);
+  assert.equal(await s.observe('new-root', {kind: 'session-started'}), 'applied');
+  assert.equal(s.ids().includes('idle'), false);
+  assert.equal(s.record('waiting').attention.items.length, 1);
+  assert.equal(await s.observe('another-root', {kind: 'session-started'}), 'capacity');
 });
 
 it('a full core refuses a new child even when a finished child exists', async context => {
@@ -1498,19 +1512,147 @@ for (const kind of ['attention-approval', 'attention-input', 'question-continuin
   });
 }
 
-it('unordered child start and stop permutations yield the same uncertain count after restart', async context => {
-  for (const order of [['session-started', 'turn-ended'], ['turn-ended', 'session-started']] as const) {
-    await context.test(order.join(' then '), async t => {
-      const s = await Sessions.open(t, codexCli);
-      await s.observe(ID, started, unknownParent);
-      for (const kind of [...order, ...order]) await s.child('child', ID, {kind});
-      assert.deepEqual(s.record(ID).relationships.children, {working: 0, unconfirmed: 1});
-      assert.equal(s.record('child').work.state, 'unknown');
-      assert.deepEqual(s.record('child').work.reasons, [], 'the count comes from evidence, not age');
-      await s.world.crashAndRestart();
-      assert.deepEqual(s.record(ID).relationships.children, {working: 0, unconfirmed: 1});
-    });
-  }
+for (const identity of [claude, codexCli]) {
+  const provider = identity(ID).provider;
+  it(`${provider} child stop settles the child across restart without an unread reply or parent change`, async context => {
+    const s = await Sessions.open(context, identity);
+    await s.observe(ID, started, unknownParent);
+    await s.observe(ID, unknownApproval, unknownParent);
+    await s.child('child', ID, {kind: 'session-started'});
+    assert.deepEqual(s.record(ID).relationships.children, {working: 1, unconfirmed: 0});
+    await s.child('child', ID, unknownApproval);
+    const parent = s.record(ID), child = s.record('child');
+    await s.world.crashAndRestart();
+    assert.equal(s.record(ID).relationships.children.unconfirmed, 1);
+    s.advance(1);
+    const from = s.world.published.length;
+    assert.equal(await s.child('child', ID, ended), 'applied');
+    assert.equal(s.record('child').work.state, 'idle');
+    assert.deepEqual(s.record('child').outcome.notices, []);
+    assert.deepEqual(s.record('child').attention.items, child.attention.items);
+    assert.deepEqual(s.record(ID).attention.items, parent.attention.items);
+    assert.deepEqual(s.record(ID).turn, parent.turn);
+    assert.deepEqual(s.record(ID).relationships.children, {working: 0, unconfirmed: 0});
+    const revision = s.record('child').revision;
+    const stopAtMs = s.now();
+    s.advance(61_000);
+    assert.equal(await s.child('child', ID, ended, {atMs: stopAtMs}), 'duplicate');
+    assert.equal(s.record('child').revision, revision);
+    assert.equal(s.world.since(from).some(item => item.type === 'org.bunny.turn.ended'), false);
+    await s.world.crashAndRestart();
+    assert.deepEqual(s.record(ID).relationships.children, {working: 0, unconfirmed: 0});
+    assert.equal(s.record('child').work.state, 'idle');
+  });
+
+  it(`${provider} keeps the latest stop across restart without a second public change`, async context => {
+    const s = await Sessions.open(context, identity);
+    await s.observe(ID, started, unknownParent);
+    s.advance(2);
+    await s.child('child', ID, {kind: 'session-started'});
+    s.advance(1);
+    await s.child('child', ID, ended);
+    const firstStop = s.record('child');
+    const from = s.world.published.length;
+    s.advance(2);
+    await s.child('child', ID, ended);
+    assert.deepEqual(s.record('child'), firstStop);
+    assert.deepEqual(s.world.since(from), []);
+    await s.world.crashAndRestart();
+    for (const atMs of [s.now() - 1, s.now()]) {
+      await s.child('child', ID, {kind: 'session-started'}, {atMs});
+      assert.deepEqual(s.record('child'), firstStop);
+      assert.deepEqual(s.record(ID).relationships.children, {working: 0, unconfirmed: 0});
+    }
+    s.advance(1);
+    await s.child('child', ID, {kind: 'session-started'});
+    assert.deepEqual(s.record(ID).relationships.children, {working: 1, unconfirmed: 0});
+  });
+
+  it(`${provider} retirement of an idle child still fences an older start`, async context => {
+    const s = await Sessions.open(context, identity);
+    await s.observe(ID, started, unknownParent);
+    await s.child('child', ID, {kind: 'session-started'});
+    s.advance(2);
+    const stop = s.now();
+    await s.child('child', ID, ended);
+    await fillRoots(s);
+    assert.equal(await s.observe('new-root', {kind: 'session-started'}), 'applied');
+    assert.equal(s.ids().includes('child'), false);
+    await s.observe('new-root', {kind: 'runtime-ended'});
+    await s.world.crashAndRestart();
+    for (const atMs of [stop - 1, stop]) {
+      assert.equal(await s.child('child', ID, {kind: 'session-started'}, {atMs}), 'stale');
+      assert.equal(s.ids().includes('child'), false);
+    }
+    assert.deepEqual(s.record(ID).relationships.children, {working: 0, unconfirmed: 0});
+    s.advance(1);
+    assert.equal(await s.child('child', ID, {kind: 'session-started'}), 'applied');
+    assert.deepEqual(s.record(ID).relationships.children, {working: 1, unconfirmed: 0});
+  });
+
+  it(`${provider} child handles stop before start, an absent parent, and resumption without inventing a turn`, async context => {
+    const s = await Sessions.open(context, identity);
+    s.advance(10);
+    await s.child('child', ID, ended);
+    assert.deepEqual(s.ids(), ['child']);
+    assert.deepEqual(s.record('child').outcome.notices, []);
+    await s.world.crashAndRestart();
+    for (const atMs of [s.now() - 5, s.now()]) {
+      await s.child('child', ID, {kind: 'session-started'}, {atMs});
+      assert.equal(s.record('child').work.state, 'idle');
+    }
+    await s.observe(ID, started, unknownParent);
+    s.advance(10);
+    await s.child('child', ID, {kind: 'session-started'});
+    await s.child('child', ID, ended, {atMs: s.now() - 1});
+    assert.equal(s.record('child').work.state, 'active');
+    assert.equal(s.record('child').turn.status, 'unknown');
+    assert.deepEqual(s.record(ID).relationships.children, {working: 1, unconfirmed: 0});
+    s.advance(1);
+    await s.child('child', ID, ended);
+    assert.deepEqual(s.record('child').status, {class: 'quiet', detail: 'idle'});
+    assert.deepEqual(s.record(ID).relationships.children, {working: 0, unconfirmed: 0});
+  });
+}
+
+it('a child stop known to have occurred before a new start cannot undo that start', async context => {
+  const s = await Sessions.open(context, claude);
+  await s.observe(ID, started, unknownParent);
+  const before = s.now();
+  s.advance(2);
+  await s.child('child', ID, {kind: 'session-started'});
+  s.advance(2);
+  const late = s.observation('child', ended, {turn: null, parent: {status: 'known', identity: claude(ID)}});
+  assert.equal(await s.take({...late, occurredAtMs: before}), 'stale');
+  assert.equal(s.record('child').work.state, 'active');
+  assert.deepEqual(s.record(ID).relationships.children, {working: 1, unconfirmed: 0});
+});
+
+it('an unordered subagent stop cannot end a known child turn or erase its notice', async context => {
+  const s = await Sessions.open(context, claude);
+  const selected = {turn: 'child-turn'};
+  await s.child('child', ID, started, selected);
+  await s.child('child', ID, unknownApproval, selected);
+  const running = s.record('child');
+  assert.equal(await s.child('child', ID, ended), 'stale');
+  assert.deepEqual(s.record('child'), running);
+  s.advance(1);
+  await s.child('child', ID, ended, selected);
+  const finished = s.record('child');
+  assert.equal(finished.outcome.notices.length, 1);
+  s.advance(1);
+  assert.equal(await s.child('child', ID, ended), 'stale');
+  assert.deepEqual(s.record('child'), finished);
+});
+
+it('subagent stops with contradictory parents cannot attribute work to either parent', async context => {
+  const s = await Sessions.open(context, claude);
+  for (const parent of [ID, 'other']) await s.observe(parent, started, unknownParent);
+  await s.child('child', ID, {kind: 'session-started'});
+  await s.child('child', 'other', ended);
+  assert.equal(s.record('child').parent.status, 'unknown');
+  for (const parent of [ID, 'other']) assert.deepEqual(s.record(parent).relationships.children, {working: 0, unconfirmed: 0});
+  assert.deepEqual(s.record('child').outcome.notices, []);
 });
 
 it('conflicting parent permutations cannot attribute a child to either parent', async context => {

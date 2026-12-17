@@ -14,7 +14,7 @@
 import type {
   AgentOccurrence, Attention, AttentionCleared, Identity, KnownId, LifecycleObservation, ReadProvenance, Title,
 } from '@jimmie-potts/event-contracts/v2/families';
-import {reduceSession} from './reducer.js';
+import {producedAt, reduceSession, subagentWork} from './reducer.js';
 import {desktop, eligibleStart, guarded, oldEnd, rememberRetirement} from './retirement.js';
 import {SESSION_LIMITS, entityOf, sameTurn, type Consumer, type RetirementGuard, type StoredSession} from './model.js';
 
@@ -218,6 +218,8 @@ function noticeOf(before: StoredSession['notices'], after: StoredSession['notice
 function occurrencesOf(observation: LifecycleObservation, before: StoredSession | undefined, after: StoredSession, fresh: boolean): Occurrence[] {
   const base = observed(observation, after);
   const kind = observation.event.kind;
+  // A child work signal announces no user turn, raises no attention and answers no request.
+  if (subagentWork(observation)) return [];
   const occurrences: Occurrence[] = [];
   for (const attention of attentionAdded(before?.attention ?? [], after.attention)) occurrences.push({family: 'attention-raised', data: {...base, attention}});
   for (const attention of attentionAdded(after.attention, before?.attention ?? [])) {
@@ -288,8 +290,6 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   return changedOne(state, session, outcome, occurrencesOf(observation, previous, session, reduced.fresh), displaced ?? {});
 }
 
-/** The producer's own instant of an observation: the earlier of when it observed the event and when the event occurred. */
-const producedAt = (observation: LifecycleObservation): number => Math.min(observation.observedAtMs, observation.occurredAtMs ?? observation.observedAtMs);
 /** Work evidence that confirms running work (design decision 4); #1867 refines which provider events qualify. */
 const QUALIFYING = new Set<LifecycleObservation['event']['kind']>(['turn-started', 'activity-observed', 'attention-resolved']);
 

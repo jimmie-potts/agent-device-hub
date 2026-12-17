@@ -335,8 +335,9 @@ it('a subagent\'s start and stop reach the core as a child of its session, and a
   const lead = await until(world, 'lead', record => record.relationships.children.working === 1, 'the lead counting its subagent');
   assert.deepEqual(lead.parent, {status: 'unknown'});
   await send('SubagentStop', 'lead', {agent_id: 'helper-1', prompt_id: 'prompt-1'});
-  await until(world, 'helper-1', record => record.work.state !== 'active', 'the subagent\'s end');
-  await until(world, 'lead', record => record.relationships.children.working === 0, 'the lead with no running subagent');
+  const stopped = await until(world, 'helper-1', record => record.work.state === 'idle', 'the subagent\'s end');
+  assert.deepEqual(stopped.outcome.notices, []);
+  await until(world, 'lead', record => record.relationships.children.working === 0 && record.relationships.children.unconfirmed === 0, 'the lead with no running subagent');
   // A subagent of a session the core has not seen keeps its known parent.
   await send('SubagentStart', 'unseen-lead', {agent_id: 'helper-2'});
   const orphan = await until(world, 'helper-2', () => true, 'the second subagent');

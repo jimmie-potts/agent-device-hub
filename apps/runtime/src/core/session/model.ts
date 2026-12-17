@@ -89,6 +89,8 @@ export type StoredSession = {
    * silence never makes work unconfirmed (Hub #1947).
    */
   restartUnconfirmed?: true;
+  /** Last turnless subagent work signal. Unrelated attention and metadata do not advance it. */
+  childWorkAtMs?: number;
   /** Turns a newer turn retired: their late activity is stale. */
   retiredTurns: string[];
   /** Root Claude denials and Stops received during other work. A Stop can be blocked and allow another request. */
@@ -103,6 +105,8 @@ export type StoredSession = {
 
 /** What the core keeps of a retired session for a day, so its delayed events cannot bring it back. */
 export type RetirementGuard = {
+  /** A late child start must not restore displaced work. */
+  childWorkAtMs?: number;
   id: string; identity: Identity; atMs: number; turns: string[]; keys: string[]; ordering: {epoch: string; sequence: number}[];
 };
 
