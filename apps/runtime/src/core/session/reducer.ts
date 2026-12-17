@@ -85,8 +85,32 @@ function terminalDialog(item: HeldAttention): boolean {
   return item.id.status === 'unknown' && (item.kind === 'approval' || item.questionDialog !== undefined);
 }
 
-function forgetTurnDialogs(session: StoredSession, turn: KnownId): void {
-  session.attention = session.attention.filter(item => !(terminalDialog(item) && sameTurn(item.turn, turn)));
+function retiredCardThrough(session: StoredSession, turn: KnownId): number | undefined {
+  return turn.status === 'known' ? session.claudeCardRetirements?.find(item => item.id === turn.id)?.throughMs : undefined;
+}
+
+/** Only a removal proves there was a card. An unpaired completion or Stop must not qualify a future one. */
+function retireClaudeCard(session: StoredSession, observation: LifecycleObservation): void {
+  const {turn, event, observedAtMs} = observation;
+  if (turn.status !== 'known') return;
+  const held = session.attention.find(item => item.questionDialog !== undefined && sameTurn(item.turn, turn));
+  if (held?.questionDialog === undefined) return;
+  if (event.kind === 'attention-resolved' && held.questionDialog.overlap === true) return;
+  // A Stop may have been blocked before a continuation opened the latest card. A denial closes the prompt.
+  if (event.kind !== 'turn-interrupted' && observedAtMs <= held.questionDialog.observedAtMs) return;
+  session.attention = session.attention.filter(item => item !== held);
+  const throughMs = Math.max(retiredCardThrough(session, turn) ?? observedAtMs, observedAtMs);
+  const earlier = (session.claudeCardRetirements ?? []).filter(item => item.id !== turn.id);
+  session.claudeCardRetirements = [...earlier, {id: turn.id, throughMs}].slice(-SESSION_LIMITS.retiredTurns);
+}
+
+function forgetTurnApprovals(session: StoredSession, turn: KnownId): void {
+  session.attention = session.attention.filter(item => !(item.kind === 'approval' && item.id.status === 'unknown' && sameTurn(item.turn, turn)));
+}
+
+function forgetTurnDialogs(session: StoredSession, observation: LifecycleObservation): void {
+  forgetTurnApprovals(session, observation.turn);
+  retireClaudeCard(session, observation);
 }
 
 function mergeMetadata(session: StoredSession, observation: LifecycleObservation): {changed: boolean; ambiguous: boolean} {
@@ -311,7 +335,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
         if (session.notices.length >= SESSION_LIMITS.notices) return {outcome: 'ambiguous', fresh: false, capacity: true};
         rememberClaudeEnd(session, turn.id, 'unselected-stop');
       }
-      forgetTurnDialogs(session, turn);
+      forgetTurnDialogs(session, observation);
       if (event.kind !== 'turn-ended' && !newlyClosed && session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
       remember();
       return {session, outcome: 'applied', fresh: false, ...(claudeEnd ? {attentionOnly: true} : {})};
@@ -373,7 +397,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       break;
     case 'turn-ended': {
       session.activity = 'idle';
-      forgetTurnDialogs(session, turn);
+      forgetTurnDialogs(session, observation);
       const material = turn.status === 'known' ? [identityKey(observation.identity), turn.id, 'turn-ended'] : [identityKey(observation.identity), key];
       const noticeId = sha256(JSON.stringify(material));
       const result = 'result' in event ? event.result : undefined;
@@ -399,7 +423,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       session.activity = 'interrupted';
       // Activity and approvals have separate watermarks. An interrupt can advance activity but predate the prompt.
       if (order.status === 'unknown' || !session.watermarks.some(item => item.dimension === 'attention:attention-approval' &&
-        item.epoch === order.epoch && item.sequence >= order.sequence)) forgetTurnDialogs(session, turn);
+        item.epoch === order.epoch && item.sequence >= order.sequence)) forgetTurnDialogs(session, observation);
       break;
     case 'question-continuing':
     case 'attention-input':
@@ -408,12 +432,20 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       const kind = event.kind === 'question-continuing' ? 'question' : event.kind === 'attention-input' ? 'input' : 'approval';
       const held = session.attention.find(item => item.kind === kind && sameId(item.id, attention) && sameId(item.turn, turn));
       if (held === undefined) {
-        session.attention.push({id: structuredClone(attention), kind, turn: structuredClone(turn),
-          ...('dialog' in event ? {questionDialog: {observedAtMs: observation.observedAtMs, ...(seen === undefined ? {} : {overlap: true})}} : {})});
+        const item: HeldAttention = {id: structuredClone(attention), kind, turn: structuredClone(turn)};
+        if ('dialog' in event) {
+          // Distinct openings can arrive after the answer to a concurrent card, even with different metadata.
+          const through = retiredCardThrough(session, turn);
+          item.questionDialog = {observedAtMs: observation.observedAtMs};
+          if (seen !== undefined || through !== undefined && observation.observedAtMs <= through) item.questionDialog.overlap = true;
+        }
+        session.attention.push(item);
       } else if (held.questionDialog !== undefined) {
         // One unknown-ID marker can cover multiple cards or a generic question. Preserve the broader wait.
-        if ('dialog' in event) held.questionDialog.overlap = true;
-        else delete held.questionDialog;
+        if ('dialog' in event) {
+          held.questionDialog.overlap = true;
+          held.questionDialog.observedAtMs = Math.max(held.questionDialog.observedAtMs, observation.observedAtMs);
+        } else delete held.questionDialog;
       }
       if (attention.status === 'unknown') unavailable(session, 'attention', 'ambiguous');
       break;
@@ -422,8 +454,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       const attention = event.attention;
       if ('dialog' in event) {
         // The tool use identifies the completion, never an approval or another request with the same ID.
-        session.attention = session.attention.filter(item => !(sameTurn(item.turn, turn) && item.questionDialog !== undefined &&
-          item.questionDialog.overlap !== true && item.questionDialog.observedAtMs < observation.observedAtMs));
+        retireClaudeCard(session, observation);
         break;
       }
       if (attention.status === 'known' && turn.status === 'known') {
@@ -436,9 +467,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
           break;
         }
         session.attention = remaining;
-        if (!codexResolution) {
-          session.attention = session.attention.filter(item => !(item.kind === 'approval' && item.id.status === 'unknown' && sameTurn(item.turn, turn)));
-        }
+        if (!codexResolution) forgetTurnApprovals(session, turn);
       } else {
         unavailable(session, 'attention', 'ambiguous');
         ambiguous = true;

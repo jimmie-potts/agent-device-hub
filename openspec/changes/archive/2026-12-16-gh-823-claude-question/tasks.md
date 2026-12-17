@@ -8,3 +8,4 @@
 - [x] 2.1 Exercise the real SDK and session owner for answer, failure, stop, overlap, replay, restart and unrelated waits.
 - [x] 2.2 Check consumer compatibility, document evidence limits and validate the synchronized specifications.
 - [x] 2.3 Verify blocked Stop continuation, repeated Stop, delayed cards after denial, session reuse and reordered same-millisecond openings. Distinguish new messages from retries across restart.
+- [x] 2.4 Verify reordered openings on both sides of answer and Stop, title changes, retained history limits, rollback and restart without exposing private evidence.

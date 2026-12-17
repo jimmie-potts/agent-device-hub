@@ -93,6 +93,8 @@ export type StoredSession = {
   retiredTurns: string[];
   /** Root Claude denials and Stops received during other work. A Stop can be blocked and allow another request. */
   claudePromptEnds?: {id: string; kind: 'denial' | 'unselected-stop'}[];
+  /** Latest producer instant through which a card was actually retired on each retained Claude prompt. */
+  claudeCardRetirements?: {id: string; throughMs: number}[];
   /** Semantic duplicate keys: the observation's key and its content's, and collision markers. */
   seen: {key: string; content: string}[];
   /** Per-dimension ordering watermarks. */

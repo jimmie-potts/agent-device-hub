@@ -489,6 +489,140 @@ it('Claude cards with identical payloads and different message IDs remain ambigu
   assert.deepEqual(s.record('one').attention.items, []);
 });
 
+for (const openedAt of [1, 2, 3, 4]) {
+  it(`a Claude card observed at +${String(openedAt)} after delivery of the +3 answer across two restarts`, async context => {
+    const s = await Sessions.open(context, claude);
+    s.advance(20);
+    await s.observe('one', started, {atMs: START});
+    await s.observe('one', unknownApproval, {atMs: START});
+    await s.observe('one', card, {atMs: START + 1});
+    await s.observe('one', completeCard('first'), {atMs: START + 3});
+    assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['approval']);
+    await s.world.crashAndRestart();
+    await s.observe('one', card, {atMs: START + openedAt,
+      ...(openedAt === 1 ? {title: {source: 'user', value: 'Changed'} as const} : {})});
+    const waiting = s.record('one').attention.items;
+    assert.deepEqual(waiting.map(item => item.kind).sort(), ['approval', 'question']);
+    await s.world.crashAndRestart();
+    await s.observe('one', completeCard('second'), {atMs: START + 5});
+    const after = s.record('one').attention.items;
+    assert.deepEqual(after, openedAt > 3 ? waiting.filter(item => item.kind === 'approval') : waiting);
+    assert.equal(JSON.stringify(s.world.published).includes('claudeCardRetirements'), false);
+    await s.observe('one', {kind: 'turn-interrupted'});
+    assert.deepEqual(s.record('one').attention.items, []);
+  });
+}
+
+it('an unpaired Claude card answer cannot resolve a future card or mark it as overlapping', async context => {
+  const s = await Sessions.open(context, claude);
+  s.advance(20);
+  await s.observe('one', started, {atMs: START});
+  await s.observe('one', completeCard('early'), {atMs: START + 3});
+  await s.world.crashAndRestart();
+  await s.observe('one', card, {atMs: START + 2});
+  assert.equal(await s.observe('one', completeCard('early'), {atMs: START + 4}), 'duplicate');
+  assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['question']);
+  await s.observe('one', completeCard('real'), {atMs: START + 5});
+  assert.deepEqual(s.record('one').attention.items, []);
+});
+
+it('a Claude card answer on a different prompt in the same session cannot mark a card as overlapping', async context => {
+  const s = await Sessions.open(context, claude);
+  s.advance(20);
+  await s.observe('one', started, {atMs: START});
+  await s.observe('one', card, {turn: 'other', atMs: START + 1});
+  await s.observe('one', completeCard('first'), {turn: 'other', atMs: START + 3});
+  await s.observe('one', card, {atMs: START + 2});
+  await s.observe('one', completeCard('second'), {atMs: START + 4});
+  assert.deepEqual(s.record('one').attention.items, []);
+});
+
+for (const openedAt of [2, 4, 5]) {
+  it(`a Claude card observed at +${String(openedAt)} remains independent of an earlier card retired by Stop at +4`, async context => {
+    const s = await Sessions.open(context, claude);
+    s.advance(20);
+    await s.observe('one', started, {atMs: START});
+    await s.observe('one', card, {atMs: START + 1});
+    await s.observe('one', ended, {atMs: START + 4});
+    assert.deepEqual(s.record('one').attention.items, []);
+    await s.world.crashAndRestart();
+    await s.observe('one', card, {atMs: START + openedAt});
+    await s.observe('one', completeCard('answer'), {atMs: START + openedAt + 1});
+    assert.deepEqual(s.record('one').attention.items.map(item => item.kind), openedAt > 4 ? [] : ['question']);
+  });
+}
+
+it('a Claude Stop without a card does not make a delayed card ambiguous', async context => {
+  const s = await Sessions.open(context, claude);
+  s.advance(20);
+  await s.observe('one', started, {atMs: START});
+  await s.observe('one', ended, {atMs: START + 4});
+  await s.observe('one', card, {atMs: START + 2});
+  await s.observe('one', completeCard('answer'), {atMs: START + 3});
+  assert.deepEqual(s.record('one').attention.items, []);
+});
+
+it('a delayed Claude Stop predating a newer overlapping card cannot clear it', async context => {
+  const s = await Sessions.open(context, claude);
+  s.advance(20);
+  await s.observe('one', started, {atMs: START});
+  await s.observe('one', card, {atMs: START + 1});
+  await s.observe('one', card, {atMs: START + 5});
+  await s.world.crashAndRestart();
+  await s.observe('one', ended, {atMs: START + 4});
+  assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['question']);
+  await s.observe('one', {kind: 'turn-interrupted'});
+  assert.deepEqual(s.record('one').attention.items, []);
+});
+
+it('a Claude card retirement cannot move backwards when Stop clears a delayed card', async context => {
+  const s = await Sessions.open(context, claude);
+  s.advance(20);
+  await s.observe('one', started, {atMs: START});
+  await s.observe('one', card, {atMs: START + 1});
+  await s.observe('one', completeCard('first'), {atMs: START + 8});
+  await s.observe('one', card, {atMs: START + 2});
+  await s.observe('one', ended, {atMs: START + 4});
+  assert.deepEqual(s.record('one').attention.items, []);
+  await s.world.crashAndRestart();
+  await s.observe('one', card, {atMs: START + 6});
+  await s.observe('one', completeCard('second'), {atMs: START + 9});
+  assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['question']);
+});
+
+it('only the newest 256 distinct Claude card retirements survive privately across restart', async context => {
+  const s = await Sessions.open(context, claude);
+  await s.observe('one', started);
+  for (let index = 0; index <= 256; index++) {
+    const turn = 'prompt-' + String(index);
+    await s.observe('one', card, {turn});
+    s.advance(1);
+    await s.observe('one', completeCard('answered'), {turn});
+  }
+  await s.world.crashAndRestart();
+  const session = s.world.store.sessions()[0];
+  assert.deepEqual(session?.claudeCardRetirements, Array.from({length: 256}, (_, i) =>
+    ({id: 'prompt-' + String(i + 1), throughMs: START + i + 2})));
+  assert.deepEqual(session.retiredTurns, []);
+  assert.equal(JSON.stringify(s.world.store.records()).includes('claudeCardRetirements'), false);
+  assert.equal(JSON.stringify(s.world.published).includes('claudeCardRetirements'), false);
+});
+
+it('a failed Claude card removal commits neither the retirement nor the answer', async context => {
+  let failing = false;
+  const s = await Sessions.open(context, claude, {derivers: [() => { if (failing) throw new Error('synthetic failure'); }]});
+  await s.observe('one', started);
+  await s.observe('one', card);
+  s.advance(1);
+  failing = true;
+  assert.equal(await s.observe('one', completeCard('answer')), 'storage-failed');
+  await s.world.crashAndRestart([]);
+  assert.equal(s.world.store.sessions()[0]?.claudeCardRetirements, undefined);
+  assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['question']);
+  await s.observe('one', completeCard('answer'));
+  assert.deepEqual(s.record('one').attention.items, []);
+});
+
 it('a Claude card with the same timestamp arriving after one answer remains ambiguous', async context => {
   const s = await Sessions.open(context, claude);
   await s.observe('one', started);

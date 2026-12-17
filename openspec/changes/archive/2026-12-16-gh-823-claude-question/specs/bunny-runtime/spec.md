@@ -2,7 +2,7 @@
 
 ### Requirement: Scoped Claude question retirement
 
-The core SHALL clear only the Claude question dialog on a known turn when a later matching tool completion resolves a single pending card. It SHALL retire these markers on that turn's end, interruption or retirement. It SHALL preserve unrelated attention, including generic questions. The public session and occurrence contracts SHALL stay unchanged.
+The core SHALL clear only the Claude question dialog on a known turn when a later matching tool completion resolves a single pending card. It SHALL retire these markers on the first Stop observed later than the newest card, a turn-ending denial or turn retirement. It SHALL keep the latest actual card removal time privately for up to 256 distinct prompts in the session. A failed transaction SHALL preserve the prior card and removal history. It SHALL preserve unrelated attention, including generic questions. The public session and occurrence contracts SHALL stay unchanged.
 
 #### Scenario: A question alongside a permission
 - **WHEN** one Claude card and one approval wait on the same turn and the question completes
@@ -15,6 +15,14 @@ The core SHALL clear only the Claude question dialog on a known turn when a late
 #### Scenario: Identical cards and retries
 - **WHEN** two distinct messages report an identical card on the same turn and at the same instant
 - **THEN** one answer leaves attention visible even after a restart. Repeating the same message ID and source adds no card.
+
+#### Scenario: Delayed card after another card cleared
+- **WHEN** an answer or Stop removes a card and a second opening on that prompt arrives with an observation time at or before the removal
+- **THEN** the new card stays visible after a tool completion, even after restarts and with different display metadata. A strictly later opening can still resolve if it is the only card.
+
+#### Scenario: Unpaired completion and replay
+- **WHEN** no card is pending when an answer arrives
+- **THEN** the answer sets no removal time. Replaying its tool-use ID on that turn cannot clear a new card while the session retains its key among the last 256 semantic keys.
 
 #### Scenario: Continued work after a blocked Stop
 - **WHEN** Claude asks a question on the same prompt after a Stop, including after a restart

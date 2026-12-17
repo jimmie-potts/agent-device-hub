@@ -12,7 +12,9 @@ Use the existing SDK and an additive lifecycle/2.5 discriminator for the two que
 
 Record the question's observation instant privately on its attention item in the core. A second distinct card makes completion ambiguous. A generic question sharing the same unknown-ID marker takes precedence and survives. The marker survives a restart, carries no content and never leaves the owner. Existing records without the optional field continue to mean a generic question. No database conversion or startup rewrite is required.
 
-A valid later completion clears one unambiguous marker. Keep tool completion identity stable for replay. The first Stop, turn retirement and interruption can remove existing card markers independently of a post-tool event. Claude can continue on the same prompt after a blocked Stop. Accept a new card, ignore a repeated Stop and use the core’s retained denial evidence to reject delayed cards. Same-turn completion never answers a permission.
+A valid later completion clears one unambiguous marker. Remember each completion by tool use and turn within the existing 256-key replay window. Once that key is evicted, an old ID with a new timestamp can appear fresh.
+
+When an answer or terminal event actually removes a card, keep the latest removal instant for that prompt in the same transaction. Keep up to 256 distinct prompts per session. An opening observed at or before a retained removal may overlap a previous card even when its metadata differs. A Stop must be later than the newest opening. A Stop that removes no card leaves the removal history alone. The first Stop, turn retirement and interruption can remove existing card markers independently of a post-tool event. Claude can continue on the same prompt after a blocked Stop. Accept a new card, ignore a repeated Stop and use the core’s retained denial evidence to reject delayed cards. Same-turn completion never answers a permission.
 
 ## Risks / Trade-offs
 

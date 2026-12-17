@@ -120,12 +120,16 @@ The current runtime also accepts `lifecycle/2.5` for a Claude question dialog
 ([Hub #823](https://github.com/jimmie-potts/agent-device-hub/issues/823)).
 A `question-continuing` event with `dialog: "question"` raises a question
 without a request ID. The corresponding `attention-resolved` is specific to
-that dialog. Its tool-use ID deduplicates completions on that session and turn.
+that dialog. The core deduplicates completions by tool-use ID on that session
+and turn while the key remains in its 256-entry semantic history.
 It never resolves a permission or generic question. A later completion clears
 one unambiguous card on its known turn with cause `resolved`. Distinct
 messages can carry identical card data, so only a matching source and
-message ID prove a retry, even after an answer. A first Stop, a qualified
-denial or turn retirement clears this turn's card markers alongside the
+message ID prove a retry, even after an answer. If a delayed opening was
+observed no later than a previous removal on that prompt, it remains
+ambiguous. The owner privately keeps the latest such removal time for
+up to 256 distinct prompts. A first Stop observed after the newest card,
+a qualified denial or turn retirement clears this turn's card alongside the
 usual approval handling. A blocked Stop can lead to a new card on the
 same prompt. A repeated Stop leaves that card visible. A retained denial
 blocks delayed cards for its prompt.
