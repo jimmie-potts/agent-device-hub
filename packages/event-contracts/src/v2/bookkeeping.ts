@@ -39,6 +39,7 @@ export const bookkeeping: Bookkeeping = freeze({
   'mode': [],
   'inbox-item': [],
   'operation': [],
+  'activity-label-state': [],
   'preference-state': [],
   'companion-state': [],
   'companion-speech-state': [],

@@ -1053,6 +1053,12 @@ The same entry adds `preference-state/2.0`, a closed metadata-only document
 companions sync owner; title, text, entries and history are excluded. Private
 preference reads and mutations remain in the [owning module](../../modules/companions/README.md#explicit-preferences).
 
+The Companions owner publishes `activity-label-state/2.0` on subject
+`activity` for operator changes. The only fields are `id: "activity"`
+and the owner's revision. There are no bookkeeping fields. The dashboard
+uses this metadata to refresh its authenticated private view. A sync
+message contains no label, location, person, sensor reading or duration.
+
 ### Browser speech payloads
 
 The same entry registers these profile-2.0 families for the selected browser

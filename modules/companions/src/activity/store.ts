@@ -1,4 +1,8 @@
 import type {DatabaseSync} from 'node:sqlite';
+import type {ApartmentZonesRecord} from '@jimmie-potts/event-contracts/v2/families';
+import {advanceRevision, initializeRevision} from '../revision.js';
+import {choices, coverage, reference, validLabel} from './labels.js';
+import type {ActivityConfig, Coverage, LabeledInterval, LabelInput, LabelView, Purpose} from './contract.js';
 import {exact, fail, id, integer, object} from '../preferences/validation.js';
 import {AREAS, type ActivityEdit, type ActivityDocument, type Interval, type Period, type Reference} from './contract.js';
 import {answer, clipped, compatible, queryOf, validInstant, validPeriod, visits} from './query.js';
@@ -18,14 +22,18 @@ function validConclusion(value: Record<string, unknown>): boolean {
 }
 function interval(value: unknown): value is Interval {
   if (!object(value) || value.schema !== 'activity-interval/1.0' || !exact(value, ['schema', 'id', 'continuityId', 'revision', 'fromAtMs', 'toAtMs', 'recordedAtMs', 'location', 'occupancy', 'posture',
-    'association', 'basis', 'evidence']) || !id(value.id) || !id(value.continuityId) || !integer(value.revision) || !validInstant(value.recordedAtMs)
+    'association', 'basis', 'evidence', ...('label' in value ? ['label'] : [])]) || !id(value.id) || !id(value.continuityId) || !integer(value.revision) || !validInstant(value.recordedAtMs)
     || !validConclusion(value) || !oneOf(value.basis, ['point', 'stock-zone', 'combined', 'correction', 'estimate', 'reference', 'conversation'])) return false;
   const {location, evidence} = value;
+  if ('label' in value && (!integer(value.fromAtMs) || !integer(value.toAtMs) ||
+    !validLabel(value.label, value.fromAtMs, value.toAtMs) || !oneOf(value.basis, ['reference', 'correction']) || value.occupancy !== 'occupied')) return false;
   if (value.association === 'assumed-owner' || value.basis === 'estimate' && value.association === 'confirmed-owner') return false;
   if (oneOf(value.basis, ['point', 'stock-zone', 'combined']) && (value.association !== 'anonymous' || value.posture !== 'unknown' ||
     !object(evidence) || !Array.isArray(evidence.sources) || evidence.sources.length === 0)) return false;
   return object(location) && exact(location, ['area', 'zoneId']) && oneOf(location.area, AREAS) && id(location.zoneId)
-    && object(evidence) && exact(evidence, ['planId', 'floorId', 'zoneRevision', 'algorithm', 'sources', 'areaZones', 'ambiguousTargets'])
+    && object(evidence) && exact(evidence, ['planId', 'floorId', 'zoneRevision', 'algorithm', 'sources', 'areaZones', 'ambiguousTargets',
+      ...('kitchenSelected' in evidence ? ['kitchenSelected'] : [])])
+    && (!('kitchenSelected' in evidence) || evidence.kitchenSelected === true)
     && typeof evidence.ambiguousTargets === 'boolean' && Array.isArray(evidence.areaZones) && evidence.areaZones.length <= 32
     && evidence.areaZones.every(id) && evidence.areaZones.includes(location.zoneId)
     && id(evidence.planId) && id(evidence.floorId) && integer(evidence.zoneRevision) && id(evidence.algorithm)
@@ -61,10 +69,79 @@ export class ActivityStore {
         record TEXT NOT NULL, continuity TEXT NOT NULL, CHECK (end_ms > start_ms)) STRICT;
       CREATE INDEX IF NOT EXISTS activity_continuity ON activity_intervals(continuity, start_ms);
       CREATE INDEX IF NOT EXISTS activity_bounds ON activity_intervals(end_ms, start_ms);
+      CREATE INDEX IF NOT EXISTS activity_labels ON activity_intervals(revision DESC)
+        WHERE json_type(record, '$.label') IS NOT NULL;
       CREATE TABLE IF NOT EXISTS activity_prior (
         id TEXT NOT NULL, revision INTEGER NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
         record TEXT NOT NULL, continuity TEXT NOT NULL, PRIMARY KEY(id, revision)) STRICT;
-      CREATE TABLE IF NOT EXISTS activity_removed (id TEXT PRIMARY KEY) STRICT;`);
+      CREATE TABLE IF NOT EXISTS activity_removed (id TEXT PRIMARY KEY) STRICT;
+      CREATE TABLE IF NOT EXISTS activity_label_meta (id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL) STRICT;
+      INSERT OR IGNORE INTO activity_label_meta VALUES (1, 0);`);
+    initializeRevision(db, this.labelRevision());
+  }
+  labelRevision(): number {
+    const value = this.db.prepare('SELECT revision FROM activity_label_meta WHERE id=1').get()?.revision;
+    if (!integer(value)) fail('unavailable');
+    return value;
+  }
+  changed(): void {
+    this.db.prepare('UPDATE activity_label_meta SET revision=? WHERE id=1').run(advanceRevision(this.db));
+  }
+  examplesCurrent(revision: number): boolean {return revision === this.revision();}
+  /** Current examples only. Callers retain this revision with any fitted or evaluated result. */
+  examples(purpose: Purpose, period: Period): {revision: number; records: LabeledInterval[]} {
+    if (!validPeriod(period)) fail('invalid-request');
+    const records = this.#overlapping(period).filter((row): row is LabeledInterval =>
+      row.label?.purpose === purpose && row.fromAtMs >= period.fromAtMs && row.toAtMs <= period.toAtMs);
+    return {revision: this.revision(), records};
+  }
+  labels(params: Readonly<Record<string, string>>, nowMs: number, timeZone: string,
+    config?: ActivityConfig, map?: ApartmentZonesRecord): LabelView | Coverage {
+    const {selection, zones} = choices(config, map);
+    if (params.zoneId !== undefined) {
+      if (!selection || !zones.some(zone => zone.zoneId === params.zoneId)) fail('revision-conflict');
+      const {zoneId, ...remaining} = params;
+      if (!exact(remaining, ['fromAtMs', 'toAtMs'])) fail('invalid-request');
+      const period = queryOf(remaining, timeZone).period ?? fail('invalid-request');
+      if (period.toAtMs > nowMs) fail('invalid-request');
+      return coverage(period, zoneId, selection, this.#overlapping(period));
+    }
+    if (Object.keys(params).some(key => key !== 'beforeRevision') ||
+      params.beforeRevision !== undefined && (!/^[1-9][0-9]*$/.test(params.beforeRevision) || !integer(Number(params.beforeRevision)))) fail('invalid-request');
+    const before = params.beforeRevision === undefined ? Number.MAX_SAFE_INTEGER : Number(params.beforeRevision);
+    const records = this.db.prepare(`SELECT * FROM activity_intervals WHERE revision < ?
+      AND json_type(record, '$.label') IS NOT NULL ORDER BY revision DESC LIMIT 51`).all(before).map(decode)
+      .filter((row): row is LabeledInterval => row.label !== undefined);
+    return {schema: 'activity-labels/1.0', nowMs, timeZone, selection, zones, revision: this.labelRevision(),
+      historyRevision: this.revision(), more: records.length > 50,
+      records: records.slice(0, 50).map(({label, ...item}) => {
+        const {activity, author, coverage, purpose, source, uncertaintyMs} = label;
+        return {...item, label: {activity, author, coverage, purpose, source, uncertaintyMs}};
+      })};
+  }
+  label(input: LabelInput, now: number, config: ActivityConfig, map: ApartmentZonesRecord): void {
+    const row = reference(input, now, config, map, this.#overlapping(input));
+    if (!interval(row)) fail('invalid-request');
+    // The same time window can leak into a test even under a different ID, zone or person.
+    // Check only references, including their uncertainty. Adjacent exact windows are independent.
+    const from = input.fromAtMs - input.uncertaintyMs, to = input.toAtMs + input.uncertaintyMs;
+    const conflict = this.db.prepare(`SELECT 1 FROM activity_intervals WHERE json_type(record, '$.label') IS NOT NULL
+      AND id<>? AND json_extract(record, '$.label.purpose')<>?
+      AND end_ms + json_extract(record, '$.label.uncertaintyMs') > ?
+      AND start_ms - json_extract(record, '$.label.uncertaintyMs') < ? LIMIT 1`).get(input.id, input.purpose, from, to);
+    if (conflict) fail('revision-conflict');
+    if (input.expectedRevision === 0) {
+      this.save(row);
+      return;
+    }
+    const current = this.#read(input.id) ?? fail('not-found');
+    if (current.revision !== input.expectedRevision || !current.label) fail('revision-conflict');
+    if (current.label.purpose !== input.purpose) fail('invalid-request');
+    this.#replace({...row, basis: 'correction'});
+  }
+  #replace(row: Interval): void {
+    this.db.prepare('INSERT INTO activity_prior SELECT * FROM activity_intervals WHERE id=?').run(row.id);
+    this.#write({...row, revision: this.#advance()});
   }
   revision(): number {
     const value = this.db.prepare('SELECT revision FROM activity_meta WHERE id=1').get()?.revision;
@@ -121,9 +198,8 @@ export class ActivityStore {
       this.#advance();
       return;
     }
-    if (edit.replacement.toAtMs > now) fail('invalid-request');
-    this.db.prepare('INSERT INTO activity_prior SELECT * FROM activity_intervals WHERE id=?').run(edit.id);
-    this.#write({...current, ...edit.replacement, revision: this.#advance(), basis: 'correction', recordedAtMs: now});
+    if (current.label || edit.replacement.toAtMs > now) fail('invalid-request');
+    this.#replace({...current, ...edit.replacement, basis: 'correction', recordedAtMs: now});
   }
   document(params: Readonly<Record<string, string>>, timeZone: string, singleOccupant: boolean): ActivityDocument {
     const q = queryOf(params, timeZone);

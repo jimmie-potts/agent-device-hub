@@ -355,7 +355,8 @@ try {
   await overview.getByRole('heading', {name: 'Companions', level: 1, exact: true}).waitFor();
   assert.deepEqual(await overview.getByRole('link').evaluateAll(links => links.map(link => `${link.textContent ?? ''} ${link.getAttribute('href') ?? ''}`)), [
     'Open Habitat #/habitat', 'Reachy #/module/companions/reachy', 'MicroDuck #/module/companions/microduck', 'Duck conversation #/module/companions/duck-conversation',
-    'Open Jobs #/module/companions/jobs', 'Open Preferences #/module/companions/preferences', 'Open Companion knowledge #/module/companions/knowledge']);
+    'Open Jobs #/module/companions/jobs', 'Open Preferences #/module/companions/preferences', 'Open Companion knowledge #/module/companions/knowledge',
+    'Open Activity #/module/companions/activity']);
   assert.equal(await companionsRow().getAttribute('aria-current'), 'page');
   await overview.getByRole('link', {name: 'Open Jobs', exact: true}).click();
   await page.locator('.coding-jobs-page').getByRole('heading', {name: 'Jobs', level: 1, exact: true}).waitFor();

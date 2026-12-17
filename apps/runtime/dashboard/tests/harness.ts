@@ -1,3 +1,6 @@
+import {waitForObservation} from '@jimmie-potts/sdk/testing';
+import type {ApartmentZonesRecord} from '@jimmie-potts/event-contracts/v2/families';
+import {syntheticApartment} from '../../dist/tests/fixtures/apartment.js';
 import {registration as skyLite, createModule as createSkyLite, simulatedProjector} from '@jimmie-potts/blisslights';
 import {createArtModule, registration as artRegistration, type ArtProvider} from '@jimmie-potts/art';
 import {createWeatherModule, weatherSchemas} from '@jimmie-potts/weather';
@@ -80,6 +83,7 @@ export type WorldOptions = {
   wifiProxy?: {origin: string; tokenDigest: string};
   privateProxy?: {origin: string; tokenDigest: string};
   companions?: boolean;
+  activity?: boolean;
   assistantProvider?: NonNullable<Parameters<typeof createCompanionsModule>[0]>['provider'];
   assistantAlternateProvider?: NonNullable<Parameters<typeof createCompanionsModule>[0]>['alternateProvider'];
   assistantLights?: boolean;
@@ -166,6 +170,8 @@ export type World = {
   readonly musicCaptureToken: string;
   readonly musicPlaybackToken: string;
   readonly stateDir: string;
+  selectActivityZones(): Promise<void>;
+  addActivityPage(): Promise<void>;
   /** Every record the runtime wrote, across restarts. */
   readonly logs: LogRecord[];
   runtime(): Runtime;
@@ -256,6 +262,11 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
   const now = (): number => options.clock?.clock.now() ?? Date.now();
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bunny-dash-')));
   const stateDir = join(root, 's');
+  if (options.activity === true) {
+    const folder = join(stateDir, 'modules/core/apartment');
+    await mkdir(folder, {recursive: true, mode: 0o700});
+    await writeFile(join(folder, 'active.json'), JSON.stringify(syntheticApartment()), {mode: 0o600});
+  }
   const configDir = join(root, 'c');
   await mkdir(configDir, {mode: 0o700});
   await chmod(root, 0o700);
@@ -316,7 +327,9 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
     ...(options.artSchedule === undefined ? {} : {weather: WEATHER_SECTION}),
     ...(options.tidbyt === true ? {tidbyt: {...(options.tronbyt === undefined ? TIDBYT_SECTION : TRONBYT_SIMULATED_SECTION), secrets: {token: join(configDir, 'tidbyt-token')}}} : {}),
     ...(options.wemo===true?{wemo:WEMO_SIMULATED_SECTION}:{}),
-    ...(options.companions === true ? {companions: {assistant: {tools: ['read_sessions', 'set_mode', ...(options.coding === true ? ['delegate_coding'] : []), ...(options.assistantLights === true ? ['read_lifx', 'set_lifx_power', 'set_lifx_brightness'] : []), ...(options.assistantWemo === true ? ['read_wemo', 'set_wemo_power'] : []), ...(options.assistantCatalog ?? [])]}}} : {}),
+    ...(options.companions === true ? {companions: {
+      ...(options.activity === true ? {activity: {areas: [{area: 'desk', zoneId: 'work'}, {area: 'kitchen', zoneId: 'counter'}]}} : {}),
+      assistant: {tools: ['read_sessions', 'set_mode', ...(options.coding === true ? ['delegate_coding'] : []), ...(options.assistantLights === true ? ['read_lifx', 'set_lifx_power', 'set_lifx_brightness'] : []), ...(options.assistantWemo === true ? ['read_wemo', 'set_wemo_power'] : []), ...(options.assistantCatalog ?? [])]}}} : {}),
     ...(options.blisslights !== undefined ? {blisslights: {configurationRevision: 1}} : {}),
     ...(options.microduck===true?{microduck:options.microduckSection??MICRODUCK_SIMULATED_SECTION}:{}),
     ...(options.reachy === true ? {'reachy-mini':REACHY_SIMULATED_SECTION} : {}),
@@ -537,6 +550,41 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
         const result = await reader.sync<PlaylistRecord>(['pixoo-playlist'], () => {}, {owner: 'bunny/modules/pixoo', timeoutMs: 5000});
         assert.equal(result.status, 'synced');
         return result.copy.states().map(message => message.data);
+      } finally {await reader.close();}
+    },
+    addActivityPage: async () => {
+      assert.equal(options.activity, true);
+      const headers = {authorization: 'Bearer ' + consumerToken, 'content-type': 'application/octet-stream'};
+      const response = await fetch(runtime.url + '/modules/companions/content/activity-labels', {headers});
+      assert.equal(response.status, 200);
+      const {selection} = await response.json() as {selection: object};
+      for (let i = 0; i < 51; i++) {
+        const requestId = randomUUID(), fromAtMs = Date.UTC(2026, 0, 3) + i * 2000;
+        const params = new URLSearchParams({family: 'assistant-input', target: 'activity', requestId, name: 'activity.json'});
+        const result = await fetch(runtime.url + '/api/v2/modules/companions/upload?' + params.toString(), {
+          method: 'POST', headers, body: JSON.stringify({action: 'label', id: randomUUID(), expectedRevision: 0,
+            selection, zoneId: 'work', fromAtMs, toAtMs: fromAtMs + 1000, posture: 'standing', association: 'anonymous',
+            activity: 'stationary', purpose: 'evaluation', uncertaintyMs: 0}),
+        });
+        assert.equal(result.status, 200, await result.text());
+      }
+    },
+    selectActivityZones: async () => {
+      assert.equal(options.activity, true);
+      const reader = await connectRemote({url: runtime.url, source: 'bunny/parts/reader', token: readerToken});
+      try {
+        const synced = await reader.sync<ApartmentZonesRecord>(['apartment-zones'], () => {}, {owner: 'bunny/core', timeoutMs: 5000});
+        assert.equal(synced.status, 'synced');
+        const map = synced.copy.states()[0]?.data; assert.ok(map);
+        const reply = await core.operatorActions.dispatch({key: 'bunny.cmd.apartment-zones-set.apartment',
+          requestId: 'select-activity-zones-' + String(map.revision), requestedBy: 'bunny/parts/operator',
+          draft: {type: 'org.bunny.apartment-zones.set.requested', subject: 'apartment',
+            dataschema: 'https://bunny.invalid/events/apartment-zones-set/2.0', data: {planId: map.planId, floorId: map.floorId,
+              expectedRevision: map.revision, zones: [{id: 'work', roomId: 'studio', name: 'Desk', start: [1, 1], end: [2, 2.5]},
+                {id: 'counter', roomId: 'studio', name: 'Kitchen counter ' + String(map.revision), start: [2.5, 1], end: [3.5, 2.5]}]}}});
+        assert.ok(!('error' in reply));
+        await waitForObservation(() => synced.copy.states()[0]?.data.revision, revision => revision !== undefined && revision > map.revision,
+          'current activity zones', {timeoutMs: 5000, intervalMs: 5});
       } finally {await reader.close();}
     },
     createPlaylist: async name => {

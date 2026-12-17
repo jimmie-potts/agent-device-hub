@@ -3,6 +3,7 @@ import type {Message, MessageValidator} from './index.js';
 import type {Attention, Identity, KnownId} from './families.js';
 import {defineFamily, registerFamilies, routedSubject} from './registry.js';
 
+export type ActivityLabelState = {id: 'activity'; revision: number};
 export type PreferenceState = {id: 'preferences'; revision: number};
 
 export type CompanionCategory = 'coding-attention' | 'coding-notice' | 'simulated-social';
@@ -76,6 +77,7 @@ function checkSpeechOutput(message: Message): string | undefined {
 }
 
 export const companionFamilies = [
+  defineFamily('activity-label-state', 'state', 'org.bunny.activity-label-state.updated', message => message.subject === 'activity' ? undefined : 'envelope /subject must be activity'),
   defineFamily('preference-state', 'state', 'org.bunny.preference-state.updated', message => message.subject === 'preferences' ? undefined : 'envelope /subject must be preferences'),
   defineFamily('companion-opportunity', 'occurrence', 'org.bunny.companion-opportunity.raised', checkOpportunity),
   defineFamily('companion-state', 'state', 'org.bunny.companion-state.updated', message => message.subject === 'reachy' ? undefined : 'envelope /subject must be reachy'),

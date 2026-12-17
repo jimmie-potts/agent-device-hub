@@ -1,6 +1,6 @@
 import type {ActivityConfig} from './activity/contract.js';
 import {activityConfig} from './activity/observations.js';
-import {ActivityHistory} from './activity/engine.js';
+import {ActivityHistory, activityLabelDraft} from './activity/engine.js';
 import {REACHY_PROFILE} from './knowledge/model.js';
 import {codingRequirementsFromOwner, codingResourceGrants, type CodingResourceGrant} from './coding/resource-policy.js';
 import {readSpeechQualification} from './speech/qualification.js';
@@ -156,7 +156,7 @@ export type CompanionsOptions = AssistantOptions & {readonly transport?: Transpo
 /** One private companion owner; visual admission and optional browser speech share current policy. */
 export function createCompanionsModule(options: CompanionsOptions = {}): CompanionsModule {
   const engine = new Companions(options);
-  return {manifest: {name: 'companions', apiVersion: '1.3', configure: configureCompanions, pages: [{id: 'reachy', title: REACHY_PROFILE.name, presentation: 'react'}, {id: 'microduck', title: 'MicroDuck', presentation: 'react'}, {id: 'assistant', title: 'Conversation', presentation: 'react'}, {id: 'jobs', title: 'Jobs', presentation: 'react'}, {id: 'preferences', title: 'Preferences', presentation: 'react'}, {id: 'knowledge', title: 'Companion knowledge', presentation: 'react'}, {id: 'duck-conversation', title: 'Duck conversation', presentation: 'react'}],
+  return {manifest: {name: 'companions', apiVersion: '1.3', configure: configureCompanions, pages: [{id: 'reachy', title: REACHY_PROFILE.name, presentation: 'react'}, {id: 'microduck', title: 'MicroDuck', presentation: 'react'}, {id: 'assistant', title: 'Conversation', presentation: 'react'}, {id: 'jobs', title: 'Jobs', presentation: 'react'}, {id: 'preferences', title: 'Preferences', presentation: 'react'}, {id: 'knowledge', title: 'Companion knowledge', presentation: 'react'}, {id: 'activity', title: 'Activity', presentation: 'react'}, {id: 'duck-conversation', title: 'Duck conversation', presentation: 'react'}],
     content: (ref, request) => engine.codingJobs(ref, request) ?? engine.qualifiedSpeech(ref, request) ?? engine.activity?.content(ref, request) ?? engine.knowledge?.content(ref, request) ?? engine.preferences?.content(ref, request) ?? engine.assistant?.content(ref, request),
     upload: {family: 'assistant-input', maxBytes: PREFERENCE_UPLOAD_BYTES, stage: request => (request.target === 'activity' ? engine.activity?.stage(request) : request.target === 'knowledge' ? engine.knowledge?.stage(request) : request.target === 'preferences' ? engine.preferences?.stage(request) : engine.assistant?.stage(request)) ?? errorBody('unavailable')}},
     setArtCatalog: read => {engine.retainedArtwork = read;},
@@ -306,14 +306,15 @@ class Companions {
     if (saved.state.presentation !== null) saved.state.presentation.history = true;
     saved.state.availability = 'available';
     this.#store.save(saved);
-    this.#subscriptions.push(await context.sdk.serveSync(['companion-state', 'assistant-state', 'preference-state', 'companion-speech-state', 'coding-state'], request => {
+    this.#subscriptions.push(await context.sdk.serveSync(['companion-state', 'assistant-state', 'preference-state', 'activity-label-state', 'companion-speech-state', 'coding-state'], request => {
       const state = this.inspect(), speech = this.speech?.inspect(), codingState = this.coding?.inspect();
-      const assistant = this.assistant?.inspect(), preferences = this.preferences?.inspect();
-      return state === undefined || speech === undefined || assistant === undefined || preferences === undefined || this.#closed ? errorBody('unavailable') : {revision: revision(database), states: [
+      const assistant = this.assistant?.inspect(), preferences = this.preferences?.inspect(), activity = this.activity?.inspect();
+      return state === undefined || speech === undefined || assistant === undefined || preferences === undefined || activity === undefined || this.#closed ? errorBody('unavailable') : {revision: revision(database), states: [
         ...(request.data.families.includes('companion-speech-state') ? [speechStateDraft(speech)] : []),
         ...(request.data.families.includes('coding-state') && codingState !== undefined ? [codingStateDraft(codingState)] : []),
         ...(request.data.families.includes('companion-state') ? [stateDraft(state)] : []),
         ...(request.data.families.includes('assistant-state') ? [assistantStateDraft(assistant)] : []),
+        ...(request.data.families.includes('activity-label-state') ? [activityLabelDraft(activity)] : []),
         ...(request.data.families.includes('preference-state') ? [preferenceStateDraft(preferences)] : []),
       ]};
     }));
