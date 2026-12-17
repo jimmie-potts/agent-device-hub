@@ -7,7 +7,7 @@
 import type {Session30Record} from '@jimmie-potts/event-contracts/v2/families';
 import {buildSession} from '@jimmie-potts/event-contracts/v2/session';
 import {countChildren} from './children.js';
-import {SESSION_LIMITS, type StoredSession} from './model.js';
+import {SESSION_LIMITS, publicTurn, type StoredSession} from './model.js';
 
 /** Why running work is unconfirmed without evidence saying so: a core restart, the only such reason. */
 const unconfirmedBy = (session: StoredSession): {unconfirmed?: 'restart'} => session.restartUnconfirmed === true ? {unconfirmed: 'restart'} : {};
@@ -21,7 +21,7 @@ export function publicRecords(sessions: Iterable<StoredSession>, revision: numbe
     const hostSessionId = session.parent.status === 'known' ? undefined : session.hostSessionId;
     const record = buildSession({
       id: session.id, revision, generation: session.generation, identity: structuredClone(session.identity), parent: structuredClone(session.parent),
-      turn: structuredClone(session.turn), work: session.activity, ...unconfirmedBy(session),
+      turn: structuredClone(publicTurn(session)), work: session.activity, ...unconfirmedBy(session),
       attention: session.attention.map(({id, kind, turn}) => ({id: structuredClone(id), kind, turn: structuredClone(turn)})),
       notices: session.notices.map(({id, kind, turn, acknowledgedBy, result}) => ({id, kind, turn: structuredClone(turn), acknowledgedBy: [...acknowledgedBy],
         ...(result === undefined ? {} : {result})})),

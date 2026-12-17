@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import type {DatabaseSync} from 'node:sqlite';
 import type {TestContext} from 'node:test';
-import type {Identity, Label, LifecycleEvent, LifecycleObservation, Parent, Session30Record, Title} from '@jimmie-potts/event-contracts/v2/families';
+import type {AttentionCleared, Identity, Label, LifecycleEvent, LifecycleObservation, Parent, Session30Record, Title} from '@jimmie-potts/event-contracts/v2/families';
 import {lifecycleMessage as hookMessage} from '../src/hook/observation.js';
 import type {Deriver} from '../src/core/store.js';
 import {World, lifecycleMessage} from './fixtures/store-world.js';
@@ -265,6 +265,88 @@ it('Codex turn end clears its own turn no-ID approval', async context => {
   await s.observe('session', unknownApproval);
   await s.observe('session', ended);
   assert.deepEqual(approvals(s.record('session')), []);
+});
+
+const localCodex = (sessionId: string): Identity => ({...desktop(sessionId), client: 'local'});
+
+for (const next of ['Stop', 'Interrupt', 'new prompt'] as const) {
+  it(`a conflicting Codex Stop leaves the selected approval pending through restart until ${next}`, async context => {
+    const s = await Sessions.open(context, localCodex);
+    await s.observe('session', started);
+    await s.observe('session', unknownApproval);
+    const held = s.record('session').attention.items;
+    const conflict = s.observation('session', ended, {turn: 'other'});
+    assert.equal(await s.take(conflict), 'ambiguous');
+    const conflicted = s.record('session');
+    assert.deepEqual(conflicted.attention.items, held);
+    assert.deepEqual(conflicted.status, {class: 'needs-owner', detail: 'approval'});
+    assert.equal(conflicted.work.state, 'unknown');
+    assert.equal(conflicted.turn.status, 'unknown');
+    assert.deepEqual(conflicted.outcome.notices.map(item => item.turn), [conflict.turn]);
+
+    s.advance(100);
+    await s.world.crashAndRestart();
+    assert.equal(await s.take(conflict), 'duplicate');
+    await s.observe('session', ended, {turn: 'other'});
+    await s.observe('session', started, {turn: 'other'});
+    await s.observe('session', started); // Another report of the original start is no new work.
+    await s.observe('session', {kind: 'activity-observed'}, {turn: 'elsewhere'});
+    await s.observe('session', known('attention-resolved', 'unrelated'));
+    const replayed = s.record('session');
+    assert.deepEqual(replayed.attention.items, held);
+    assert.equal(replayed.work.state, 'unknown');
+    assert.deepEqual(replayed.outcome.notices, conflicted.outcome.notices);
+    const history = () => s.world.rows("SELECT seq FROM core_history WHERE type = 'org.bunny.attention.cleared'");
+    assert.equal(history().length, 0);
+    assert.ok(!s.world.since(0).some(message => message.type === 'org.bunny.attention.cleared'));
+
+    if (next === 'new prompt') await s.observe('session', started, {turn: 'next'});
+    else await s.observe('session', next === 'Stop' ? ended : {kind: 'turn-interrupted'});
+    const after = s.record('session');
+    assert.deepEqual(after.attention.items, []);
+    assert.equal(after.outcome.notices.length, next === 'Stop' ? 2 : 1);
+    if (next === 'new prompt') assert.deepEqual([after.work.state, after.turn], ['active', {status: 'known', id: 'next'}]);
+    const cleared = s.world.since(0).filter(message => message.type === 'org.bunny.attention.cleared').map(message => message.data as AttentionCleared);
+    assert.deepEqual(cleared.map(item => [item.attention, item.cause]), [[held[0], next === 'new prompt' ? 'turn-retired' : 'turn-ended']]);
+    if (next === 'Stop') {
+      s.advance(1);
+      await s.observe('session', ended);
+      assert.deepEqual(s.record('session').outcome.notices, after.outcome.notices);
+    }
+    assert.equal(history().length, 1);
+  });
+}
+
+it('a conflicting Codex Stop without a wait still leaves work unknown and rejects a repeated start', async context => {
+  const s = await Sessions.open(context, localCodex);
+  await s.observe('session', started);
+  await s.observe('session', ended, {turn: 'other'});
+  s.advance(1);
+  assert.equal(await s.observe('session', started), 'stale');
+  const row = s.record('session');
+  assert.deepEqual([row.work.state, row.turn.status, row.outcome.notices.length], ['unknown', 'unknown', 1]);
+});
+
+it('an unselected Codex Stop clears only its own anonymous marker and keeps notices and acknowledgments', async context => {
+  const s = await Sessions.open(context, localCodex);
+  await s.observe('session', started, {turn: 'earlier'});
+  await s.observe('session', ended, {turn: 'earlier'});
+  await s.world.acknowledge(s.identity('session'), s.record('session').outcome.notices[0]?.id ?? '', 'dashboard');
+  await s.observe('session', started);
+  await s.observe('session', unknownApproval);
+  await s.observe('session', known('attention-approval', 'held'));
+  await s.observe('session', known('attention-approval', 'other-id'), {turn: 'other'});
+  await s.observe('session', known('question-continuing', 'question'));
+  await s.observe('session', known('attention-input', 'input'));
+  const before = s.record('session');
+  await s.observe('session', unknownApproval, {turn: 'other'});
+  await s.observe('session', ended, {turn: 'other'});
+  const after = s.record('session');
+  assert.deepEqual(after.attention.items, before.attention.items);
+  assert.deepEqual(after.outcome.notices[0], before.outcome.notices[0]);
+  assert.equal(s.world.since(0).filter(message => message.type === 'org.bunny.attention.cleared').length, 1);
+  await s.observe('session', ended);
+  assert.deepEqual(s.record('session').attention.items, before.attention.items.slice(1));
 });
 
 it('Interrupt forgets only matching no-ID approvals and a duplicate cannot clear a later request', async context => {
