@@ -43,6 +43,14 @@ export class ZoneEstimates {
   readonly #cues = new Map<string, {evidence: PostureEvidence; admitted: Cue}>();
   readonly #earliestStart = new Map<string, number>();
   constructor(private readonly save: (row: Interval) => void) {}
+  #resumeAt(support: Support): number {
+    const {zoneId} = support.location;
+    const {at, resumeAt} = this.#signals.vacancy(support.bindings);
+    const earliest = this.#earliestStart.get(zoneId) ?? 0;
+    // Even a later projection without this binding cannot reuse a pre-vacancy point.
+    if (at >= earliest) this.#earliestStart.set(zoneId, at + 1);
+    return Math.max(earliest, resumeAt);
+  }
   receive(batch: SignalBatch, now: number): boolean {
     const change = this.#signals.receive(batch, now);
     if (change === 'ignored') return false;
@@ -51,7 +59,7 @@ export class ZoneEstimates {
       if (!pending) continue;
       const {links, point} = pending.last;
       if (point && this.#signals.contested(links, pending.toAtMs)) this.#close(gate, 'conflict', now);
-      else if (this.#signals.vacancy(pending.last.support.bindings, pending.toAtMs, now) ||
+      else if (pending.toAtMs < this.#resumeAt(pending.last.support) ||
         links.some(link => link.sensorId === batch.sensorId && this.#signals.interrupted(link.channel))) {
         this.#close(gate, 'source', now);
       }
@@ -147,7 +155,9 @@ export class ZoneEstimates {
       if (gate.expiry !== undefined && gate.expiry <= now) this.#close(gate, 'expiry', now);
       const {sources, ambiguousTargets} = support.evidence;
       const at = Math.min(...sources.map(source => source.receivedAtMs));
-      if (at < (this.#earliestStart.get(zoneId) ?? 0) || this.#signals.vacancy(support.bindings, at, now)) continue;
+      const resumeAt = this.#resumeAt(support);
+      if (gate.pending && gate.pending.toAtMs < resumeAt) this.#close(gate, 'source', now);
+      if (at < resumeAt) continue;
       if (sources.some(source => source.channel.startsWith('target-')) &&
           (ambiguousTargets || this.#signals.contested(sources, at))) {
         this.#close(gate, 'conflict', now);

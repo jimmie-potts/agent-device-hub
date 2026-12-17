@@ -5,8 +5,9 @@ import {variants} from './filter.js';
 import type {StockBinding} from './observations.js';
 
 export type Match = {link: Link; latest: number; point?: {x: number; z: number}};
+type Vacancy = {at: number; resumeAt: number};
 type Feed = {runId: string; connection: number; sequence: number; mapping: number; calibration: number | null;
-  at: number; channels: Map<string, Channel>; vacantAt: Map<string, number>; connected: boolean; joinedAt: number | undefined};
+  at: number; channels: Map<string, Channel>; vacancies: Map<string, Vacancy>; connected: boolean; joinedAt: number | undefined};
 const value = <T>(tag: Tagged<T>) => tag.status === 'known' ? tag.value : undefined;
 const reported = (item: Channel | undefined, expected: number | boolean | undefined, at: number | undefined): item is Channel =>
   item?.status === 'reported' && item.value === expected && item.receivedAtMs === at;
@@ -78,16 +79,25 @@ function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, gro
       axes.set(key, items);
     }
   }
-  if (disabled(channels, 'held', false) || disabled(channels, 'occupancy', true)) return interrupted;
+  // A room can be empty at the same instant as one of its stock zones.
+  // Keep the break independently of the positive location cache, even when
+  // a later group withdraws the zone before any projection is published.
+  if (disabled(channels, 'held', false)) return interrupted;
+  const vacantRoom = disabled(channels, 'occupancy', true);
   for (const item of group) if (item.channel.startsWith('zone-')) {
-    const previous = channels.get(item.channel);
+    const vacancy = feed.vacancies.get(item.channel);
     if (item.status === 'reported' && item.value === false && !item.possiblyCached) {
-      feed.vacantAt.set(item.channel, item.receivedAtMs);
+      feed.vacancies.set(item.channel, {at: item.receivedAtMs, resumeAt: item.receivedAtMs + POSITION_LIFETIME_MS});
+    } else if (vacancy) {
+      vacancy.resumeAt = Math.min(vacancy.resumeAt, Math.max(vacancy.at + 1, item.receivedAtMs));
     }
+    if (vacantRoom) continue;
+    const previous = channels.get(item.channel);
     if (previous?.status === 'reported' && previous.value === true &&
       (item.status !== 'reported' || item.value !== true || item.possiblyCached)) endedChannels.add(item.channel);
     channels.set(item.channel, item);
   }
+  if (vacantRoom) return interrupted;
   for (const [key, readings] of axes) {
     const slot = slotOf(slots, id, key);
     if (!slot.inactive && !disabled(channels, key + '-active', true) && slot.sample(readings)) endedChannels.add(key);
@@ -103,16 +113,16 @@ export class SignalIndex {
   #sourceBreak = false;
   interrupted(channel: string): boolean {return this.#sourceBreak || this.#endedChannels.has(channel);}
 
-  /** Keep a fresh contradiction through coalescing, scoped to a mapped room and source. */
-  vacancy(bindings: readonly StockBinding[], at: number, now: number): boolean {
-    return bindings.some(({sensorId, channel}) => {
-      const feed = this.#feeds.get(sensorId);
-      const vacant = feed?.vacantAt.get(channel);
-      if (vacant === undefined) return false;
-      const latest = feed?.channels.get(channel);
-      return vacant >= at || latest?.receivedAtMs === vacant && latest.status === 'reported' &&
-        latest.value === false && vacant + POSITION_LIFETIME_MS > now;
-    });
+  /** Preserve the break independently of how long the negative reading stays current. */
+  vacancy(bindings: readonly StockBinding[]): Vacancy {
+    const boundary = {at: -1, resumeAt: 0};
+    for (const {sensorId, channel} of bindings) {
+      const vacancy = this.#feeds.get(sensorId)?.vacancies.get(channel);
+      if (!vacancy) continue;
+      boundary.at = Math.max(boundary.at, vacancy.at);
+      boundary.resumeAt = Math.max(boundary.resumeAt, vacancy.resumeAt);
+    }
+    return boundary;
   }
   readonly #slots = new Map<string, Map<string, TargetTimeline>>();
   #targets(id: string) {
@@ -162,7 +172,7 @@ export class SignalIndex {
     for (const slot of this.#slots.get(sensorId)?.values() ?? []) slot.retire(now);
   }
   clear(): void {
-    for (const feed of this.#feeds.values()) {feed.channels.clear(); feed.vacantAt.clear(); feed.joinedAt = undefined;}
+    for (const feed of this.#feeds.values()) {feed.channels.clear(); feed.vacancies.clear(); feed.joinedAt = undefined;}
     this.#slots.clear();
   }
   receive(batch: SignalBatch, now: number): 'ignored' | 'updated' | 'boundary' {
@@ -176,7 +186,7 @@ export class SignalIndex {
     if (prior && prior.runId !== runId && sequence !== 1) {
       this.#retire(sensorId, now);
       prior.channels.clear();
-      prior.vacantAt.clear();
+      prior.vacancies.clear();
       prior.joinedAt = undefined;
       return 'boundary';
     }
@@ -189,7 +199,7 @@ export class SignalIndex {
     if (prior && (!same || invalid)) this.#retire(sensorId, now);
     const late = !prior && !invalid && event === 'readings' && sequence > 1;
     const feed: Feed = {runId, connection, sequence, mapping, calibration, at: batch.readings.at(-1)?.receivedAtMs ?? receivedAtMs,
-      vacantAt: same && !invalid ? prior.vacantAt : new Map<string, number>(),
+      vacancies: same && !invalid ? prior.vacancies : new Map<string, Vacancy>(),
       channels: same && !invalid ? prior.channels : new Map<string, Channel>(),
       joinedAt: late ? receivedAtMs : same && !invalid && event === 'readings' ? prior.joinedAt : undefined,
       connected: late || event === 'connected' || (same && prior.connected && event !== 'disconnected')};

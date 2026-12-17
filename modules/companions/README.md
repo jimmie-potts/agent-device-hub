@@ -159,6 +159,9 @@ The last eligible reading ends the estimate. No silence or device
 off-delay adds time. An overwritten movement before a map update also
 breaks continuity. After a hold, vacancy or slot loss, the location
 needs fresh support. A held or unsupported interval stays unknown.
+A vacancy in a mapped stock zone interrupts that zone even if the other
+Pro supplied the position. Dropping the binding or withdrawing the
+vacancy cannot reopen a visit with a position from before the break.
 Conflicting raw reports can still rule out attribution in the filtered
 view even when they contribute no time to it.
 

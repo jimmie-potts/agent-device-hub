@@ -566,3 +566,82 @@ void test('an intermediate vacancy on a mapped report interrupts a point even be
     db.close();
   }
 });
+
+void test('a mapped vacancy from the other Pro interrupts the zone even when room occupancy is false', () => {
+  for (const room of ['studio', 'elsewhere']) for (const delivery of ['combined', 'split', 'projected', 'restored', 'unbound', 'silent-unbound']) {
+    const areas: ActivityConfig = {areas: [{area: 'couch', zoneId: 'sofa', reports: [{sensorId: 'west', zoneId: 'hall'}]}],
+      singleOccupant: false};
+    let east: PresenceObservation | undefined, offset = 0;
+    const {frame, estimates, db, store} = setup(areas, {adjust(batch, sensor) {
+      const at = batch.receivedAtMs;
+      if (sensor.sensorId === 'east') {
+        if (at === 4000) east = structuredClone(sensor);
+        return;
+      }
+      batch.sequence += offset;
+      sensor.targets = [];
+      sensor.occupancy.value = 'vacant';
+      sensor.zones.push({id: 'hall', roomId: room, value: 'unknown', receivedAtMs: known(at)});
+      const flag = (channel: string, time: number): SignalReading => ({channel, status: 'reported', value: false,
+        unit: 'binary', receivedAtMs: time, possiblyCached: false});
+      batch.readings = [flag('held', at), flag('occupancy', at)];
+      if (at !== 5000) return;
+      assert.ok(east);
+      const vacancy = [flag('occupancy', 4500), flag('zone-hall', 4500)];
+      const missing: SignalReading = {channel: 'zone-hall', status: 'missing', unit: 'binary',
+        receivedAtMs: 4600, possiblyCached: false};
+      batch.configured = ['held', 'occupancy', 'zone-hall'];
+      const show = (previous: PresenceObservation, time: number, value: 'vacant' | 'unknown') => {
+        const sensors = [previous, {...sensor, occupancy: {value: 'vacant' as const, receivedAtMs: known(4500)},
+          held: {value: known(false), receivedAtMs: known(4000)}, zones: [{id: 'hall', roomId: room, value, receivedAtMs: known(time)}]}];
+        estimates.update(plan, sensors, observations(areas, plan, sensors, time, 0, new Map()).at(time), time);
+      };
+      if (delivery === 'combined') {
+        batch.receivedAtMs = 4500;
+        batch.readings.unshift(...vacancy, missing);
+      } else {
+        estimates.receive({...batch, receivedAtMs: 4500, readings: vacancy}, 4500);
+        if (delivery !== 'split' && delivery !== 'silent-unbound') show(east, 4500, 'vacant');
+        batch.sequence++;
+        estimates.receive({...batch, receivedAtMs: 4600, readings: [missing]}, 4600);
+        if (delivery === 'restored') show(east, 4600, 'unknown');
+        if (delivery.endsWith('unbound')) {
+          sensor.zones = [];
+          estimates.update(plan, [east], observations(areas, plan, [east], 4600, 0, new Map()).at(4600), 4600);
+        }
+        batch.sequence++;
+        offset += 2;
+      }
+    }});
+    for (const time of [1000, 2000, 3000, 4000, 5000, 6000, 7000]) frame(time, [.6, .6]);
+    estimates.end('loss', 8000);
+    const sessions = store.document(read, 'UTC', false).sessions.map(row => [row.fromAtMs, row.toAtMs]);
+    db.close();
+    assert.deepEqual(sessions, room === 'studio' ? [[1000, 4000], [5000, 7000]] : [[1000, 7000]], room + '/' + delivery);
+  }
+});
+
+void test('removing a binding after a vacancy cannot revive an older point from the other Pro', () => {
+  const areas: ActivityConfig = {areas: [{area: 'couch', zoneId: 'sofa', reports: [{sensorId: 'west', zoneId: 'hall'}]}],
+    singleOccupant: false};
+  let east: PresenceObservation | undefined, west: SignalBatch | undefined;
+  const {frame, estimates, store, db} = setup(areas, {adjust(batch, sensor) {
+    if (sensor.sensorId === 'east') {east = sensor; return;}
+    const at = batch.receivedAtMs;
+    batch.readings = batch.readings.filter(item => !item.channel.startsWith('target-'));
+    batch.sequence += at >= 5000 ? 1 : 0;
+    sensor.targets = [];
+    if (at <= 4000) sensor.zones.push({id: 'hall', roomId: 'studio', value: 'unknown', receivedAtMs: known(at)});
+    west = batch;
+  }});
+  for (const time of [1000, 2000, 3000, 4000]) frame(time, [.6, .6]);
+  assert.ok(east && west);
+  estimates.receive({...west, sequence: west.sequence + 1, receivedAtMs: 4500, configured: ['zone-hall'],
+    readings: [{channel: 'zone-hall', receivedAtMs: 4500, possiblyCached: false, status: 'reported', unit: 'binary', value: false}]}, 4500);
+  estimates.update(plan, [east], observations(areas, plan, [east], 4600, 0, new Map()).at(4600), 4600);
+  for (const time of [5000, 6000, 7000]) frame(time, [.6, .6]);
+  estimates.end('loss', 8000);
+  const sessions = store.document(read, 'UTC', false).sessions.map(row => [row.fromAtMs, row.toAtMs]);
+  db.close();
+  assert.deepEqual(sessions, [[1000, 4000], [5000, 7000]]);
+});
