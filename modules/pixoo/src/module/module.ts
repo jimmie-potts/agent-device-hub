@@ -564,7 +564,7 @@ class PixooRuntime {
    * not shipped, is a warning only once the wait has grown to its longest; until then each attempt is DEBUG. A recovery
    * after a warning is one record. `read` gives each record's entry in the copy; a record it does not accept is not one.
    */
-  async #follow<T extends {id: string; revision: number}>(families: string[], copy: Copy<T>, operation: 'feed' | 'playback', changed: () => void,
+  async #follow<T extends {id: string; revision: number}>(families: string[], copy: Copy<T>, operation: 'feed' | 'playback', updateMonitor: () => void,
     read: (message: Message<unknown>) => T | undefined, failures = 0): Promise<void> {
     if (this.#stopping) return;
     const {sdk, log} = this.#context;
@@ -577,7 +577,7 @@ class PixooRuntime {
       } else {
         log.debug('operation.failed', {...fields, 'bunny.code': code, 'bunny.attempt_count': failures + 1});
       }
-      this.#after(delay, () => this.#follow(families, copy, operation, changed, read, failures + 1));
+      this.#after(delay, () => this.#follow(families, copy, operation, updateMonitor, read, failures + 1));
     };
     // Stage the first snapshot and each replacement until the SDK confirms membership. A replacement can
     // omit unchanged records, so it starts from the last complete projection, even across repeated gaps.
@@ -589,9 +589,11 @@ class PixooRuntime {
       copy.state = 'stale';
       records = new Map(copy.records);
       parents = new Map(copy.parents);
-      changed();
+      updateMonitor();
+      this.#changed(true);
     };
     const handle = (change: SyncChange<unknown>): void => {
+      const recovered = change.type === 'synced' && copy.state === 'stale';
       switch (change.type) {
         case 'updated': {
           const entry = read(change.message);
@@ -623,7 +625,8 @@ class PixooRuntime {
       }
       if (copy.state === 'current') copy.revision = revision;
       else if (change.type !== 'failed') return;
-      changed();
+      updateMonitor();
+      if (recovered) this.#changed(true);
     };
     let result;
     try {
@@ -643,7 +646,7 @@ class PixooRuntime {
     } else if (failures > 0) {
       log.debug('operation.completed', {...fields, 'bunny.outcome': Outcome.succeeded, 'bunny.attempt_count': failures});
     }
-    changed();
+    updateMonitor();
   }
 
   #sessionsChanged(): void {
@@ -867,9 +870,9 @@ class PixooRuntime {
   /**
    * A change somewhere in the player or the presentation: publishes what changed, once, after the current turn. While
    * a command runs, it waits up to `COALESCE_MS`, so the command's completion usually carries the change in its own
-   * transaction and the wait then finds nothing left to publish. A `prompt` change, a moment's picture the Pixoo
-   * acknowledged, is published after the current turn even then (Hub #1724): the moment's command runs for its whole
-   * life. A wait already under way then finds nothing left, or waits on for the changes after it.
+   * transaction and the wait then finds nothing left to publish. A moment's command runs for its whole life.
+   * Publish its acknowledged picture and any source loss or recovery after the current turn even then (Hub #1724,
+   * #1974). A wait already under way then finds nothing left, or waits on for the changes after it.
    */
   #changed(prompt = false): void {
     if (this.#stopping) return;

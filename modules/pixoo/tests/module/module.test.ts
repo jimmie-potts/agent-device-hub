@@ -620,6 +620,41 @@ void describe('moments', () => {
     });
   });
 
+  void it('publishes playback overflow and recovery without waiting for the active moment or coalescing timer', async () => {
+    const clock = new ManualClock();
+    const world = await World.open({clock, maxQueued: 8});
+    await within(world, async () => {
+      await world.start();
+      await world.outcome(await mode(world, 'work'));
+      await world.waitForSessionDashboard(await world.publishSession());
+      await world.publishPlayback();
+      await world.tickUntil(() => world.display()?.nowPlaying.card === true ? true : undefined, 'a fresh card', 2000);
+      const requestId = await accepted(world.request('moment-play', MOMENT, moment('m-playing', {startAtMs: world.now(), durationMs: 10_000})));
+      await world.tickUntil(() => world.display()?.showing === 'moment' ? true : undefined, 'the active moment', 2000);
+      const sync = world.holdSync('playback');
+      try {
+        await Promise.all(Array.from({length: 12}, () => world.publishPlayback()));
+        await clock.advance(0);
+        assert.equal(sync.started(), true);
+        assert.equal(world.display()?.nowPlaying.stale, true, 'loss is public without moving the clock');
+        assert.equal(world.display()?.monitor.connection, 'current');
+        assert.equal(world.display()?.moments.playing, 'm-playing');
+      } finally {
+        sync.release();
+      }
+      await clock.advance(0);
+      assert.equal(world.display()?.nowPlaying.stale, false, 'recovery is public without moving the clock');
+      assert.equal(world.display()?.moments.playing, 'm-playing');
+      const revision = world.display()?.revision;
+      await world.publishPlayback('Next');
+      await clock.advance(0);
+      assert.equal(world.display()?.revision, revision, 'ordinary changes still wait for coalescing');
+      await clock.advance(COALESCE_MS);
+      assert.notEqual(world.display()?.revision, revision);
+      assert.equal(ended(world, requestId), undefined);
+    });
+  });
+
   void it('keeps sessions current across a playback overflow, refusal and retry', async () => {
     const clock = new ManualClock();
     const world = await World.open({clock, maxQueued: 8});
