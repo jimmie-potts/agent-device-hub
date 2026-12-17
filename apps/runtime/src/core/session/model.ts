@@ -101,6 +101,8 @@ export type StoredSession = {
   codexResumeAtMs?: number;
   /** A routed wait can reach a root before the reply that confirms its start. */
   codexEarlyRequest?: {turn: string; atMs: number};
+  /** A later-delivered hook cannot lower the latest local request time for SessionEnd. */
+  codexRequestAtMs?: number;
   /** Root Claude denials and Stops received during other work. A Stop can be blocked and allow another request. */
   claudePromptEnds?: {id: string; kind: 'denial' | 'unselected-stop'}[];
   /** Latest producer instant through which a card was actually retired on each retained Claude prompt. */

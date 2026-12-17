@@ -52,5 +52,8 @@ export function rememberRetirement(session: StoredSession, old: RetirementGuard 
     keys: recent([...(old?.keys ?? []), ...session.seen.map(entry => entry.key), ...(ownEnd ? [semanticKey(end)] : [])], SESSION_LIMITS.seen),
     ordering: orders([...(old?.ordering ?? []), ...sessionOrders(session), ...endOrder]),
     ...(childWorkAtMs === undefined ? {} : {childWorkAtMs}),
+    // Requests use producer time, which can precede receipt of a delayed end.
+    ...(ownEnd && end.identity.provider === 'codex' && end.identity.client === 'local' &&
+      end.parent.status !== 'known' ? {resumeThroughMs: Math.min(end.observedAtMs, atMs)} : {}),
   };
 }

@@ -61,7 +61,7 @@ export class CodexContinuations {
     if (params) this.#resumes?.request(key, method, params, now);
   }
 
-  reply(key: string, result: unknown, now: number): void {this.#resumes?.reply(key, result, now);}
+  reply(key: string, result: unknown, now: number, refused: boolean): void {this.#resumes?.reply(key, result, now, refused);}
 
   reset(): void {this.#resumes?.reset(); this.#threads.clear(); this.#discard?.();}
 

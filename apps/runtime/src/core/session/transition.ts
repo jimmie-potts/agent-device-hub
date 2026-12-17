@@ -311,8 +311,10 @@ function closeResume(state: SessionState, observation: LifecycleObservation, old
     guard.resumeThroughMs = observedAtMs;
   } else {
     const closed = guard.closedResumes ?? [];
-    if (turn.status !== 'known' || closed.length >= SESSION_LIMITS.retiredTurns || closed.includes(turn.id)) return empty(state, 'stale');
-    guard.closedResumes = [...closed, turn.id];
+    if (turn.status !== 'known' || closed.includes(turn.id)) return empty(state, 'stale');
+    // At capacity the full list blocks every resume. Renew its deadline for each
+    // further close, so none can arrive after the guard but inside its own window.
+    if (closed.length < SESSION_LIMITS.retiredTurns) guard.closedResumes = [...closed, turn.id];
   }
   const guards = pruned([...state.guards.filter(item => item !== old), guard], now);
   return {...empty(state, 'applied'), guards, dueMs: expiryOf(state.sessions.values(), guards)};
@@ -329,7 +331,9 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   const old = state.guards.find(item => item.id === id);
   const markers = state.guards.filter(item => item.resumeOnly === true);
   const marker = markers.find(item => item.id === 'resume:' + id);
-  const through = Math.max(old?.atMs ?? -1, marker?.resumeThroughMs ?? -1);
+  // For a delayed local SessionEnd, its receipt can follow the next activation.
+  // Older guards lack the observation instant and retain the receipt cutoff.
+  const through = Math.max(old?.resumeThroughMs ?? old?.atMs ?? -1, marker?.resumeThroughMs ?? -1);
   const {event, parent, turn, identity, observedAtMs} = observation;
   const localRoot = identity.provider === 'codex' && identity.client === 'local' && parent.status !== 'known';
   if (previous === undefined && kind === 'runtime-ended') {
@@ -337,6 +341,13 @@ function observe(state: SessionState, observation: LifecycleObservation, context
       closeResume(state, observation, marker, now) : empty(state, 'stale');
   }
   if (guarded(observation, old)) return empty(state, 'stale');
+  // Ordinary retirements are also FIFO. If full, the oldest retained receipt is
+  // an upper bound on any evicted cutoff. Apply this uncertainty only to starts.
+  if (!old && 'resume' in event && event.kind === 'turn-started' &&
+    state.guards.length - markers.length === SESSION_LIMITS.retirements) {
+    const oldest = state.guards.find(item => item.resumeOnly !== true);
+    if (oldest && event.resume.startedAtMs <= oldest.atMs) return empty(state, 'stale');
+  }
   if (!matchesResume(previous, through, markers, marker, observation, context)) {
     // An uncertain SDK delivery may send the matching terminal before the first start reaches the core.
     if ('resume' in event && event.kind !== 'turn-started' && afterRetirement(event.resume.startedAtMs, through, context) &&
@@ -349,14 +360,21 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   }
   // The Desktop observer forwards routed waits immediately, even when activation is still awaiting a reply.
   // No hint, unknown turn or old request can establish a new root through a retirement guard.
-  const earlyRequest = localRoot && turn.status === 'known' && observation.ordering.status === 'unknown' &&
-    (event.kind === 'attention-approval' || event.kind === 'attention-input' || event.kind === 'question-continuing') &&
-    event.attention.status === 'known' && afterRetirement(observedAtMs, through, context);
+  const request = localRoot &&
+    (event.kind === 'attention-approval' || event.kind === 'attention-input' || event.kind === 'question-continuing');
+  const identified = request && turn.status === 'known' && event.attention.status === 'known' && observation.ordering.status === 'unknown';
+  // A delayed session hook cannot reopen the old wait. A tie is not proof a request predates the end.
+  if ((localRoot && kind === 'session-started' || identified) && observedAtMs < through) return empty(state, 'stale');
+  const earlyRequest = identified && afterRetirement(observedAtMs, -1, context);
   if (previous === undefined && old !== undefined && !eligibleStart(observation) && !earlyRequest ||
     previous === undefined && parent.status === 'known' && !state.sessions.has(entityOf(parent.identity)) &&
       state.guards.some(item => item.id === entityOf(parent.identity))) return empty(state, 'stale');
   if (previous !== undefined && kind === 'runtime-ended') {
     if (oldEnd(observation, previous)) return empty(state, 'stale');
+    // A turnless end can race a new activation or its request. Preserve both
+    // when producer instants tie, even if another delayed hook arrived later.
+    if (localRoot && observedAtMs <= Math.max(through, previous.codexResumeAtMs ?? -1,
+      previous.codexEarlyRequest?.atMs ?? -1, previous.codexRequestAtMs ?? -1)) return empty(state, 'stale');
     const {removed, guards} = retireTrees(state, [id], now, observation);
     const sessions = [...state.sessions.values()].filter(session => !removed.has(session.id));
     return {
@@ -372,6 +390,7 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   if (reduced.capacity === true) return empty(state, 'refused', 'capacity');
   const session = reduced.session;
   if (session === undefined) return empty(state, reduced.outcome);
+  if (request) session.codexRequestAtMs = Math.max(session.codexRequestAtMs ?? -1, Math.min(observedAtMs, context.wallMs));
   if (earlyRequest && turn.status === 'known' && (!previous || previous.turn.status === 'unknown' && previous.activity === 'idle')) {
     session.codexEarlyRequest ??= {turn: turn.id, atMs: observedAtMs};
   }

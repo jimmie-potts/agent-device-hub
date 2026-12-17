@@ -194,7 +194,10 @@ export class CodexReadObserver {
     if (direction !== 'server') return;
     const key = requestKey(raw.id);
     if (key === undefined) return;
-    if (this.#initialized) this.#continuations?.reply(key, 'error' in raw ? undefined : raw.result, now);
+    if (this.#initialized) {
+      const refused = !('result' in raw) && fields(raw.error) && Number.isSafeInteger(raw.error.code) && typeof raw.error.message === 'string';
+      this.#continuations?.reply(key, 'error' in raw ? undefined : raw.result, now, refused);
+    }
     const pending = this.#pending.get(key); this.#pending.delete(key);
     if (pending === undefined || 'error' in raw || !fields(raw.result)) return;
     this.#response(pending, raw.result, now);

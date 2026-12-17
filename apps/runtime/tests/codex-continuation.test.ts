@@ -288,3 +288,23 @@ void test('other threads and already identified prompt turns do not suppress a d
     assert.equal(JSON.stringify(f.facts).includes(secret), false);
   }
 });
+
+void test('only an unambiguous rejection releases an outstanding prompt without a turn', () => {
+  const error = {code: -1, message: 'refused'};
+  for (const reply of [{}, {error: null}, {error: {}}, {error, result: {turn: {id: 'prompt'}}}, {error}]) {
+    const f = fixture();
+    f.request('turn/start');
+    f.frame('server', {id: 2, ...reply});
+    f.request('thread/resume');
+    f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'paused'}});
+    f.frame('server', {id: 3, result: {thread: {id: 'thread', source: 'vscode', parentThreadId: null, status: {type: 'idle'}}}});
+    f.request('thread/goal/set', {status: 'active'});
+    f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'active'}});
+    f.notice('thread/status/changed', {status: {type: 'active'}});
+    f.frame('server', {...accepted, id: 4});
+    f.turn('prompt');
+    f.turn('prompt', 'interrupted');
+    const refused = 'error' in reply && reply.error === error && !('result' in reply);
+    assert.deepEqual(f.facts.map(item => item.event.kind), refused ? ['turn-started', 'turn-interrupted'] : []);
+  }
+});

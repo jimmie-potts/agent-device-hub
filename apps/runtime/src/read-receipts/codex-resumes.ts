@@ -87,10 +87,10 @@ export class CodexResumes {
     this.#pending.set(key, {thread, method, at: now});
   }
 
-  reply(key: string, result: unknown, now: number): void {
+  reply(key: string, result: unknown, now: number, refused: boolean): void {
     if (this.#starts.has(key)) {
       // A malformed success cannot release the prompt fence.
-      if (result === undefined || fields(result) && this.#remember(this.#starts.get(key), result.turn)) this.#starts.delete(key);
+      if (refused || fields(result) && this.#remember(this.#starts.get(key), result.turn)) this.#starts.delete(key);
       return;
     }
     const pending = this.#pending.get(key);
