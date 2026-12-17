@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {Rotation} from '../src/rotation.js';
 import {bluetooth} from '../src/mac/bluetooth.js';
 import {Frames, sequence} from '../src/mac/protocol.js';
-import {assessPower, powerCandidate} from '../src/mac/power.js';
+import {PowerSession, powerCandidate} from '../src/mac/power.js';
 
 const enrolled = {id: 'synthetic', field: '01020304'};
 const frames = () => new Frames(Buffer.alloc(16, 2), Buffer.from(enrolled.field, 'hex'), sequence(1));
@@ -39,16 +39,22 @@ const packets = {
   wrongQuery: ['1500000000941da0254d5e4e46b32c25554f6816', '1600000000f8e119d4543d859e98e8a3cf9434ca'],
 } as const;
 
+const device = {...enrolled, type: 0x68, firmware: 'v001.13'};
+const key = Buffer.alloc(16, 2);
 const baseline = {red: 23, green: 0, blue: 32, stars: 255, motor: 110, brightness: 2, breathing: 0};
 function sample(led: keyof typeof packets, config: keyof typeof packets) {
   const [a, b] = packets[led];
   const [c, d] = packets[config];
   return {
-    device: enrolled, type: 0x68, firmware: 'v001.13', frames: frames(),
+    session: new PowerSession(device, key),
     replies: [a, c, b, d].map((data, i) => ({
       packet: Buffer.from(data, 'hex'), requestedAtMs: 1000 * i, receivedAtMs: 1000 * i + 50,
     })),
   };
+}
+
+function assess({session, replies}: ReturnType<typeof sample>, now = 4000) {
+  return session.assess(enrolled, replies, baseline, now);
 }
 
 void test('scene zero tracks a synthetic shutoff but cannot prove standby, wake or a dark active effect', () => {
@@ -57,17 +63,21 @@ void test('scene zero tracks a synthetic shutoff but cannot prove standby, wake 
     ['paused', 'scene', false, false], ['breathing', 'zero', true, false],
     ['dark', 'scene', false, false], ['light', 'zero', true, true], ['light', 'otherDefault', false, true],
   ] as const) {
-    const result = assessPower(enrolled, sample(led, config), baseline, 4000);
+    const result = assess(sample(led, config));
     assert.deepEqual(result, {power: 'unknown', confidence: 'scene-only', sceneZero, matchesBaseline});
   }
 });
 
 const unavailable = {power: 'unknown', confidence: 'none'};
 void test('only the enrolled model, firmware and session can supply evidence', () => {
-  for (const mismatch of [
-    {device: {...enrolled, id: 'other'}}, {device: {...enrolled, field: '01020305'}},
-    {type: 0x34}, {firmware: 'V001.14'}, {frames: new Frames(Buffer.alloc(16), Buffer.from(enrolled.field, 'hex'))},
-  ]) assert.deepEqual(assessPower(enrolled, {...sample('light', 'scene'), ...mismatch}, baseline, 4000), unavailable);
+  for (const mismatch of [{id: 'other'}, {field: 'abcdef01'}, {type: 0x34}, {firmware: 'V001.14'}]) {
+    const session = new PowerSession({...device, ...mismatch}, key);
+    assert.deepEqual(assess({...sample('light', 'scene'), session}), unavailable);
+  }
+  for (const invalid of [Buffer.alloc(16), Buffer.alloc(0)]) {
+    const session = new PowerSession(device, invalid);
+    assert.deepEqual(assess({...sample('light', 'scene'), session}), unavailable);
+  }
 });
 
 void test('missing, extra, replayed, altered or conflicting replies and command echoes cannot verify a change', () => {
@@ -79,10 +89,10 @@ void test('missing, extra, replayed, altered or conflicting replies and command 
   ]) {
     const capture = sample('light', 'scene');
     change(capture.replies);
-    assert.deepEqual(assessPower(enrolled, capture, baseline, 4000), unavailable);
+    assert.deepEqual(assess(capture), unavailable);
   }
   for (const [led, config] of [['echo', 'scene'], ['light', 'push'], ['scene', 'light'], ['light', 'wrongQuery']] as const)
-    assert.deepEqual(assessPower(enrolled, sample(led, config), baseline, 4000), unavailable);
+    assert.deepEqual(assess(sample(led, config)), unavailable);
   for (const [index, hex] of [[2, packets.light[0]], [3, packets.scene[0]], [2, packets.paused[1]],
     [2, packets.tail[1]], [3, packets.otherDefault[1]], [3, packets.zero[1]], [1, ''],
     [0, 'ff' + packets.light[0].slice(2)]] as const) {
@@ -90,23 +100,23 @@ void test('missing, extra, replayed, altered or conflicting replies and command 
     const reply = capture.replies[index];
     assert.ok(reply);
     reply.packet = Buffer.from(hex, 'hex');
-    assert.deepEqual(assessPower(enrolled, capture, baseline, 4000), unavailable);
+    assert.deepEqual(assess(capture), unavailable);
   }
   const capture = sample('light', 'scene');
-  assert.equal(assessPower(enrolled, capture, baseline, 4000).confidence, 'scene-only');
-  assert.deepEqual(assessPower(enrolled, capture, baseline, 4000), unavailable);
+  assert.equal(assess(capture).confidence, 'scene-only');
+  assert.deepEqual(assess(capture), unavailable);
 });
 
 void test('a stale window, overlapping queries or a reply at the deadline yields no candidate', () => {
   for (const now of [3049, 120000, NaN, Infinity])
-    assert.deepEqual(assessPower(enrolled, sample('light', 'scene'), baseline, now), unavailable);
+    assert.deepEqual(assess(sample('light', 'scene'), now), unavailable);
   for (const time of [{requestedAtMs: -1}, {requestedAtMs: NaN}, {requestedAtMs: 2050},
     {receivedAtMs: 2999}, {receivedAtMs: 6000}, {receivedAtMs: Infinity}]) {
     const capture = sample('light', 'scene');
     const last = capture.replies.at(-1);
     assert.ok(last);
     Object.assign(last, time);
-    assert.deepEqual(assessPower(enrolled, capture, baseline, 7000), unavailable);
+    assert.deepEqual(assess(capture, 7000), unavailable);
   }
 });
 
@@ -126,4 +136,12 @@ void test('the Mac adapter refuses both targets before any radio access, even wi
     assert.deepEqual(result, {code: 'invalid-state'});
   }
   assert.equal(unexpected.mock.callCount(), 0);
+});
+
+void test('the session must match all four enrollment bytes even though the notification uses three', () => {
+  const capture = sample('light', 'scene');
+  const other = {...device, field: '01020305'};
+  capture.session = new PowerSession(other, key);
+  other.field = enrolled.field; // Relabelling the input cannot change the bound session.
+  assert.deepEqual(assess(capture), unavailable);
 });
