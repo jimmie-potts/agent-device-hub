@@ -190,6 +190,16 @@ function boundWatermarks(session: StoredSession): void {
   }
 }
 
+/** The producer's own instant of an observation: the earlier of when it observed the event and when the event occurred. */
+export const producedAt = (observation: LifecycleObservation): number => Math.min(observation.observedAtMs, observation.occurredAtMs ?? observation.observedAtMs);
+
+/** The native adapters report child work with a parent selector but no turn of the child's own. */
+export function subagentWork(observation: LifecycleObservation): boolean {
+  const {identity, event, turn, ordering, parent} = observation;
+  return identity.provider !== 'bunny' && parent.status === 'known' && turn.status === 'unknown' && ordering.status === 'unknown' &&
+    (event.kind === 'session-started' || event.kind === 'turn-ended' && !('result' in event));
+}
+
 /** A new session for an observation: unknown activity, and the observation's identity, turn, parent and ordering. */
 function created(observation: LifecycleObservation, now: number, generation: number): StoredSession {
   return {
@@ -246,6 +256,32 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   const lifecycle = eventDimension !== 'read';
   const order = observation.ordering;
   const turn = observation.turn;
+  if (subagentWork(observation)) {
+    const stopped = event.kind === 'turn-ended';
+    const at = producedAt(observation);
+    const prior = session.childWorkAtMs;
+    const metadata = mergeMetadata(session, observation);
+    if (metadata.ambiguous) {
+      remember();
+      return {session, outcome: 'ambiguous', fresh: false};
+    }
+    // Never replace qualified turn or sequence evidence with an unordered child signal.
+    if (session.turn.status === 'known' || session.ordering.status === 'known' ||
+        session.watermarks.some(item => item.dimension === 'activity')) return {outcome: 'stale', fresh: false};
+    if (prior !== undefined) {
+      if (at < prior || at === prior && !stopped) return {outcome: 'stale', fresh: false};
+      if (stopped && session.activity === 'idle') return {outcome: 'duplicate', fresh: false};
+    }
+    session.childWorkAtMs = at;
+    session.activity = stopped ? 'idle' : 'active';
+    session.unavailable = session.unavailable.filter(item => !(item.dimension === 'activity' && item.reason === 'ambiguous'));
+    unavailable(session, 'turn', 'missing');
+    unavailable(session, 'ordering', 'missing');
+    session.lastEvidenceAtMs = now;
+    session.observedAtMs = observation.observedAtMs;
+    remember();
+    return {session, outcome: 'applied', fresh: true};
+  }
   const retired = turn.status === 'known' && session.retiredTurns.includes(turn.id);
   if (retired && eventDimension === 'activity') return {outcome: 'stale', fresh: false};
   const completed = turn.status === 'known' && session.notices.some(notice => sameTurn(notice.turn, turn));

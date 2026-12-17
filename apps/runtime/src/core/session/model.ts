@@ -86,6 +86,8 @@ export type StoredSession = {
    * silence never makes work unconfirmed (Hub #1947).
    */
   restartUnconfirmed?: true;
+  /** Last turnless subagent work signal. Unrelated attention and metadata do not advance it. */
+  childWorkAtMs?: number;
   /** Turns a newer turn retired: their late activity is stale. */
   retiredTurns: string[];
   /** Semantic duplicate keys: the observation's key and its content's, and collision markers. */

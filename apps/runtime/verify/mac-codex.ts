@@ -146,7 +146,15 @@ export async function captureMacCodex(t: CaptureContext): Promise<void> {
   await label('Send synthetic SubagentStop; the child stops working');
   const stopped = await invoke(producer, {...agent, hook_event_name: 'SubagentStop', last_assistant_message: 'PRIVATE_CANARY'});
   await t.expect('SubagentStop publishes silently', () => stopped.quiet && stopped.elapsed < 4000);
-  await t.expect('the root no longer counts a working child', () => until(async () => (await records()).some(r => r.identity.sessionId === raw.session_id && r.relationships.children.working === 0)));
+  await t.expect('the root has no working or unconfirmed children', () => until(async () => (await records()).some(r =>
+    r.identity.sessionId === raw.session_id && r.relationships.children.working === 0 && r.relationships.children.unconfirmed === 0)));
+  await t.expect('the child is idle without an unread notice', async () => (await records()).some(r =>
+    r.identity.sessionId === agent.agent_id && r.work.state === 'idle' && r.turn.status === 'unknown' && r.outcome.notices.length === 0));
+  const childIdle = childCard.locator('.chip[data-chip="idle"]');
+  await childIdle.waitFor();
+  await show(childIdle, 'Stopped subagent is idle and leaves no unread reply');
+  const unread = page.locator('.agent-summary div').filter({hasText: 'Unread'}).first().locator('strong');
+  await t.expect('the dashboard still has zero unread replies', async () => await unread.innerText() === '0');
   await t.expect('the approval still waits: a child\'s stop is not its parent\'s turn end', async () => (await records()).some(r => r.identity.sessionId === raw.session_id && r.attention.items.length === 1));
   await label('Send synthetic Stop; observe the retained Finished notice');
   const ended = await invoke(producer, {...raw, hook_event_name: 'Stop'});

@@ -104,7 +104,9 @@ Each forwarded hook is one blocking Node process. In the source measurement on t
 
 An unordered Interrupt of running work can leave the work unknown. The core still clears that turn's approval without a request ID ([Hub #1951](https://github.com/jimmie-potts/agent-device-hub/issues/1951)). Approvals with a request ID, requests on other turns, questions and input requests stay in place. Interrupt creates no completion notice and implies no permission decision.
 
-The core also reads a subagent's stop, which carries no turn, as ambiguous child work. After SubagentStop the child's work is unknown, so the parent no longer counts it as working but counts it as unconfirmed until the parent's SessionEnd or 24 hours after the child's last evidence. Pixoo's parent row then shows the "+0? SUB" marker, the dashboard details say "0 working / 1 unconfirmed", and each finished subagent adds its own "Finished · unread" card. A repeated stop keeps a second notice. Claude subagents behave the same way today; a core fix is separate work.
+Claude and Codex report a subagent's start and stop with the parent and child IDs. When the child has no turn of its own, SubagentStop leaves it idle. The parent loses the working child from its count and gains no unconfirmed child. Pixoo drops the subagent marker if that was the only child. The dashboard adds no unread reply. Repeated stops leave the count unchanged. Neither the child's nor the parent's requests are answered by a child stop.
+
+For these unordered hooks, the core compares observation times within the same child. It uses an earlier occurrence time when supplied. A stop wins a tie. A later start can report resumed work. The core cannot recover the original order if the provider runs the hooks out of order or the host clock changes. Conflicting parent IDs prevent attribution to either parent.
 
 ## Performance handoff
 
