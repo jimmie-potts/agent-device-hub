@@ -158,6 +158,21 @@ The contract SHALL add closed control/state 2.2 schemas for bounded calibration,
 - **WHEN** old Music and selected-microphone callers send valid 2.0 or 2.1 requests
 - **THEN** their requests retain their meaning while bundled consumers explicitly accept one 2.2 state output
 
+### Requirement: Bounded local vision exchange
+
+The shared contracts SHALL define closed versioned SDK payloads for
+source registration, work, interruption, results and disconnection. Bind
+the purpose, request, event, source, view, zone and track context to a
+specific endpoint. Use registered failures and existing trace parentage.
+
+#### Scenario: Private source and time evidence
+- **WHEN** an authorized helper returns its observation
+- **THEN** the validator accepts only the declared structured fields, bounded candidates, sample time, expiry, coverage and uncertainty
+
+#### Scenario: Unauthorized or malformed data
+- **WHEN** an unrelated credential attempts to serve a camera, a reply contains image data or an old endpoint publishes again
+- **THEN** the request or result is refused without exposing private data in a diagnostic or granting access to another source
+
 ### Requirement: Private apartment zone families
 
 The core SHALL publish the prepared plan's private `apartment-zones` record with plan ID, floor geometry ID, revision and at most 32 named rectangles. The closed `apartment-zones-set` command SHALL carry the request ID, plan and floor IDs, expected revision and full replacement set. Each zone SHALL have a distinct stable ID, a unique nonblank name of up to 48 characters, a room ID and ordered opposite X/Z corners.
@@ -190,18 +205,3 @@ Only a browser operator SHALL be able to save. The core SHALL check expiry, revi
 
 - **WHEN** a browser edits a rectangle without specifying a preferred source
 - **THEN** the existing choice survives, and an explicit clear removes the preference without changing other zones
-
-### Requirement: Bounded local vision exchange
-
-The shared contracts SHALL define closed versioned SDK payloads for
-source registration, work, interruption, results and disconnection. Bind
-the purpose, request, event, source, view, zone and track context to a
-specific endpoint. Use registered failures and existing trace parentage.
-
-#### Scenario: Private source and time evidence
-- **WHEN** an authorized helper returns its observation
-- **THEN** the validator accepts only the declared structured fields, bounded candidates, sample time, expiry, coverage and uncertainty
-
-#### Scenario: Unauthorized or malformed data
-- **WHEN** an unrelated credential attempts to serve a camera, a reply contains image data or an old endpoint publishes again
-- **THEN** the request or result is refused without exposing private data in a diagnostic or granting access to another source
