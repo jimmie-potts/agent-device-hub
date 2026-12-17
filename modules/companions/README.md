@@ -262,6 +262,65 @@ current history to agree. Reload never sends the draft again. A correction
 or deletion invalidates example sets and results tied to an older history
 revision. No camera or model is involved.
 
+### Compare saved activity estimates
+
+From an authenticated local session with read access, open
+`/modules/companions/content/activity-comparison?fromDay=2026-11-01&untilDay=2026-11-08`.
+Use your own observation dates. The last day is exclusive in the activity
+time zone. Save the JSON privately if you want to compare runs.
+
+1. Mark precise observations as **Calibration** or **Evaluation** before
+   the comparison. Use separate days and visits. Include passes as well
+   as stationary visits, and standing as well as sitting. Keep example
+   windows separate. A shared day, overlapping examples or a continuous
+   visit crossing the split causes a revision conflict.
+2. Check the class counts and the time each method covered. A missing
+   reading leaves time unknown. A guest or pet can support anonymous
+   location. No method assigns a personal identity. Only a qualified
+   short-lived visual observation permits a posture prediction.
+3. Use `expected=<fingerprint>` to repeat the same comparison.
+   To compare revised rules, keep the earlier report and use
+   `evidence=<evidence>` from that report instead. This checks the
+   independent inputs and visual observations while allowing rule changes.
+   Compare the versioned settings, scores and coverage side by side.
+   A changed input invalidates its old digest. Rerun after corrections.
+
+The `activity-comparison/1.0` response covers couch, desk and floor.
+It uses current, exact manual observations wholly inside the requested
+range. Edits, withdrawn entries, rough timings, conversation and kitchen
+labels do not train or grade these models. Each area gets two comparisons.
+The stationary comparison uses passing as the negative class. The sitting
+comparison uses standing. Unknown posture supplies neither class.
+
+- `raw` uses reported zone occupancy as a proxy for remaining there.
+  It cannot establish posture. `rules` uses the saved settled intervals
+  and qualified posture observations. Lack of a saved estimate leaves
+  the prediction unknown unless the underlying report establishes vacancy.
+- `learned` fits a local Bernoulli classifier on calibration examples
+  alone. Each second of available evidence has equal weight, clipped at
+  observation and coverage boundaries. Each class has equal prior weight
+  and one added count per binary outcome. Missing or contradictory
+  features add no vote. Ties abstain.
+- `observedMs` reports available feature time during evaluation.
+  Each entry in `without` scores the candidate with that feature removed.
+  Removing visual support disables posture scoring. The model cannot
+  substitute stillness for a camera observation.
+- `falsePositives` counts positive runs in negative windows. `missed`
+  counts positive windows with no detection. Start and end errors sum
+  absolute offsets for matched windows only. Duration error sums the
+  absolute difference per window, including misses. All times are in
+  milliseconds. Check `unknownMs` and `coveredMs` alongside these errors.
+- `lower-error` requires lower duration error than the rules with no
+  worse misses, false positives, boundary errors or coverage. Otherwise
+  the result is `no-improvement` or `insufficient-data`. This score
+  describes the selected examples. It sets no home accuracy threshold.
+
+The service handles one comparison at a time. A request covers at most
+32 elapsed days, 64 exact references, eight hours of eligible labels,
+4,096 overlapping evidence records and 8,192 signal batches. A capacity
+refusal calls for a smaller set of whole days. The read creates no model
+file, writes no history, never promotes a candidate and sends no command.
+
 ## Reusable companion cards
 
 Home and the Reachy/MicroDuck pages use the same quiet glass cards. Add either

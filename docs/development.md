@@ -3323,6 +3323,17 @@ Use the simpler of the two tied filters. The traces exercise known failure
 cases. They do not measure apartment accuracy, establish sitting or set
 acceptance tolerances. Keep held-out examples separate from tuning.
 
+For offline comparisons, use the existing Companions and runtime CI suites.
+After building, run
+`node --test modules/companions/dist/tests/activity-comparison.test.js` and
+`node --test apps/runtime/dist/tests/{activity-history,activity-signals}.test.js`.
+Check the held-out days, omitted signals, corrections and read-only behavior
+with synthetic input. In the timing fixture, the raw proxy counts one pass
+and misses an unobserved visit. The saved filter misses that visit and
+clips the other by 250 ms at each end. Removing PIR from the example leaves
+the two calibration classes indistinguishable. This tests score accounting
+and does not estimate the value of a sensor in an apartment.
+
 For manual activity labels, use the same runtime and Companions CI suites.
 Run `npm run test:events:built` to check the revision-only sync contract,
 `node --test apps/runtime/dist/tests/activity-history.test.js` for the

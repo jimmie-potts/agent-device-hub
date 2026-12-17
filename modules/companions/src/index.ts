@@ -8,4 +8,5 @@ export type {Archive as CompanionArchive, CompanionMessage, ContextDocument, Con
 
 export type {CatalogIdentityRead} from './assistant/catalog-actions.js';
 
+export type {SignalRead as ActivitySignalRead} from './activity/comparison.js';
 export type {ActivityDocument, ActivityEdit, Interval as ActivityInterval, Totals as ActivityTotals} from './activity/contract.js';

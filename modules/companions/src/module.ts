@@ -1,6 +1,7 @@
 import type {PostureEvidence} from './activity/estimates.js';
 import type {ActivityConfig} from './activity/contract.js';
 import {activityConfig} from './activity/observations.js';
+import type {SignalRead} from './activity/comparison.js';
 import {ActivityHistory, activityLabelDraft} from './activity/engine.js';
 import {REACHY_PROFILE} from './knowledge/model.js';
 import {codingRequirementsFromOwner, codingResourceGrants, type CodingResourceGrant} from './coding/resource-policy.js';
@@ -45,6 +46,7 @@ type CatalogIdentityRead = NonNullable<AssistantOptions['readCatalogIdentity']>;
 export const isCompanionsModule = (module: BunnyModule): module is CompanionsModule =>
   module.manifest.name === 'companions' && 'setArtCatalog' in module && typeof module.setArtCatalog === 'function';
 export type CompanionsModule = BunnyModule & {
+  setActivitySignals(read: SignalRead): void;
   activityCandidate(zoneId: string): string | undefined;
   acceptPosture(zoneId: string, evidence: PostureEvidence): boolean;
   setArtCatalog(read: RetainedArtworkRead): void; setDeviceHistory(read: DeviceHistoryRead): void; setCatalogIdentity(read: CatalogIdentityRead): void; inspect(): CompanionState | undefined; inspectAssistant(): AssistantState | undefined; inspectSpeech(): SpeechState | undefined; inspectCoding(): CodingState | undefined; stopCodingJob(jobId: string, operationId: string): Promise<Reply>; pending(): number};
@@ -164,6 +166,7 @@ export function createCompanionsModule(options: CompanionsOptions = {}): Compani
     content: (ref, request) => engine.codingJobs(ref, request) ?? engine.qualifiedSpeech(ref, request) ?? engine.activity?.content(ref, request) ?? engine.knowledge?.content(ref, request) ?? engine.preferences?.content(ref, request) ?? engine.assistant?.content(ref, request),
     upload: {family: 'assistant-input', maxBytes: PREFERENCE_UPLOAD_BYTES, stage: request => (request.target === 'activity' ? engine.activity?.stage(request) : request.target === 'knowledge' ? engine.knowledge?.stage(request) : request.target === 'preferences' ? engine.preferences?.stage(request) : engine.assistant?.stage(request)) ?? errorBody('unavailable')}},
     setArtCatalog: read => {engine.retainedArtwork = read;},
+    setActivitySignals: read => {engine.activitySignals = read;},
     setDeviceHistory: read => {engine.deviceHistory = read;},
     activityCandidate: zoneId => engine.activity?.candidate(zoneId),
     acceptPosture: (zoneId, evidence) => engine.activity?.posture(zoneId, evidence) ?? false,
@@ -173,6 +176,7 @@ export function createCompanionsModule(options: CompanionsOptions = {}): Compani
 }
 class Companions {
   retainedArtwork: RetainedArtworkRead | undefined;
+  activitySignals: SignalRead | undefined;
   deviceHistory: DeviceHistoryRead | undefined;
   catalogIdentity: CatalogIdentityRead | undefined;
   speech: SpeechCoordinator | undefined;
@@ -306,6 +310,7 @@ class Companions {
     await this.knowledge.start();
     const historyZone = this.options.historyTimeZone ?? configured?.assistant.historyTimeZone ?? this.assistant.spend.timeZone;
     this.activity = new ActivityHistory(context, this.#outbox, historyZone, configured?.activity);
+    this.activity.signals = (windows, signal) => this.activitySignals?.(windows, signal) ?? Promise.resolve(errorBody('unavailable'));
     await this.activity.start();
     const saved = this.#store.read();
     for (const key of saved.received) this.#seen.add(key);

@@ -8,6 +8,7 @@ import {Outcome, fullDisk, type Command, type ModuleContent, type ModuleContentR
 import {PreferenceFault, fail, id, object} from '../preferences/validation.js';
 import {StagedInputs} from '../staged-inputs.js';
 import type {PostureEvidence} from './estimates.js';
+import {compare, type SignalRead} from './comparison.js';
 import {ActivityRecorder} from './recorder.js';
 import {labelInput} from './labels.js';
 import type {ActivityConfig, ActivityEdit, LabelInput} from './contract.js';
@@ -24,6 +25,8 @@ const refusal = (error: unknown) => errorBody(error instanceof PreferenceFault ?
 /** Existing authenticated content and staged operator input. Never used by the model or opportunity planner. */
 export class ActivityHistory {
   readonly store: ActivityStore;
+  signals: SignalRead | undefined;
+  #comparing = false;
   readonly #stages: StagedInputs<ActivityEdit | LabelInput>;
   readonly #recorder: ActivityRecorder | undefined;
   readonly #validator = coreValidator();
@@ -49,10 +52,24 @@ export class ActivityHistory {
   }
   async stop(): Promise<void> {this.#closed = true; await this.#subscription?.close(); await this.#recorder?.stop();}
 
-  content(ref: string, request?: ModuleContentRequest): ModuleContent | ErrorBody | undefined {
-    if (ref !== 'activity-history' && ref !== 'activity-labels') return undefined;
+  async #comparison(request?: ModuleContentRequest): Promise<ModuleContent | ErrorBody> {
+    if (!this.signals || !request) return errorBody('unavailable');
+    if (this.#comparing) return errorBody('capacity');
+    this.#comparing = true;
+    try {
+      const signal = AbortSignal.any([request.signal, this.context.signal]);
+      const result = await compare(this.store, request.query, this.timeZone, this.signals, signal);
+      if (signal.aborted || this.#closed || this.#recorder?.failed() === true) fail('unavailable');
+      return {type: 'application/json', bytes: Buffer.from(JSON.stringify(result))};
+    } catch (error) {return refusal(error);}
+    finally {this.#comparing = false;}
+  }
+
+  content(ref: string, request?: ModuleContentRequest): ModuleContent | ErrorBody | undefined | Promise<ModuleContent | ErrorBody> {
+    if (ref !== 'activity-history' && ref !== 'activity-labels' && ref !== 'activity-comparison') return undefined;
     if (this.#closed || this.#recorder?.failed() === true || this.context.signal.aborted || request?.signal.aborted === true) return errorBody('unavailable');
     try {
+      if (ref === 'activity-comparison') return this.#comparison(request);
       const value = ref === 'activity-labels' ?
         this.store.labels(request?.query ?? {}, this.context.clock.now(), this.timeZone, this.config, this.#recorder?.map()) :
         this.store.document(request?.query ?? {}, this.timeZone, this.config?.singleOccupant ?? false);

@@ -1,0 +1,199 @@
+import {test, type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import type {ApartmentZonesRecord} from '@jimmie-potts/event-contracts/v2/families';
+import type {SignalBatch} from '@jimmie-potts/event-contracts/v2/presence-data';
+import type {ActivityConfig, LabelInput, Period, Interval} from '../src/activity/contract.js';
+import {ActivityStore} from '../src/activity/store.js';
+import {algorithm, variants} from '../src/activity/filter.js';
+import {compare, type SignalRead} from '../src/activity/comparison.js';
+
+const day = 86400000, a = day * 2, b = day * 3;
+const map: ApartmentZonesRecord = {id: 'apartment', planId: 'plan', floorId: 'a'.repeat(64), revision: 3,
+  zones: [{id: 'work', name: 'Desk', roomId: 'study', start: [0, 0], end: [2, 2]}]};
+const config: ActivityConfig = {areas: [{area: 'desk', zoneId: 'work', reports: []}], singleOccupant: false};
+const selection = {planId: map.planId, floorId: map.floorId, zoneRevision: map.revision};
+const query = {fromDay: '1970-01-03', untilDay: '1970-01-05'};
+const runId = '00000000-0000-0000-0000-000000000000';
+
+function example(start: number, positive: boolean): LabelInput {
+  return {action: 'label', expectedRevision: 0, id: 'label-' + String(start), zoneId: 'work', selection,
+    fromAtMs: start, toAtMs: start + 3000, uncertaintyMs: 0, association: positive ? 'one-human' : 'other',
+    posture: positive ? 'sitting' : 'standing', purpose: start >= b ? 'evaluation' : 'calibration', activity: positive ? 'stationary' : 'passing'};
+}
+function visit(id: string, fromAtMs: number, toAtMs: number, filtered = false): Interval {
+  const source = {sensorId: 'east', channel: 'target-1', revision: 2, firstRevision: 1, receivedAtMs: toAtMs,
+    firstReceivedAtMs: fromAtMs, mappingRevision: 1, calibrationRevision: 2};
+  const links = [{sensorId: source.sensorId, channel: source.channel, runId, connection: 1, firstSequence: 1, sequence: 4}];
+  return {id, continuityId: id, schema: 'activity-interval/1.0', fromAtMs, toAtMs, recordedAtMs: toAtMs,
+    revision: 0, association: 'anonymous', posture: 'unknown', occupancy: 'occupied', basis: filtered ? 'estimate' : 'point',
+    location: {zoneId: 'work', area: 'desk'}, evidence: {...selection, ambiguousTargets: false, areaZones: ['work'],
+      sources: [source], algorithm: filtered ? algorithm : 'zone-v1',
+      ...(filtered ? {filter: {parameters: variants.robust, reason: 'departure' as const, links, primary: 'east'}} : {})}};
+}
+function setup(t: TestContext) {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const store = new ActivityStore(db);
+  const batches: SignalBatch[] = [];
+  const add = (input: LabelInput, duration = 3000, estimate = 0) => {
+    const {fromAtMs: start, id} = input;
+    if (duration > 0) store.save(visit('raw-' + id, start, start + duration));
+    if (estimate > 0) store.save(visit('estimate-' + id, start + 250, start + 250 + estimate, true));
+    store.label(input, 5 * day, config, map);
+    for (let receivedAtMs = start; receivedAtMs < start + duration; receivedAtMs += 1000) {
+      batches.push({sensorId: 'east', runId, sequence: batches.length + 1, connection: 1, mappingRevision: 1,
+        calibrationRevision: {status: 'known', value: 2}, event: 'readings', receivedAtMs, dropped: 0,
+        configured: ['occupancy', 'pir'], readings: [{channel: 'pir', receivedAtMs, possiblyCached: false,
+          status: 'reported', value: input.activity === 'passing', unit: 'binary'}]});
+    }
+  };
+  const read: SignalRead = windows => Promise.resolve(batches.filter(batch => windows.some(({fromAtMs, toAtMs}) =>
+    batch.receivedAtMs >= fromAtMs && batch.receivedAtMs < toAtMs)));
+  const run = (params: Record<string, string> = query, provider = read) =>
+    compare(store, params, 'UTC', provider, new AbortController().signal);
+  return {store, add, run, batches, read};
+}
+
+void test('identical days reproduce private scores, gaps, misses, boundary errors and each omitted feature', async t => {
+  const {store, add, run, batches} = setup(t);
+  add(example(a, true)); add(example(a + 5000, false));
+  add(example(b, true), 3000, 2500); add(example(b + 5000, false)); add(example(b + 10000, true), 0);
+  const revision = store.revision();
+  const report = await run();
+  assert.deepEqual(await run({...query, expected: report.fingerprint}), report);
+  assert.equal(report.promoted, false);
+  assert.equal(store.revision(), revision);
+  const stationary = report.results.find(row => row.outcome === 'stationary');
+  assert.ok(stationary);
+  assert.equal(stationary.raw.falsePositives, 1);
+  assert.equal(stationary.observedMs.pir, 6000);
+  assert.equal(stationary.observedMs.static, 0);
+  assert.equal(stationary.decision, 'lower-error');
+  assert.equal(stationary.rules.missed, 1);
+  assert.equal(stationary.rules.startErrorMs, 250);
+  assert.equal(stationary.rules.endErrorMs, 250);
+  assert.equal(stationary.rules.durationErrorMs, 3500);
+  assert.equal(stationary.learned.unknownMs, 3000);
+  assert.equal(stationary.learned.coveredMs, 6000);
+  assert.equal(stationary.learned.falsePositives, 0);
+  assert.ok(stationary.without.pir.durationErrorMs > stationary.learned.durationErrorMs);
+  assert.equal(report.results.find(row => row.outcome === 'sitting')?.decision, 'insufficient-data');
+  assert.equal(JSON.stringify(report).includes('label-'), false);
+  const last = batches.at(-1); assert.ok(last);
+  last.dropped = 1;
+  await assert.rejects(run({...query, expected: report.fingerprint}), /revision-conflict/);
+});
+
+void test('ambiguous guest or pet observations and camera silence never give a personal posture result', async t => {
+  const {add, run, store} = setup(t);
+  add(example(a, true)); add(example(a + 5000, false));
+  add(example(b, true)); add({...example(b + 5000, false), posture: 'unknown', association: 'anonymous'}, 0);
+  const ambiguous = visit('another-target', b + 5000, b + 8000);
+  ambiguous.evidence.ambiguousTargets = true;
+  store.save(ambiguous);
+  const report = await run();
+  assert.equal(report.results.find(row => row.outcome === 'sitting')?.learned.coveredMs, 0);
+  assert.ok(!JSON.stringify(report).includes('owner'));
+});
+
+void test('corrected, withdrawn and imprecise examples do not enter either group or the history reader', async t => {
+  const {store, add, run} = setup(t);
+  const calibration = example(a, true), evaluation = example(b, false);
+  add(calibration); add(evaluation); add({...example(b + 9000, false), uncertaintyMs: 500});
+  const first = await run();
+  const edited = store.examples('calibration', {fromAtMs: a, toAtMs: b}).records[0]; assert.ok(edited);
+  store.label({...calibration, expectedRevision: edited.revision, activity: 'passing'}, 5 * day, config, map);
+  await assert.rejects(run({...query, expected: first.fingerprint}), /revision-conflict/);
+  const seen: Period[] = [];
+  const second = await run(query, windows => {seen.push(...windows); return Promise.resolve([]);});
+  assert.deepEqual(seen, [{fromAtMs: b, toAtMs: b + 3000}]);
+  const removed = store.examples('evaluation', {fromAtMs: b, toAtMs: b + day}).records.find(row => row.id === evaluation.id);
+  assert.ok(removed);
+  store.edit({action: 'delete', id: removed.id, expectedRevision: removed.revision}, 5 * day);
+  await assert.rejects(run({...query, expected: second.fingerprint}), /revision-conflict/);
+  assert.deepEqual((await run()).results, []);
+});
+
+void test('mixed days, shared visits, ambiguous overlapping windows and changes while reading refuse comparison', async t => {
+  for (const mode of ['day', 'visit', 'overlap', 'during']) {
+    const {store, add, run} = setup(t);
+    add(example(a, true));
+    if (mode === 'day') add({...example(a + 5000, false), purpose: 'evaluation'});
+    if (mode === 'overlap') add(example(a + 1000, false));
+    if (mode === 'visit') {
+      add(example(b, false));
+      store.save(visit('overnight', a, b + 3000));
+    }
+    await assert.rejects(run(query, () => {
+      if (mode === 'during') add(example(b, false));
+      return Promise.resolve([]);
+    }), /revision-conflict/, mode);
+  }
+});
+
+void test('the comparison accepts only bounded local days, a matching digest and an available history reader', async t => {
+  const {run, add} = setup(t); add(example(a, false));
+  for (const params of [{}, {...query, expected: 'bad'}, {...query, cloud: 'yes'}, {...query, untilDay: '1971-10-01'},
+    {...query, fromDay: '1970-02-31'}, {...query, untilDay: query.fromDay}]) await assert.rejects(run(params), /invalid-request|capacity/);
+  await assert.rejects(run({...query, destination: 'remote'}), /forbidden/);
+  await assert.rejects(run(query, () => Promise.reject(new Error('unavailable'))), /unavailable/);
+});
+
+void test('a stored filtered result can change on fixed evidence without changing the independent input fingerprint', async t => {
+  const {store, add, run, batches} = setup(t);
+  add(example(a, true)); add(example(a + 5000, false)); add(example(b, true)); add(example(b + 5000, false));
+  const before = await run();
+  store.save(visit('filtered', b, b + 3000, true));
+  const after = await run({...query, evidence: before.evidence});
+  assert.notEqual(after.fingerprint, before.fingerprint);
+  assert.equal(after.evidence, before.evidence);
+  assert.equal(after.results[0]?.decision, 'no-improvement');
+  assert.deepEqual(after.results[0]?.learned, before.results[0]?.learned);
+  const first = batches[0]; assert.ok(first);
+  first.dropped++;
+  await assert.rejects(run({...query, evidence: before.evidence}), /revision-conflict/);
+});
+
+void test('only calibration affects the fit and only qualified visual support enables a posture score', async t => {
+  const {store, add, run} = setup(t);
+  for (const start of [a, a + 5000, b, b + 5000]) {
+    const positive = start % day === 0;
+    add(example(start, positive));
+    const parent = visit('visit-' + String(start), start, start + 3000, true);
+    store.save(parent);
+    const filter = parent.evidence.filter; assert.ok(filter);
+    const cue = {camera: 'pc' as const, sampledAtMs: start + 1000, receivedAtMs: start + 1100, expiresAtMs: start + 2800};
+    store.save({...parent, id: 'posture-' + String(start), fromAtMs: cue.sampledAtMs, toAtMs: start + 2000,
+      recordedAtMs: start + 2100, posture: positive ? 'sitting' : 'standing', association: 'one-human',
+      evidence: {...parent.evidence, visual: cue, filter: {...filter, reason: 'posture'}}});
+  }
+  const report = await run();
+  const result = report.results.find(row => row.outcome === 'sitting'); assert.ok(result);
+  assert.equal(result.raw.coveredMs, 0);
+  assert.equal(result.learned.coveredMs, 2000);
+  assert.equal(result.rules.unknownMs, 4000);
+  assert.equal(result.learned.predictedMs, 1000);
+  assert.equal(result.without.visual.coveredMs, 0);
+  assert.equal(result.decision, 'no-improvement');
+});
+
+void test('a held-out target never supplies a missing training class or upgrades cached, conflicting or mismatched signals', async t => {
+  const {add, run, batches} = setup(t);
+  add(example(a, true)); add(example(b, true)); add(example(b + 5000, false));
+  const initial = await run();
+  assert.equal(initial.results[0]?.decision, 'insufficient-data');
+  assert.equal(initial.results[0]?.learned.coveredMs, 0);
+  add(example(a + 5000, false));
+  for (const batch of batches) {
+    const first = batch.readings[0]; assert.ok(first);
+    if (batch.receivedAtMs < b || first.status !== 'reported') continue;
+    switch (batch.receivedAtMs % 5000) {
+      case 0: first.possiblyCached = true; break;
+      case 1000: batch.mappingRevision++; break;
+      default: batch.readings.push({...first, value: first.value !== true});
+    }
+  }
+  const result = await run();
+  assert.equal(result.results[0]?.learned.coveredMs, 0);
+  assert.equal(result.results[0]?.decision, 'insufficient-data');
+});

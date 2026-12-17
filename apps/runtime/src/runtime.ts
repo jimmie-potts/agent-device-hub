@@ -14,6 +14,7 @@ import {admitBoundCoreOwnership, isCoreModule} from './core/core.js';
 import {modeParticipants} from './core/mode-participants.js';
 import {historyDevices} from './core/history-alarm.js';
 import {automationDevices} from './core/automation-devices.js';
+import {activitySignals} from './core/activity-signals.js';
 import {bindHostedArtCatalog} from './core/art-catalog.js';
 import {hostedCatalogIdentity} from './core/catalog-identity.js';
 import {readEdgeCredentials} from './credentials.js';
@@ -361,7 +362,11 @@ export async function startRuntime(options: RuntimeOptions): Promise<Runtime> {
     await core?.setAutomationDevices(automationDevices(hosted,host.bus.syncOwners('device')));
     bindHostedArtCatalog(core, modules, host, scheduler);
     modules.find(isCompanionsModule)?.setCatalogIdentity?.(hostedCatalogIdentity(host, scheduler));
-    if (core !== undefined) modules.find(isCompanionsModule)?.setDeviceHistory(core.history.devicePower);
+    if (core !== undefined) {
+      const companions = modules.find(isCompanionsModule);
+      companions?.setDeviceHistory(core.history.devicePower);
+      companions?.setActivitySignals?.(activitySignals(core.history.page));
+    }
   }
   if (credentials !== undefined && validator !== undefined && edgeConfig !== undefined && edgeOptions !== undefined) {
     // The gateway's action routes call the core's dispatcher (#782), when the runtime hosts the core.

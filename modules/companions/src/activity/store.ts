@@ -128,6 +128,18 @@ export class ActivityStore {
       row.label?.purpose === purpose && row.fromAtMs >= period.fromAtMs && row.toAtMs <= period.toAtMs);
     return {revision: this.revision(), records};
   }
+  /** A replay reads the current manual references first, then only their evidence windows. */
+  comparisonLabels(period: Period): LabeledInterval[] {
+    const rows = this.db.prepare(`SELECT * FROM activity_intervals WHERE json_type(record, '$.label') IS NOT NULL
+      AND start_ms>=? AND end_ms<=? AND json_extract(record, '$.basis')='reference'
+      AND json_extract(record, '$.label.uncertaintyMs')=0 ORDER BY start_ms, id LIMIT 65`).all(period.fromAtMs, period.toAtMs);
+    if (rows.length > 64) fail('capacity');
+    return rows.map(decode).filter((row): row is LabeledInterval => row.label?.source === 'manual' && row.label.author === 'operator');
+  }
+  comparisonEvidence(period: Period): Interval[] {
+    return this.#overlapping(period).filter(row => oneOf(row.basis, ['point', 'stock-zone', 'combined']))
+      .concat(this.#overlapping(period, true).filter(row => row.basis === 'estimate' && row.evidence.filter !== undefined));
+  }
   labels(params: Readonly<Record<string, string>>, nowMs: number, timeZone: string,
     config?: ActivityConfig, map?: ApartmentZonesRecord): LabelView | Coverage {
     const {selection, zones} = choices(config, map);

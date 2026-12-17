@@ -24,6 +24,8 @@ it('a local day without observations has full unknown coverage and requires read
   assert.equal((await fetch(day)).status, 401);
   assert.equal((await fetch(day, {headers: {authorization: `Bearer ${ingester.token}`}})).status, 403);
   const headers = {authorization: `Bearer ${reader.token}`};
+  const compare = new URL('/modules/companions/content/activity-comparison?fromDay=2026-03-08&untilDay=2026-03-10', runtime.url);
+  assert.equal((await fetch(compare, {headers: {authorization: 'Bearer ' + ingester.token}})).status, 403);
   const answer = await fetch(day, {headers});
   assert.equal(answer.status, 200);
   const doc = await answer.json() as {schema: string; totals: {unknownMs: number; sittingMs: number}; sessions: unknown[]};
@@ -417,4 +419,48 @@ it('a filtered client sees independent evidence and can review a correction afte
   assert.equal(edited.totals.presenceMs, 3000);
   assert.equal(edited.corrections?.[0]?.evidence.algorithm, 'zone-filter-v1');
   assert.doesNotMatch(JSON.stringify(logs), /Revised couch|zone-filter-v1|apartmentMeters/);
+});
+
+it('the comparison is an authenticated, reproducible read over the independent history with no write effects', async context => {
+  const {runtime, start, report, advance, query, change, syncGap, logs} = await apartment(context);
+  const headers = {authorization: 'Bearer ' + reader.token};
+  const path = '/modules/companions/content/';
+  const url = new URL(path + 'activity-comparison', runtime.url);
+  const day = (offset: number) => new Date(start + offset * 86400000).toISOString().slice(0, 10);
+  url.search = new URLSearchParams({fromDay: day(-1), untilDay: day(2)}).toString();
+  assert.equal((await fetch(url)).status, 401);
+  const invalid = new URL(url); invalid.searchParams.set('unbounded', 'true');
+  assert.equal((await fetch(invalid, {headers})).status, 400);
+  const deny = new URL(url); deny.searchParams.set('destination', 'assistant');
+  assert.equal((await fetch(deny, {headers})).status, 403);
+  await report();
+  await advance(1000); await report();
+  await advance(1000); await report();
+  await advance(1000); await report();
+  syncGap(); await advance(0);
+  const choices = await fetch(new URL(path + 'activity-labels', runtime.url), {headers});
+  const {selection} = await choices.json() as {selection: object};
+  const input = {action: 'label', id: 'offline-visit', expectedRevision: 0, selection, zoneId: 'sofa',
+    fromAtMs: start + 50, toAtMs: start + 3050, posture: 'unknown', association: 'anonymous',
+    activity: 'stationary', purpose: 'evaluation', uncertaintyMs: 0};
+  const write = await change(operator.token, 'comparison-save', input);
+  assert.equal(write.status, 200, await write.text());
+  const before = await query();
+  const response = await fetch(url, {headers});
+  assert.equal(response.status, 200);
+  const body = await response.json() as {schema: string; fingerprint: string; promoted: boolean;
+    results: {outcome: string; decision: string; raw: {coveredMs: number}}[]};
+  assert.equal(body.schema, 'activity-comparison/1.0');
+  assert.equal(body.promoted, false);
+  assert.equal(body.results[0]?.decision, 'insufficient-data');
+  assert.equal(body.results[0]?.raw.coveredMs, 3000);
+  assert.match(body.fingerprint, /^[a-f0-9]{64}$/);
+  url.searchParams.set('expected', body.fingerprint);
+  assert.deepEqual(await (await fetch(url, {headers})).json(), body);
+  assert.deepEqual(await query(), before);
+  assert.ok(!JSON.stringify(logs).includes(body.fingerprint));
+  const label = before.intervals.find(row => row.id === input.id); assert.ok(label);
+  const remove = await change(operator.token, 'comparison-remove', {action: 'delete', id: label.id, expectedRevision: label.revision});
+  assert.equal(remove.status, 200);
+  assert.equal((await fetch(url, {headers})).status, 409);
 });
