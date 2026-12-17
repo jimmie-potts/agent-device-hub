@@ -30,6 +30,32 @@ The current [Claude hook reference](https://code.claude.com/docs/en/hooks) descr
 
 These pages are not version-pinned installed-client observations. Neither common-field inventory establishes a native event ID or total ordering.
 
+## Claude permission requests and tool batches
+
+[Claude Code's PermissionRequest](https://code.claude.com/docs/en/hooks#permissionrequest-input)
+omits `tool_use_id`. [PostToolBatch](https://code.claude.com/docs/en/hooks#posttoolbatch-input)
+lists the completed calls and their IDs. Neither hook gives the other a batch
+ID. [The prompt ID](https://code.claude.com/docs/en/hooks#common-input-fields)
+identifies the prompt, which can span several batches.
+
+A parallel tool can finish while permission is still pending. Even a batch
+report could arrive late, after another request for the same tool on that
+prompt. A missed report or a restart also breaks any count based on delivery
+order. The current runtime therefore ignores `PostToolBatch`. An ordinary
+tool completion can resolve a uniquely identified request but leaves an
+unidentified permission visible. Even an answered permission can remain
+visible until the first matching Stop, a [turn-ending denial](#claude-denial-interrupts),
+turn retirement or session removal. Silence supplies no answer.
+
+The [Agent SDK hook table](https://code.claude.com/docs/en/agent-sdk/hooks#available-hooks)
+lists batch support for TypeScript only. Its
+[permission input](https://code.claude.com/docs/en/agent-sdk/typescript#permissionrequesthookinput)
+also lacks the call ID. The SDK documents an optional
+[callback argument](https://code.claude.com/docs/en/agent-sdk/hooks#inputs)
+for correlating PreToolUse with PostToolUse. That gives the installed command
+hook no additional fields. This assessment uses documentation checked on
+2026-12-17 and synthetic source tests. Installed client support remains unverified.
+
 ## Claude question cards
 
 The current runtime distinguishes [Claude question cards](https://github.com/jimmie-potts/agent-device-hub/issues/823) from permission decisions. The [hook reference](https://code.claude.com/docs/en/hooks#permissionrequest-input) documents `tool_name` without a tool-use ID at permission time. Only an exact `AskUserQuestion` raises a question. Bash, ExitPlanMode and missing, malformed or unfamiliar names stay approvals. The hook makes no decision and copies no tool name, question, input or answer.
@@ -38,7 +64,7 @@ A root PostToolUse or PostToolUseFailure for that same tool needs both `prompt_i
 
 Distinct messages can report identical cards in one millisecond. For the last 256 distinct prompts on which an answer, Stop or interruption removed a card, the core remembers the latest removal time across restarts. A delayed opening observed at or before that time may have overlapped another card, even if its title differs. A tool completion leaves ambiguous cards visible. A strictly newer opening can resolve normally when no other card is pending.
 
-A [blocked Stop](https://github.com/jimmie-potts/agent-device-hub/issues/824#issuecomment-7789219813) can lead to another card on the same prompt ID. A Stop must be later than the newest opening to retire a card. The core ignores a repeated Stop. A retained denial prevents a delayed card from reopening the prompt. Turn retirement removes the card. A generic question sharing the marker stays visible. An ordinary Claude tool completion retains its existing rule for an approval without a request ID, so it cannot establish which of several permission prompts was answered.
+A [blocked Stop](https://github.com/jimmie-potts/agent-device-hub/issues/824#issuecomment-7789219813) can lead to another card on the same prompt ID. A Stop must be later than the newest opening to retire a card. The core ignores a repeated Stop. A retained denial prevents a delayed card from reopening the prompt. Turn retirement removes the card. A generic question sharing the marker stays visible.
 
 The historical report used Claude Desktop 2.19675.0.0 and Hub 0.6.1. Synthetic replay verifies the current hook, gateway and core only. Check the selected client separately for actual tool names, timing and delivery. CHOMPI retains its own visible-card guard. Reporting a question gives no authority to send, answer or approve.
 
@@ -54,7 +80,7 @@ These general Hub mappings require qualified provider evidence. The current runt
 | Explicit continuing-input operation | `question.continuing` | Requires qualified operation semantics, never prose classification |
 | Explicit blocking-input operation | `attention.input` | Requires qualified operation semantics |
 | Matched input/result | `attention.resolved` | Resolve only the evidenced attention item |
-| Claude PostToolUse/PostToolUseFailure | `attention.resolved` with `tool_use_id` on the `prompt_id` turn | Also forgets that turn's approvals without a request ID; requires both fields and a root session; never copies `tool_input`, `tool_response` or `cwd` |
+| Claude PostToolUse/PostToolUseFailure | `attention.resolved` with `tool_use_id` on the `prompt_id` turn | The current runtime requires both fields and a root session. It preserves unidentified approvals and never copies `tool_input`, `tool_response` or `cwd`. The retained 1.x owner still clears that turn's unidentified approvals |
 | Stop | `turn.ended` | Neither success nor readership; forgets that turn's approvals without a request ID |
 | Codex Interrupt | `turn.interrupted` | Clears only approvals without a request ID on the same known turn. Absence does not prove uninterrupted execution |
 | Claude Interrupt | `turn.interrupted` for a [turn-ending denial](#claude-denial-interrupts) | Requires the root session and prompt. Clears only approvals without a request ID on that turn |

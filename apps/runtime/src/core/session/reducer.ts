@@ -54,12 +54,21 @@ export function unavailable(session: StoredSession, dimension: Unavailable['dime
   session.unavailable.push({dimension, reason});
 }
 
-function dimension(observation: LifecycleObservation): string {
-  const event = observation.event;
-  if ('attention' in event) return `attention:${event.attention.status === 'known' ? event.attention.id : event.kind}`;
-  if (event.kind === 'read-observed') return 'read';
-  if (event.kind === 'evidence-unavailable') return `unavailable:${event.dimension}`;
-  return 'activity';
+type Dimensions = [current: string, legacy?: string];
+const attentionKinds = new Set(['question-continuing', 'attention-input', 'attention-approval', 'attention-resolved']);
+
+/** Only Claude keys with two possible meanings need a new name. The tag precedes the entire old key, outside the ID. */
+function attentionDimensions(identity: StoredSession['identity'], status: KnownId['status'], name: string): Dimensions {
+  const key = `attention:${name}`;
+  return identity.provider === 'claude' && attentionKinds.has(name) ? [`${status}-${key}`, key] : [key];
+}
+
+function dimensions(observation: LifecycleObservation): Dimensions {
+  const {identity, event} = observation;
+  if ('attention' in event) return attentionDimensions(identity, event.attention.status, event.attention.status === 'known' ? event.attention.id : event.kind);
+  if (event.kind === 'read-observed') return ['read'];
+  if (event.kind === 'evidence-unavailable') return [`unavailable:${event.dimension}`];
+  return ['activity'];
 }
 
 function retire(session: StoredSession, turn: KnownId): void {
@@ -206,8 +215,11 @@ export const WATERMARK_FLOOR = 'floor';
 function heldDimensions(session: StoredSession): Set<string> {
   const held = new Set<string>();
   for (const item of session.attention) {
-    if (item.id.status === 'known') held.add(`attention:${item.id.id}`);
-    else for (const kind of ['question-continuing', 'attention-input', 'attention-approval', 'attention-resolved']) held.add(`attention:${kind}`);
+    for (const name of item.id.status === 'known' ? [item.id.id] : attentionKinds) {
+      const [key, shared] = attentionDimensions(session.identity, item.id.status, name);
+      held.add(key);
+      if (shared !== undefined) held.add(shared);
+    }
   }
   return held;
 }
@@ -220,7 +232,7 @@ function heldDimensions(session: StoredSession): Set<string> {
 function boundWatermarks(session: StoredSession): void {
   if (session.watermarks.length <= SESSION_LIMITS.watermarks) return;
   const held = heldDimensions(session);
-  const dropping = session.watermarks.filter(item => item.dimension.startsWith('attention:') && !held.has(item.dimension))
+  const dropping = session.watermarks.filter(item => /^(?:known-|unknown-)?attention:/.test(item.dimension) && !held.has(item.dimension))
     .sort((a, b) => a.sequence - b.sequence);
   for (const victim of dropping) {
     if (session.watermarks.length <= SESSION_LIMITS.watermarks) break;
@@ -276,13 +288,15 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   // A root start (#397): a SessionStart is not work, so it selects no turn and leaves a known root's work as it was.
   // Only a start under a known parent, a child start, keeps the meaning of evidenced child work.
   const rootStart = observation.event.kind === 'session-started' && observation.parent.status !== 'known';
-  // A decision for another turn can arrive before that turn's start.
-  const codexResolution = observation.event.kind === 'attention-resolved' && observation.identity.provider === 'codex';
+  // A hook completion identifies one request, never an unidentified permission. It can precede its turn's start.
+  // Claude question dialogs have their own matching and replay rules.
+  const hookResolution = observation.event.kind === 'attention-resolved' && !('dialog' in observation.event) &&
+    observation.identity.provider !== 'bunny';
   const session: StoredSession = previous === undefined ? created(observation, now, generation) : structuredClone(previous);
   // A new root starts with no work turn, whatever turn its start carries, such as a /resume command's prompt ID.
   if (previous === undefined) {
-    if (rootStart || codexResolution) session.turn = {status: 'unknown'};
-    if (codexResolution) session.ordering = {status: 'unknown'};
+    if (rootStart || hookResolution) session.turn = {status: 'unknown'};
+    if (hookResolution) session.ordering = {status: 'unknown'};
   }
   const remember = (): void => {
     if (seen !== undefined) return;
@@ -296,7 +310,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     return {session, outcome: metadata.ambiguous ? 'ambiguous' : 'applied', fresh: false};
   };
   const event = observation.event;
-  const eventDimension = dimension(observation);
+  const [eventDimension, sharedDimension] = dimensions(observation);
   // Read evidence applies only to the read dimension; it is not a lifecycle observation.
   const lifecycle = eventDimension !== 'read';
   const order = observation.ordering;
@@ -356,7 +370,8 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     if (previous !== undefined && event.kind === 'turn-started' && sameTurn(previous.turn, turn) &&
       (previous.activity !== 'unknown' || previous.unavailable.some(item => item.dimension === 'activity' && item.reason === 'ambiguous'))) return repeatedActivity();
   }
-  const watermark = order.status === 'known' ? session.watermarks.find(item => item.dimension === eventDimension && item.epoch === order.epoch) : undefined;
+  const watermark = order.status === 'known' ? session.watermarks.find(item => item.epoch === order.epoch &&
+    (item.dimension === eventDimension || item.dimension === sharedDimension)) : undefined;
   if (order.status === 'known' && watermark !== undefined && order.sequence <= watermark.sequence) return {outcome: 'stale', fresh: false};
   const floor = order.status === 'known' && watermark === undefined ? session.watermarks.find(item => item.dimension === WATERMARK_FLOOR && item.epoch === order.epoch) : undefined;
   if (order.status === 'known' && floor !== undefined && order.sequence <= floor.sequence) return {outcome: 'stale', fresh: false};
@@ -368,7 +383,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   const selectedStart = bestEffort && event.kind === 'turn-started' && turn.status === 'known';
   const matchingStop = bestEffort && event.kind === 'turn-ended' && sameTurn(session.turn, turn) &&
     !session.unavailable.some(item => item.dimension === 'activity' && item.reason === 'ambiguous');
-  const canSelect = lifecycle && !retired && !rootStart && !codexResolution && (eventDimension === 'activity' || order.status === 'known');
+  const canSelect = lifecycle && !retired && !rootStart && !hookResolution && (eventDimension === 'activity' || order.status === 'known');
   let ambiguous = false;
   if (selectedStart) selectTurn(session, turn, consumers, true);
   else if (canSelect && previous !== undefined && turn.status === 'known' && session.turn.status === 'known' && !sameTurn(turn, session.turn)) {
@@ -421,7 +436,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     if (session.unavailable.some(item => item.dimension === 'turn' && item.reason === 'ambiguous')) ambiguous = true;
     else session.turn = structuredClone(turn);
   }
-  const ordersSession = lifecycle && (!codexResolution || sameTurn(session.turn, turn));
+  const ordersSession = lifecycle && (!hookResolution || sameTurn(session.turn, turn));
   if (ordersSession && (turn.status === 'unknown' || rootStart && previous === undefined)) unavailable(session, 'turn', 'missing');
   if (order.status === 'unknown') {
     if (ordersSession) {
@@ -436,8 +451,15 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       }
       if (session.ordering.status !== 'known' || session.ordering.epoch !== order.epoch || session.ordering.sequence < order.sequence) session.ordering = structuredClone(order);
     }
-    if (watermark !== undefined) watermark.sequence = order.sequence;
-    else session.watermarks.push({dimension: eventDimension, epoch: order.epoch, sequence: order.sequence});
+    if (watermark !== undefined && watermark.dimension === eventDimension) watermark.sequence = order.sequence;
+    else {
+      // A pre-#2320 key could have come from either a literal ID or an unidentified kind. Carry its prior
+      // sequence forward for the other interpretation when the first of the two advances.
+      if (watermark !== undefined && 'attention' in event) {
+        watermark.dimension = `${event.attention.status === 'known' ? 'unknown' : 'known'}-${watermark.dimension}`;
+      }
+      session.watermarks.push({dimension: eventDimension, epoch: order.epoch, sequence: order.sequence});
+    }
   }
   if (lifecycle && mergeMetadata(session, observation).ambiguous) ambiguous = true;
   // Ordered evidence of the work on the same turn, newer than whatever marked the activity lost, settles it (Hub #505): a
@@ -488,12 +510,14 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       session.activity = 'unknown';
       unavailable(session, 'activity', 'lost');
       break;
-    case 'turn-interrupted':
+    case 'turn-interrupted': {
       session.activity = 'interrupted';
       // Activity and approvals have separate watermarks. An interrupt can advance activity but predate the prompt.
-      if (order.status === 'unknown' || !session.watermarks.some(item => item.dimension === 'attention:attention-approval' &&
+      const approvals = attentionDimensions(session.identity, 'unknown', 'attention-approval');
+      if (order.status === 'unknown' || !session.watermarks.some(item => approvals.includes(item.dimension) &&
         item.epoch === order.epoch && item.sequence >= order.sequence)) forgetTurnDialogs(session, observation);
       break;
+    }
     case 'question-continuing':
     case 'attention-input':
     case 'attention-approval': {
@@ -530,13 +554,13 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
         const matches = (item: Attention): boolean => sameId(item.id, attention) && sameTurn(item.turn, turn);
         // The resolution carries no kind. A reused ID cannot tell us which request was answered.
         const remaining = session.attention.filter(item => !matches(item));
-        if (codexResolution && session.attention.length - remaining.length > 1) {
+        if (hookResolution && session.attention.length - remaining.length > 1) {
           unavailable(session, 'attention', 'ambiguous');
           ambiguous = true;
           break;
         }
         session.attention = remaining;
-        if (!codexResolution) forgetTurnApprovals(session, turn);
+        if (!hookResolution) forgetTurnApprovals(session, turn);
       } else {
         unavailable(session, 'attention', 'ambiguous');
         ambiguous = true;

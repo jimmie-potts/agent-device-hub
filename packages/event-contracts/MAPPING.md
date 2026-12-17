@@ -239,7 +239,7 @@ is the reference):
 | `session-started` without a known parent (a root start, #397) | a new root is created idle with an unknown turn, whatever turn the start carries; a known root keeps its activity and turn | none |
 | `turn-started` | activity `active`; see turn selection below | none of its own; see turn selection below |
 | `question-continuing`, `attention-input`, `attention-approval` | the attention item added on the observation's turn | `attention-raised`, whose `attention.turn` is the observation's turn |
-| `attention-resolved` | A known ID on a known turn resolves the matching item. Codex preserves unidentified approvals. If multiple kinds match that Codex ID on the same turn, attention becomes ambiguous and all remain. Other providers also clear that turn's unidentified approvals. A missing ID or turn marks attention ambiguous and clears nothing. | `attention-cleared` with cause `resolved` for each removed item |
+| `attention-resolved` | A known ID on a known turn resolves the matching item. Codex and Claude preserve unidentified approvals. If multiple kinds match that ID on the same turn for either provider, attention becomes ambiguous and all remain. The native assistant also clears that turn's unidentified approvals. A missing ID or turn marks attention ambiguous and clears nothing. | `attention-cleared` with cause `resolved` for each removed item |
 | `turn-ended` from an unordered Claude or Codex subagent stop with a consistent known parent, no child turn and no result (#1952) | The child becomes idle. Existing attention and notices stay intact. A later stop can advance the private child work time without a public change. | none |
 | Other `turn-ended` | activity `idle`, a notice retained, and the turn's approvals without a request ID removed | `turn-ended`; `attention-cleared` with cause `turn-ended` for each removed approval |
 | `runtime-ended` | the record and its known descendants removed | `session-ended`, then one removal per record, reason `retired` |
@@ -251,7 +251,8 @@ publishes `attention-cleared` with cause `turn-retired` for each. In that
 occurrence, `turn` is the observation's turn and `attention.turn` is the retired
 turn the item was raised on. The rules below follow agent-state `reducer.ts`.
 
-A Codex `attention-resolved` observation never selects or retires a turn, even
+An ordinary Codex or Claude `attention-resolved` observation outside the
+Claude question dialog path never selects or retires a turn, even
 when ordered. A decision outside the selected turn updates only its request's
 watermark and leaves session ordering unchanged so an earlier turn start can
 still arrive. Decisions on the selected turn retain normal ordering.
@@ -303,7 +304,7 @@ For observations eligible to select a turn, the following rules apply:
   comparable with the record's, meaning the same epoch and a higher sequence: it
   selects its turn. Any of these kinds can: the five activity observations,
   `question-continuing`, `attention-input`, `attention-approval`,
-  `attention-resolved` outside Codex and `evidence-unavailable`.
+  `attention-resolved` from the native assistant and `evidence-unavailable`.
 
 An unordered `turn-interrupted` for a different known turn can clear that
 turn's approval without a request ID. It leaves the selected turn and its work

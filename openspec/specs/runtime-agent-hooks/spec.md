@@ -11,7 +11,7 @@ Define the 2.0 agent hook under ADR 0012 (Hub #926): the script that Claude Code
 
 #### Scenario: Each accepted observation commits the session
 - **WHEN** the hook runs a Claude Code session's `SessionStart`, `UserPromptSubmit` with a `prompt_id`, a Bash `PermissionRequest`, a Bash `PostToolUse` with a `tool_use_id` and `Stop` with an unchanged producer file that selects no lifecycle version, 1.1 or 1.2, against the runtime's gateway
-- **THEN** each run exits 0 and writes nothing, the core accepts each observation from the producer's converted source, and each session appears quiet, with its project from 1.1 on, then holds the turn, raises the approval prompt on it, clears it and ends the turn finished with its notice
+- **THEN** each run exits 0 and writes nothing, the core accepts each observation from the producer's converted source, and each session appears quiet, with its project from 1.1 on, then holds the turn, raises the approval prompt, keeps it after the Bash completion and clears it at Stop with a finished notice
 
 #### Scenario: A subagent
 - **WHEN** the hook runs `SubagentStart` and `SubagentStop` for a subagent of a session the core holds, of a session it has not seen, and of a session its producer said is top-level, and a `SubagentStart` whose agent ID is its own session's
@@ -24,6 +24,10 @@ Define the 2.0 agent hook under ADR 0012 (Hub #926): the script that Claude Code
 #### Scenario: Every 1.x event kind
 - **WHEN** every retained 1.x fixture, producer lifecycle version and title source runs through the runtime's adapter and through the retained normalizers with the earlier mapping
 - **THEN** the two observations are byte-identical, titles included, and an acknowledgment produces nothing in both
+
+#### Scenario: A failed call and an uncorrelated batch
+- **WHEN** a different tool reports `PostToolUseFailure` and a `PostToolBatch` arrives on the prompt of an unidentified permission
+- **THEN** the permission remains pending. The hook reports only the tool failure as a completion and silently ignores the batch.
 
 ### Requirement: Claude denial interrupts identify the turn
 

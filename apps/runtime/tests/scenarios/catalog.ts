@@ -6,7 +6,7 @@
 import {readdirSync} from 'node:fs';
 import type {Message} from '@jimmie-potts/event-contracts/v2';
 import type {DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
-import {sessionEntityId, type Identity, type Session30Record} from '@jimmie-potts/event-contracts/v2/families';
+import {sessionEntityId, type AttentionCleared, type Identity, type Session30Record} from '@jimmie-potts/event-contracts/v2/families';
 import type {CommandDraft} from '@jimmie-potts/sdk';
 import {DEADLINES, type LogRecord} from '../../src/index.js';
 import {dashboardScenarios} from './dashboard.js';
@@ -791,6 +791,8 @@ const hooked = (name: string, payload: HookPayload, options: {runtime?: 'running
   if (problem !== undefined) throw new StepFailure(problem);
 });
 const hookedSession = (h: Harness): Session30Record | undefined => session(h, HOOKED_ID);
+const hookedClears = (h: Harness): AttentionCleared[] => occurrences(h, 'org.bunny.attention.cleared')
+  .filter(message => message.subject === HOOKED_ID).map(message => message.data as AttentionCleared);
 const denialSession = 'hook-denial';
 const denialSessionId = sessionEntityId({...HOOKED_IDENTITY, sessionId: denialSession});
 const denialTurn = {session_id: denialSession, prompt_id: 'denied-turn'};
@@ -837,16 +839,23 @@ const agentHooks: Scenario = {
       const attention = hookedSession(h)?.attention.items ?? [];
       return (attention.length === 1 && attention[0]?.kind === 'approval') || show(attention);
     }),
-    hooked('the tool finishes', claudeHook('PostToolUse', {prompt_id: 'prompt-1', tool_use_id: 'tool-1', tool_response: {output: DROPPED}})),
-    expect('the approval prompt is cleared as resolved', h => {
-      const cleared = occurrences(h, 'org.bunny.attention.cleared').filter(message => message.subject === HOOKED_ID).map(message => {
-        const {attention, cause} = message.data as {attention: {kind: string}; cause: string};
-        return [attention.kind, cause];
-      });
-      return (hookedSession(h)?.attention.items.length === 0 && show(cleared) === show([['question', 'resolved'], ['approval', 'resolved']])) || `attention ${show(hookedSession(h)?.attention.items)}, cleared ${show(cleared)}`;
+    hooked('a parallel tool finishes', claudeHook('PostToolUse', {prompt_id: 'prompt-1', tool_name: 'Read', tool_use_id: 'tool-1', tool_response: {output: DROPPED}})),
+    expect('the core accepted the parallel completion but only the question cleared', h => {
+      const row = hookedSession(h), cleared = hookedClears(h), answer = cleared[0];
+      // The first six hooks include both completions. Unchanged attention need not cause another session revision.
+      const accepted = logged(h, 'core', 'message.received').filter(({record}) =>
+        record.attributes['bunny.operation'] === 'lifecycle' && record.attributes['bunny.outcome'] === 'accepted').length;
+      return (accepted === 6 && cleared.length === 1 && answer?.attention.kind === 'question' && answer.cause === 'resolved' &&
+        row?.status.detail === 'approval' && row.outcome.notices.length === 0) ||
+        `accepted ${accepted}, attention ${show(row?.attention.items)}, cleared ${cleared.length}`;
     }),
     hooked('the turn ends', claudeHook('Stop', {prompt_id: 'prompt-1'})),
-    expect('the session is idle with its finished turn', h => (hookedSession(h)?.work.state === 'idle' && hookedSession(h)?.outcome.notices.length === 1) || show(hookedSession(h)?.work.state)),
+    expect('the turn end clears the permission and leaves one finished notice', h => {
+      const row = hookedSession(h), cleared = hookedClears(h);
+      return (row?.work.state === 'idle' && row.outcome.notices.length === 1 && row.attention.items.length === 0 &&
+        cleared.length === 2 && cleared[1]?.attention.kind === 'approval' && cleared[1].cause === 'turn-ended') ||
+        `attention ${show(row?.attention.items)}, cleared ${cleared.length}`;
+    }),
     expect('the producer\'s credential may not send a command', answers({as: 'producer', method: 'POST', path: '/api/sdk/v1/request', body: {
       schema: 'sdk-remote/1.0', key: `bunny.cmd.approval-recover.${HOOKED_ID}`, command: {},
     }}, answer => refusedWith(answer, 403, 'forbidden'))),

@@ -184,6 +184,26 @@ it(`a native conversation that ends ${String(turns)} tasks keeps taking its obse
 
 const questions = SESSION_LIMITS.watermarks + 8;
 
+it('an ordered Claude approval keeps its watermark after the matching text used as a request ID falls below the floor', async context => {
+  const {world, take, record, stored, at} = await open(context);
+  const send = (event: LifecycleEvent, sequence: number): Promise<string> => take({...hook('prompt', event, at()),
+    ordering: {status: 'known', authority: claude.sourceId, epoch: 'one', sequence}});
+  await send({kind: 'turn-started'}, 1);
+  await send({kind: 'attention-approval', attention: {status: 'unknown'}}, 4);
+  const id = {status: 'known' as const, id: 'attention-approval'};
+  await send({kind: 'attention-resolved', attention: id}, 6);
+  for (let index = 0; index < questions; index++) {
+    assert.equal(await send({kind: 'attention-resolved', attention: {status: 'known', id: `parallel-${String(index)}`}}, 7 + index), 'applied');
+  }
+  assert.ok(stored().watermarks.some(item => item.dimension === WATERMARK_FLOOR && item.sequence > 6));
+  await world.crashAndRestart();
+  assert.equal(await send({kind: 'attention-approval', attention: id}, 5), 'stale');
+  await send({kind: 'turn-interrupted'}, 3);
+  assert.equal(record().status.detail, 'approval');
+  await send({kind: 'turn-interrupted'}, 5);
+  assert.equal(record().status.detail, 'interrupted');
+});
+
 /** One task's questions, each asked and answered, from `from` up to `to`, at the conversation's next sequences. */
 async function ask(take: (data: LifecycleObservation) => Promise<string>, at: () => number, sequence: {next: number}, from: number, to: number): Promise<string[]> {
   const outcomes: string[] = [];

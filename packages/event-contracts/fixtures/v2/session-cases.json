@@ -86,13 +86,14 @@
   },
   {
    "id": "approval",
-   "name": "an approval raised and resolved",
-   "covers": "design decision 3: attention needs the owner; a tool result resolves the turn's approval",
+   "name": "an unidentified approval survives a parallel tool completion",
+   "covers": "Hub #2320 keeps the Claude permission visible until the turn ends",
    "since": "now",
    "steps": [
     {"atMs": 0, "observe": {"session": "claude", "turn": "p1", "event": {"kind": "turn-started"}}},
     {"atMs": 1000, "observe": {"session": "claude", "turn": "p1", "event": {"kind": "attention-approval", "attention": {"status": "unknown"}}}},
-    {"atMs": 3000, "observe": {"session": "claude", "turn": "p1", "event": {"kind": "attention-resolved", "attention": {"status": "known", "id": "tool-1"}}}}
+    {"atMs": 3000, "observe": {"session": "claude", "turn": "p1", "event": {"kind": "attention-resolved", "attention": {"status": "known", "id": "tool-1"}}}},
+    {"atMs": 5000, "observe": {"session": "claude", "turn": "p1", "event": {"kind": "turn-ended"}}}
    ],
    "checks": [
     {"after": 2, "atMs": 2000,
@@ -108,13 +109,26 @@
      }},
     {"after": 3, "atMs": 4000,
      "records": [
-      {"session": "claude", "revision": 3, "generation": 1, "turn": "p1", "work": "active", "unavailable": [["attention", "ambiguous"], ["ordering", "missing"]],
-       "observedAtMs": 3000, "lastEvidenceAtMs": 3000}
+      {"session": "claude", "revision": 3, "generation": 1, "turn": "p1", "work": "active", "attention": [{"kind": "approval", "id": null, "turn": "p1"}],
+       "unavailable": [["attention", "ambiguous"], ["ordering", "missing"]], "observedAtMs": 3000, "lastEvidenceAtMs": 3000}
      ],
-     "occurrences": [{"kind": "attention-cleared", "session": "claude", "attention": {"kind": "approval", "id": null, "turn": "p1"}, "cause": "resolved"}],
+     "occurrences": [],
      "readers": {
-      "status": {"claude": "working/confirmed"}, "lifx": "working", "tronbyt": [["RUN", false]], "pixoo": {"claude": true},
-      "nanoleaf": {"tasks": {"claude": "working"}, "steady": []}, "dashboard": {"claude": "working"},
+      "status": {"claude": "needs-owner/approval"}, "lifx": "attention", "tronbyt": [["ASK", false]], "pixoo": {"claude": true},
+      "nanoleaf": {"tasks": {"claude": "blocked"}, "steady": []}, "dashboard": {"claude": "approval"},
+      "opportunities": [{"session": "claude", "for": "attention", "raisedAt": 0, "consumer": "microduck", "matches": true}]
+     }},
+    {"after": 4, "atMs": 6000,
+     "records": [
+      {"session": "claude", "revision": 4, "generation": 1, "turn": "p1", "work": "idle", "notices": [{"turn": "p1", "acknowledgedBy": []}],
+       "unavailable": [["attention", "ambiguous"], ["ordering", "missing"]],
+       "observedAtMs": 5000, "lastEvidenceAtMs": 5000}
+     ],
+     "occurrences": [{"kind": "attention-cleared", "session": "claude", "attention": {"kind": "approval", "id": null, "turn": "p1"}, "cause": "turn-ended"},
+                     {"kind": "turn-ended", "session": "claude", "notice": "p1"}],
+     "readers": {
+      "status": {"claude": "finished/turn-ended"}, "lifx": "done", "tronbyt": [["DONE", false]], "pixoo": {"claude": true},
+      "nanoleaf": {"tasks": {"claude": "unread"}, "steady": []}, "dashboard": {"claude": "finished"},
       "opportunities": [{"session": "claude", "for": "attention", "raisedAt": 0, "consumer": "microduck", "matches": false}]
      }}
    ]
