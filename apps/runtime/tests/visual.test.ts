@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {CREDENTIALS_SCHEMA, parseCredentials} from '../src/credentials.js';
+import {edgePermissions, principalOf} from '../src/gateway/access.js';
+import {createCompanionsModule} from '@jimmie-potts/companions';
+import {connectRemote, type Command} from '@jimmie-potts/sdk';
+import {VISUAL_SOURCES, type VisualWork, type VisualInterrupt} from '@jimmie-potts/event-contracts/v2/visual';
+import {createCoreModule} from './fixtures/core.js';
+import {tokenDigest} from '../src/credentials.js';
+import {edgeConfig, it, run, waitFor} from './support.js';
+import {VideoHelper, type CameraPort} from '@jimmie-potts/companions/vision';
+
+const parse = (source: string, role?: string, scopes: string[] = []) =>
+  parseCredentials({schema: CREDENTIALS_SCHEMA, credentials: [{id: 'synthetic-video', source, digest: 'a'.repeat(64), scopes,
+    ...(role === undefined ? {} : {role})}]});
+
+for (const host of ['mac', 'windows']) {
+  const role = 'visual-' + host, source = 'bunny/parts/' + role;
+  void test(host + ' visual helper can serve only its own paired work and cancellation endpoint', () => {
+    const credential = parse(source, role)[0]; assert.ok(credential);
+    const policy = edgePermissions(principalOf(credential));
+    assert.deepEqual(policy.calls, []); assert.deepEqual(policy.publishes, []); assert.deepEqual(policy.keys, []);
+    assert.deepEqual(policy.endpoint, {requiredInterrupt: 'visual-interrupt', respond: ['visual-work', 'visual-interrupt'],
+      request: ['visual-endpoint'], publish: ['visual-result']});
+    assert.throws(() => parse(source));
+    assert.throws(() => parse(source, role, ['read']));
+    assert.throws(() => parse(source, 'reachy-mac'));
+    assert.throws(() => parse(source, host === 'mac' ? 'visual-windows' : 'visual-mac'));
+    assert.throws(() => parse('bunny/parts/another', role));
+    assert.throws(() => parse('bunny/parts/reachy-mac', role));
+  });
+}
+
+it('a connection-bound visual helper accepts one private observation, refuses another role and receives cancellation', async t => {
+  const token = 'synthetic-video-source-token', source = VISUAL_SOURCES.pc;
+  const files = await edgeConfig(t, [], {modules: {companions: {}}, launcher: false, credentials:
+    JSON.stringify({schema: CREDENTIALS_SCHEMA, credentials: [{id: 'camera', source, role: 'visual-windows', digest: tokenDigest(token), scopes: []}]})});
+  const companions = createCompanionsModule();
+  const {runtime, logs} = await run(t, {modules: [createCoreModule(), companions], configFile: files.config, edge: {schemas: {}}});
+  const unpaired = await connectRemote({url: runtime.url, source, token});
+  try {await assert.rejects(unpaired.openEndpoint({family: 'visual-work', respond: () => ({status: 'accepted'})}));}
+  finally {await unpaired.close();}
+  const client = await connectRemote({url: runtime.url, source, token});
+  t.after(() => client.close());
+  const calls: Command<VisualWork>[] = [], cancellations: string[] = [];
+  const endpoint = await client.openEndpoint<VisualWork | VisualInterrupt>({family: 'visual-work',
+    respond: command => {
+      if (!('purpose' in command.data)) return {error: {code: 'invalid-request', retryable: false}};
+      calls.push(command as Command<VisualWork>); return {status: 'accepted'};
+    }, interrupt: {family: 'visual-interrupt', respond: command => {
+      cancellations.push(command.data.eventId); return {status: 'accepted'};
+    }}});
+  const schema = (family: string) => 'https://bunny.invalid/events/visual-' + family + '/2.0';
+  const register = (camera: 'pc' | 'reachy') => endpoint.request('visual-endpoint', {type: 'org.bunny.visual.endpoint.requested',
+    dataschema: schema('endpoint'), data: {action: 'enable', camera, viewRevision: 8}}, {timeoutMs: 1500});
+  assert.equal((await register('pc')).status, 'accepted');
+  const control = new AbortController();
+  const input = {atMs: Date.now(), eventId: 'private-trigger', signal: control.signal, purpose: 'posture' as const, reason: 'ambiguous' as const,
+    current: () => ({planId: 'private-plan', floorId: 'private-floor', zoneId: 'desk', zoneRevision: 4,
+      generation: 5, candidates: ['synthetic-track'], views: [{camera: 'pc' as const, revision: 8, purposes: ['posture' as const]}]})};
+  const pending = companions.observeVisual(input);
+  await waitFor(() => calls.length === 1);
+  const command = calls[0]; assert.ok(command);
+  const {requestId, camera, eventId, generation, candidates, purpose, viewRevision, zoneId, zoneRevision} = command.data;
+  const sampledAtMs = Date.now();
+  const data = {requestId, camera, eventId, generation, candidates, purpose, viewRevision, zoneId, zoneRevision,
+    sampledAtMs, expiresAtMs: sampledAtMs + 1800, uncertaintyMs: 0, visibility: 'clear', release: 'confirmed', posture: 'standing'};
+  const deliver = (sample: object) => endpoint.publish('visual-result', {kind: 'occurrence', type: 'org.bunny.visual.result.observed',
+    dataschema: schema('result'), data: sample}, {parent: command});
+  await assert.rejects(deliver({...data, camera: 'reachy'}));
+  await assert.rejects(deliver({...data, frame: 'synthetic-forbidden-field'}));
+  const first = await deliver(data);
+  assert.equal(first.traceparent.split('-')[1], command.traceparent.split('-')[1]);
+  const evidence = await pending;
+  assert.equal(evidence?.activity()?.hint, 'standing');
+  await deliver(data);
+  assert.equal(calls.length, 1);
+  const second = companions.observeVisual({...input, atMs: Date.now(), eventId: 'cancel-this',
+    current: () => ({...input.current(), candidates: ['other-track']})});
+  await waitFor(() => calls.length === 2);
+  control.abort();
+  assert.equal(await second, undefined);
+  await waitFor(() => cancellations.includes('cancel-this'));
+  assert.equal(evidence?.activity(), undefined);
+  await endpoint.close();
+  assert.doesNotMatch(JSON.stringify(logs), /synthetic-track|private-trigger|private-plan|private-floor/);
+});
+
+for (const camera of ['pc', 'reachy'] as const) {
+  it(camera + ' binds the actual helper for one event and retires its work on connection loss without replay', async t => {
+    const token = 'synthetic-visual-token-only', source = VISUAL_SOURCES[camera];
+    const files = await edgeConfig(t, [], {modules: {companions: {}}, launcher: false,
+      credentials: JSON.stringify({schema: CREDENTIALS_SCHEMA, credentials: [{id: 'camera', source,
+        role: camera === 'pc' ? 'visual-windows' : 'visual-mac', digest: tokenDigest(token), scopes: []}]})});
+    const companions = createCompanionsModule();
+    const {runtime, logs} = await run(t, {modules: [createCoreModule(), companions], configFile: files.config, edge: {schemas: {}}});
+    let opens = 0, closes = 0, held = false;
+    const port: CameraPort = {
+      permitted: work => work.camera === camera && work.zoneId === 'work' && work.zoneRevision === 4,
+      idle: () => Promise.resolve(true),
+      openVideo: () => {
+        opens++;
+        return Promise.resolve({valid: () => Promise.resolve(true),
+          sample: signal => {
+            if (held) return new Promise(resolve => signal.addEventListener('abort', () => resolve(undefined), {once: true}));
+            return Promise.resolve({sampledAtMs: Date.now(), hint: {purpose: 'posture', posture: 'sitting'}});
+          },
+          close: () => {closes++; return Promise.resolve(true);}});
+      },
+    };
+    const start = async () => {
+      const participant = await connectRemote({url: runtime.url, source, token});
+      const helper = new VideoHelper({camera, viewRevision: 3, participant, port});
+      t.after(() => helper.stop());
+      await helper.start();
+      return {participant, helper};
+    };
+    const {participant, helper} = await start();
+    const make = (eventId: string) => ({atMs: Date.now(), eventId, signal: new AbortController().signal,
+      purpose: 'posture' as const, reason: 'ambiguous' as const,
+      current: () => ({planId: 'plan', floorId: 'floor', zoneId: 'work', zoneRevision: 4, generation: 4,
+        candidates: ['synthetic-track-' + eventId], views: [{camera, revision: 3, purposes: ['posture' as const]}]})});
+    const first = make('first');
+    await waitFor(() => Date.now() - first.atMs > 250);
+    const observed = await companions.observeVisual(first);
+    assert.equal(observed?.activity()?.hint, 'sitting');
+    assert.equal(closes, 1);
+    await companions.observeVisual(first);
+    assert.equal(opens, 1);
+    held = true;
+    const second = make('second'), pending = companions.observeVisual(second);
+    await waitFor(() => opens === 2);
+    await participant.close();
+    assert.equal(await pending, undefined);
+    await helper.closed;
+    assert.equal(closes, 2);
+    assert.equal(observed?.activity(), undefined);
+    assert.equal(companions.visualCounts()?.uncertain, 1);
+    const next = await start();
+    assert.equal(await companions.observeVisual(second), undefined);
+    assert.equal(opens, 2);
+    await next.helper.stop();
+    assert.doesNotMatch(JSON.stringify(logs), /synthetic-track|synthetic-visual-token|sitting/);
+  });
+}

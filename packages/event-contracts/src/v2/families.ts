@@ -17,6 +17,7 @@ export type {LightingLayout, LightingLayoutRecord, LightingLayoutSetRequest, Lig
 // shared blocks. `MAPPING.md` shows where each 1.x field lands. The device families are in `devices.ts`.
 import {companionFamilies} from './companions.js';
 import {codingFamilies} from './coding.js';
+import {visualFamilies} from './visual.js';
 import {musicCaptureFamilies} from './music-capture.js';
 import {musicLightingFamilies} from './music-lighting.js';
 import {musicPlaybackFamilies} from './music-playback.js';
@@ -541,6 +542,7 @@ export const coreFamilies: readonly CoreFamily[] = [
   define('microduck-dispatch', 'command', 'org.bunny.microduck.dispatch.requested', message => message.subject === 'microduck' ? undefined : 'MicroDuck dispatch subject mismatch'),
   ...companionFamilies,
   ...codingFamilies,
+  ...visualFamilies,
   ...musicCaptureFamilies,
   ...musicLightingFamilies,
   ...musicPlaybackFamilies,

@@ -633,6 +633,122 @@
    "discontinuity": true
   }
  },
+ "visual-endpoint": {
+  "specversion": "1.0",
+  "bunnyprofile": "2.0",
+  "id": "test-visual-endpoint",
+  "source": "bunny/parts/visual-mac",
+  "type": "org.bunny.visual.endpoint.requested",
+  "subject": "endpoint-1",
+  "time": "2026-11-05T00:00:00.000Z",
+  "kind": "command",
+  "datacontenttype": "application/json",
+  "dataschema": "https://bunny.invalid/events/visual-endpoint/2.0",
+  "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "data": {
+   "requestId": "register",
+   "action": "enable",
+   "camera": "reachy",
+   "viewRevision": 7
+  },
+  "expiresat": "2026-11-05T00:00:05.000Z"
+ },
+ "visual-work": {
+  "specversion": "1.0",
+  "bunnyprofile": "2.0",
+  "id": "test-visual-work",
+  "source": "bunny/modules/companions",
+  "type": "org.bunny.visual.work.requested",
+  "subject": "endpoint-1",
+  "time": "2026-11-05T00:00:00.000Z",
+  "kind": "command",
+  "datacontenttype": "application/json",
+  "dataschema": "https://bunny.invalid/events/visual-work/2.0",
+  "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "data": {
+   "requestId": "synthetic-request",
+   "camera": "reachy",
+   "eventId": "synthetic-event",
+   "zoneId": "counter",
+   "zoneRevision": 4,
+   "viewRevision": 7,
+   "generation": 1,
+   "purpose": "identity",
+   "candidates": [
+    "track-one"
+   ],
+   "startedAtMs": 1793836800000,
+   "deadlineAtMs": 1793836805000
+  },
+  "expiresat": "2026-11-05T00:00:05.000Z"
+ },
+ "visual-interrupt": {
+  "specversion": "1.0",
+  "bunnyprofile": "2.0",
+  "id": "test-visual-interrupt",
+  "source": "bunny/modules/companions",
+  "type": "org.bunny.visual.interrupt.requested",
+  "subject": "endpoint-1",
+  "time": "2026-11-05T00:00:00.000Z",
+  "kind": "command",
+  "datacontenttype": "application/json",
+  "dataschema": "https://bunny.invalid/events/visual-interrupt/2.0",
+  "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "data": {
+   "requestId": "synthetic-request",
+   "camera": "reachy",
+   "eventId": "synthetic-event"
+  },
+  "expiresat": "2026-11-05T00:00:05.000Z"
+ },
+ "visual-result": {
+  "specversion": "1.0",
+  "bunnyprofile": "2.0",
+  "id": "test-visual-result",
+  "source": "bunny/parts/visual-mac",
+  "type": "org.bunny.visual.result.observed",
+  "subject": "endpoint-1",
+  "time": "2026-11-05T00:00:00.000Z",
+  "kind": "occurrence",
+  "datacontenttype": "application/json",
+  "dataschema": "https://bunny.invalid/events/visual-result/2.0",
+  "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "data": {
+   "requestId": "synthetic-request",
+   "camera": "reachy",
+   "eventId": "synthetic-event",
+   "zoneId": "counter",
+   "zoneRevision": 4,
+   "viewRevision": 7,
+   "generation": 1,
+   "purpose": "identity",
+   "candidates": [
+    "track-one"
+   ],
+   "visibility": "clear",
+   "release": "confirmed",
+   "match": "unknown",
+   "sampledAtMs": 1793836800000,
+   "uncertaintyMs": 50,
+   "expiresAtMs": 1793836801950
+  }
+ },
+ "visual-lost": {
+  "specversion": "1.0",
+  "bunnyprofile": "2.0",
+  "id": "test-visual-lost",
+  "source": "bunny/runtime/gateway",
+  "type": "org.bunny.visual.endpoint-lost",
+  "subject": "endpoint-1",
+  "time": "2026-11-05T00:00:00.000Z",
+  "kind": "occurrence",
+  "datacontenttype": "application/json",
+  "dataschema": "https://bunny.invalid/events/visual-lost/2.0",
+  "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "data": {
+   "id": "endpoint-1"
+  }
+ },
  "music-capture-work": {
   "specversion": "1.0",
   "bunnyprofile": "2.0",

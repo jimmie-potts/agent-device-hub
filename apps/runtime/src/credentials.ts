@@ -7,6 +7,7 @@
 import {createHash, randomUUID, timingSafeEqual} from 'node:crypto';
 import {chmod, link, open, readdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {basename, dirname, join} from 'node:path';
+import {visualRole, type VisualRole} from '@jimmie-potts/event-contracts/v2/visual';
 import {MUSIC_PRODUCER_SOURCE} from '@jimmie-potts/event-contracts/v2/music-capture';
 import {MUSIC_PLAYBACK_SOURCE} from '@jimmie-potts/event-contracts/v2/music-playback';
 import {codingDestinationForSource, codingWorkerSourceReserved} from '@jimmie-potts/event-contracts/v2/coding';
@@ -34,7 +35,7 @@ export type EdgeCredential = {
    * Explicit ownership roles that carry no ordinary scopes: the BB-8 transport bound to the Windows helper source, and
    * the coding worker and Music producer on dedicated endpoints, and the Sky Lite writer on two fixed SDK keys.
    */
-  readonly role?: 'reachy-mac' | 'blisslights-mac' | 'bb8-link' | 'coding-worker' | 'music-producer' | 'music-playback-producer';
+  readonly role?: VisualRole | 'reachy-mac' | 'blisslights-mac' | 'bb8-link' | 'coding-worker' | 'music-producer' | 'music-playback-producer';
   readonly robotId?: string;
 };
 
@@ -87,6 +88,12 @@ export function parseCredentials(document: unknown): EdgeCredential[] {
     if (typeof digest !== 'string' || !DIGEST.test(digest)) throw invalid(`gives ${id} a digest that is not a lowercase hexadecimal SHA-256`);
     const known = (scope: unknown): scope is Scope => typeof scope === 'string' && (SCOPES as readonly string[]).includes(scope);
     if (!Array.isArray(scopes) || !scopes.every(known) || new Set(scopes).size !== scopes.length) throw invalid(`gives ${id} scopes other than distinct read, control, ingest and admin`);
+    const visual = visualRole(source);
+    if (visual !== undefined || entry.role === 'visual-mac' || entry.role === 'visual-windows') {
+      if (visual === undefined || entry.role !== visual || scopes.length !== 0 || entry.robotId !== undefined)
+        throw invalid('has an invalid visual helper role');
+      return {id, source, digest, scopes: [], role: visual};
+    }
     if (entry.role === 'reachy-mac' || source === 'bunny/parts/reachy-mac') {
       if (entry.role !== 'reachy-mac' || source !== 'bunny/parts/reachy-mac' || scopes.length !== 0 || entry.robotId !== undefined)
         throw invalid('has an invalid reachy-mac role');

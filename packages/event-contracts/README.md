@@ -412,6 +412,24 @@ forms, malformed and stale evidence, unchanged default registration, old
 observation compatibility and immutable reference decisions. Existing event CI
 discovers this suite.
 
+### Local visual observations
+
+The five `visual-*/2.0` families use one connection-bound routing
+subject. Only the matching Mac or Windows helper requests
+`visual-endpoint` and publishes `visual-result`. Only Companions sends
+`visual-work` and `visual-interrupt`. The gateway emits `visual-lost`
+when that endpoint retires.
+
+Work binds the event and request to the selected camera, view, zone,
+track generation, transient candidates, purpose and five-second
+deadline. An accepted reply acknowledges admission. A result reports a
+bounded hint and sample timing or a closed uncertainty reason with
+release status. The receiver matches the pending request and checks
+time, authority and association again on use. The result is an
+occurrence visible to existing event readers. No raw frame, stable
+person identifier, profile, transcript or device identifier is allowed.
+See the [Companions guide](../../modules/companions/README.md#brief-visual-observations).
+
 ### Apartment floor zones (`apartment-zones/2.0` and `2.1`)
 
 Core publishes one `apartment` record for the active plan, with its

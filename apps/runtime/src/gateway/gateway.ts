@@ -28,6 +28,7 @@ import {diagnosticWriter} from '../diagnostics.js';
 import {CORE_MODULE, ContributionFailed, ModuleUnavailable, sourceOf, type HostedModule, type ModuleHost} from '../host.js';
 import type {Redactions, RuntimeLogger} from '../log.js';
 import type {EdgeConfig} from '../state.js';
+import {visualRole} from '@jimmie-potts/event-contracts/v2/visual';
 import {MUSIC_PRODUCER_SOURCE} from '@jimmie-potts/event-contracts/v2/music-capture';
 import {MUSIC_PLAYBACK_SOURCE} from '@jimmie-potts/event-contracts/v2/music-playback';
 import {codingDestinationForSource} from '@jimmie-potts/event-contracts/v2/coding';
@@ -184,6 +185,7 @@ export class Gateway {
         // Each connection-bound endpoint tells its owner when its connection is lost.
         const lost = source === BROWSER_SOURCE ? {family: 'companion-speech-lost', type: 'org.bunny.companion-speech.endpoint-lost'}
           : source === 'bunny/parts/reachy-mac' ? {family: 'reachy-usb-lost', type: 'org.bunny.reachy-usb.endpoint-lost'}
+          : visualRole(source) !== undefined ? {family: 'visual-lost', type: 'org.bunny.visual.endpoint-lost'}
           : source === MUSIC_PRODUCER_SOURCE ? {family: 'music-capture-lost', type: 'org.bunny.music-capture.endpoint-lost'}
           : source === MUSIC_PLAYBACK_SOURCE ? {family: 'music-playback-lost', type: 'org.bunny.music-playback.endpoint-lost'}
           : codingDestinationForSource(source) !== undefined ? {family: 'coding-lost', type: 'org.bunny.coding.endpoint-lost'} : undefined;
