@@ -647,7 +647,7 @@ void test('removing a binding after a vacancy cannot revive an older point from 
 });
 
 void test('the vacancy boundary survives either delivery order, withdrawal, and loss of the other Pro', () => {
-  for (const room of ['studio', 'elsewhere']) for (const order of ['early', 'late', 'projected', 'during', 'tied', 'held']) {
+  for (const room of ['studio', 'elsewhere']) for (const order of ['early', 'late', 'projected', 'during', 'lost', 'tied', 'held']) {
     for (const split of [false, true]) {
       const areas: ActivityConfig = {areas: [{area: 'couch', zoneId: 'sofa', reports: [{sensorId: 'west', zoneId: 'hall'}]}],
         singleOccupant: false};
@@ -686,23 +686,110 @@ void test('the vacancy boundary survives either delivery order, withdrawal, and 
       }
       if (order === 'late') {frame(5000); project(5000, true);}
       const now = order === 'late' ? 5500 : 4500;
-      if (order === 'during') {
+      const during = order === 'during' || order === 'lost';
+      if (during) {
         send(now, vacancy);
         frame(5000);
         project(5000, true);
-        send(5500, release);
+        if (order === 'lost') estimates.receive({...last, sequence: ++seq, receivedAtMs: 5500, event: 'disconnected', readings: []}, 5500);
+        else send(5500, release);
       } else if (order === 'tied' || order === 'held') {
         if (split) {send(now, vacancy); send(now, hold);} else send(now, vacancy, hold);
         send(4600, {...hold, receivedAtMs: 4600, value: false}, release);
       } else if (split) {send(now, vacancy); send(Math.max(now, 4600), release);}
       else send(Math.max(now, 4600), vacancy, release);
-      project(order === 'late' || order === 'during' ? 5500 : 4600, false);
-      for (const time of order === 'late' || order === 'during' ? [6000, 7000, 8000] : [5000, 6000, 7000, 8000]) frame(time);
+      project(order === 'late' || during ? 5500 : 4600, false);
+      for (const time of order === 'late' || during ? [6000, 7000, 8000] : [5000, 6000, 7000, 8000]) frame(time);
       estimates.end('loss', 9000);
       const sessions = store.document(read, 'UTC', false).sessions.map(row => [row.fromAtMs, row.toAtMs]);
       db.close();
       assert.deepEqual(sessions, room !== 'studio' || order === 'held' ? [[1000, 8000]] :
-        [[1000, 4000], [order === 'during' ? 6000 : 5000, 8000]], JSON.stringify({room, order, split}));
+        [[1000, 4000], [during ? 6000 : 5000, 8000]], JSON.stringify({room, order, split}));
     }
+  }
+});
+
+void test('peer checkpoints wait for every earlier and tied zone event across projection changes', () => {
+  for (const room of ['studio', 'elsewhere']) for (const split of [true, false]) {
+    for (const mode of ['two', 'tied', 'projected', 'held', 'removed', 'disconnected', 'silent']) {
+      const areas: ActivityConfig = {areas: [{area: 'couch', zoneId: 'sofa', reports: [{sensorId: 'west', zoneId: 'hall'}]}],
+        singleOccupant: false};
+      let east: PresenceObservation | undefined, west: PresenceObservation | undefined, last: SignalBatch | undefined;
+      const {frame, estimates, store, db} = setup(areas, {adjust(batch, sensor) {
+        if (sensor.sensorId === 'east') {east = sensor; return;}
+        sensor.targets = [];
+        const at = batch.receivedAtMs;
+        sensor.zones = [{id: 'hall', roomId: room, value: 'unknown', receivedAtMs: known(4000)}];
+        batch.readings = [{channel: 'held', status: 'reported', value: false, unit: 'binary', possiblyCached: false, receivedAtMs: at}];
+        if (at > 4000) batch.sequence = 1;
+        else last = batch;
+        west = sensor;
+      }});
+      for (let at = 1000; at <= 6000; at += 1000) frame(at, [.6, .6]);
+      assert.ok(east && west && last);
+      const project = (now: number) => {
+        assert.ok(east && west);
+        const sensors = [east, west];
+        estimates.update(plan, sensors, observations(areas, plan, sensors, now, 0, new Map()).at(now), now);
+      };
+      const vacancy = (receivedAtMs: number, channel = 'zone-hall'): SignalReading => ({channel, status: 'reported',
+        value: false, receivedAtMs, unit: 'binary', possiblyCached: false});
+      const missing = (receivedAtMs: number): SignalReading => ({channel: 'zone-hall', status: 'missing',
+        receivedAtMs, unit: 'binary', possiblyCached: false});
+      if (mode === 'projected') west.zones = [{id: 'hall', roomId: room, value: 'vacant', receivedAtMs: known(4500)}];
+      if (mode === 'held') west.held = {value: known(true), receivedAtMs: known(4700)};
+      if (mode === 'removed') west.zones = [];
+      if (mode === 'disconnected') west.connection = 'disconnected';
+      project(6100);
+      const events = mode === 'two' ? [vacancy(4500), missing(4600), vacancy(6500), missing(6600)] :
+        mode === 'tied' ? [vacancy(6000, 'held'), vacancy(6000), missing(6100)] :
+        [vacancy(4500), missing(mode === 'projected' ? 6500 : 4600)];
+      const now = Math.max(6100, events.at(-1)?.receivedAtMs ?? 0);
+      let seq = last.sequence;
+      if (mode !== 'silent') for (const readings of split ? events.map(event => [event]) : [events]) {
+        const first = readings[0]; assert.ok(first);
+        estimates.receive({...last, sequence: ++seq, readings, receivedAtMs: first.receivedAtMs}, now);
+        project(now);
+      }
+      for (let at = 7000; at <= 10000; at += 1000) frame(at, [.6, .6]);
+      estimates.end('loss', 11000);
+      const sessions = store.document(read, 'UTC', false).sessions.map(row => [row.fromAtMs, row.toAtMs]);
+      db.close();
+      const expected = room !== 'studio' || mode === 'silent' ? [[1000, 10000]] :
+        [[1000, mode === 'tied' ? 5000 : 4000], [['two', 'tied', 'projected'].includes(mode) ? 7000 : 5000, 10000]];
+      assert.deepEqual(sessions, expected, JSON.stringify({mode, room, split}));
+    }
+  }
+});
+
+void test('a silent mapped peer cannot hide a real departure or extend a visit through a target gap', () => {
+  for (const mode of ['departure', 'loss', 'slot', 'hold']) {
+    const areas: ActivityConfig = {areas: [{area: 'couch', zoneId: 'sofa', reports: [{sensorId: 'west', zoneId: 'hall'}]}],
+      singleOccupant: false};
+    const {frame, estimates, store, db} = setup(areas, {adjust(batch, sensor) {
+      const at = batch.receivedAtMs;
+      if (sensor.sensorId === 'west') {
+        sensor.targets = [];
+        sensor.zones = [{id: 'hall', roomId: 'studio', value: 'unknown', receivedAtMs: known(1000)}];
+        batch.readings = [{channel: 'held', status: 'reported', value: false, unit: 'binary', possiblyCached: false, receivedAtMs: at}];
+        if (at > 1000) batch.sequence = 1;
+      } else if (at === 5000) {
+        if (mode === 'slot') {
+          const target = sensor.targets[0]; assert.ok(target);
+          target.active.value = known(false);
+          batch.readings = [{channel: 'target-1-active', status: 'reported', value: false, unit: 'binary', receivedAtMs: at, possiblyCached: false}];
+        }
+        if (mode === 'hold') {
+          sensor.held.value = known(true);
+          batch.readings = [{channel: 'held', status: 'reported', value: true, unit: 'binary', receivedAtMs: at, possiblyCached: false}];
+        }
+        if (mode === 'loss') batch.dropped = 1;
+      }
+    }});
+    for (let at = 1000; at <= 9000; at += 1000) frame(at, [at === 5000 && mode === 'departure' ? 2.1 : .6, .6]);
+    estimates.end('loss', 10000);
+    const sessions = store.document(read, 'UTC', false).sessions.map(row => [row.fromAtMs, row.toAtMs]);
+    db.close();
+    assert.deepEqual(sessions, [[1000, 4000], [6000, 9000]], mode);
   }
 });

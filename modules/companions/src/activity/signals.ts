@@ -7,7 +7,7 @@ import type {StockBinding} from './observations.js';
 export type Match = {link: Link; latest: number; point?: {x: number; z: number}};
 type Vacancy = {at: number; resumeAt: number};
 type Feed = {runId: string; connection: number; sequence: number; mapping: number; calibration: number | null;
-  at: number; channels: Map<string, Channel>; vacancies: Map<string, Vacancy>; connected: boolean; joinedAt: number | undefined};
+  at: number; channels: Map<string, Channel>; vacancies: Map<string, Vacancy[]>; connected: boolean; joinedAt: number | undefined};
 const value = <T>(tag: Tagged<T>) => tag.status === 'known' ? tag.value : undefined;
 const reported = (item: Channel | undefined, expected: number | boolean | undefined, at: number | undefined): item is Channel =>
   item?.status === 'reported' && item.value === expected && item.receivedAtMs === at;
@@ -41,6 +41,15 @@ function clearLocation(feed: Feed, slots: Map<string, TargetTimeline>, onlyUnmat
   }
 }
 
+// Disconnects retire the source, but positions waiting on that peer must
+// still respect all contradictions through the boundary.
+function retireVacancies(feed: Feed, at: number): void {
+  for (const periods of feed.vacancies.values()) {
+    const last = periods.at(-1);
+    if (last) last.resumeAt = Math.min(last.resumeAt, Math.max(last.at + 1, at));
+  }
+}
+
 function slotOf(slots: Map<string, TargetTimeline>, id: string, channel: string): TargetTimeline {
   const slot = slots.get(channel) ?? new TargetTimeline(id, channel);
   slots.set(channel, slot);
@@ -67,11 +76,20 @@ function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, gro
     } else if (channel.startsWith('zone-') && !disabled(channels, 'held', false)) {
       // A tied hold transition applies only to subsequent zone reports, even
       // when the transport delivers the two receipts in separate batches.
-      const vacancy = feed.vacancies.get(item.channel);
+      const periods = feed.vacancies.get(channel) ?? [];
+      const previousBreak = periods.at(-1);
+      const at = item.receivedAtMs;
       if (item.status === 'reported' && item.value === false && !item.possiblyCached) {
-        feed.vacancies.set(item.channel, {at: item.receivedAtMs, resumeAt: item.receivedAtMs + POSITION_LIFETIME_MS});
-      } else if (vacancy) {
-        vacancy.resumeAt = Math.min(vacancy.resumeAt, Math.max(vacancy.at + 1, item.receivedAtMs));
+        if (previousBreak && previousBreak.resumeAt >= at) previousBreak.resumeAt = at + POSITION_LIFETIME_MS;
+        else periods.push({at, resumeAt: at + POSITION_LIFETIME_MS});
+        // On overflow, lose possible time between old breaks, never a contradiction.
+        if (periods.length > 256) {
+          const first = periods.shift(), next = periods[0];
+          if (first && next) next.at = first.at;
+        }
+        feed.vacancies.set(channel, periods);
+      } else if (previousBreak) {
+        previousBreak.resumeAt = Math.min(previousBreak.resumeAt, Math.max(previousBreak.at + 1, at));
       }
     } else if (/^target-[123]-active$/.test(channel)) {
       const slot = slotOf(slots, id, channel.slice(0, -7));
@@ -121,16 +139,17 @@ export class SignalIndex {
     return feed?.connected === true ? feed.at : Infinity;
   }
 
-  /** Preserve the break independently of how long the negative reading stays current. */
-  vacancy(bindings: readonly StockBinding[]): Vacancy {
-    const boundary = {at: -1, resumeAt: 0};
-    for (const {sensorId, channel} of bindings) {
-      const vacancy = this.#feeds.get(sensorId)?.vacancies.get(channel);
-      if (!vacancy) continue;
-      boundary.at = Math.max(boundary.at, vacancy.at);
-      boundary.resumeAt = Math.max(boundary.resumeAt, vacancy.resumeAt);
+  /** Only the known mapping interval can invalidate a position. */
+  vacancies(bindings: readonly (StockBinding & {detachedAt?: number})[], since: number): Vacancy[] {
+    const result: Vacancy[] = [];
+    for (const {sensorId, channel, detachedAt} of bindings) {
+      const end = detachedAt === undefined ? Infinity : detachedAt + 1;
+      for (const period of this.#feeds.get(sensorId)?.vacancies.get(channel) ?? []) {
+        const resumeAt = Math.min(period.resumeAt, end);
+        if (period.at < resumeAt && resumeAt > since) result.push({at: period.at, resumeAt});
+      }
     }
-    return boundary;
+    return result.sort((a, b) => a.at - b.at);
   }
   readonly #slots = new Map<string, Map<string, TargetTimeline>>();
   #targets(id: string) {
@@ -194,7 +213,7 @@ export class SignalIndex {
     if (prior && prior.runId !== runId && sequence !== 1) {
       this.#retire(sensorId, now);
       prior.channels.clear();
-      prior.vacancies.clear();
+      retireVacancies(prior, now);
       prior.joinedAt = undefined;
       return 'boundary';
     }
@@ -204,10 +223,13 @@ export class SignalIndex {
     const invalid = gap || batch.dropped > 0 || receivedAtMs > now || event === 'disconnected' ||
       batch.readings.some((item, index) => item.receivedAtMs > now ||
         item.receivedAtMs < (batch.readings[index - 1]?.receivedAtMs ?? receivedAtMs));
-    if (prior && (!same || invalid)) this.#retire(sensorId, now);
+    if (prior && (!same || invalid)) {
+      this.#retire(sensorId, now);
+      retireVacancies(prior, Math.min(now, receivedAtMs));
+    }
     const late = !prior && !invalid && event === 'readings' && sequence > 1;
     const feed: Feed = {runId, connection, sequence, mapping, calibration, at: batch.readings.at(-1)?.receivedAtMs ?? receivedAtMs,
-      vacancies: same && !invalid ? prior.vacancies : new Map<string, Vacancy>(),
+      vacancies: prior?.vacancies ?? new Map<string, Vacancy[]>(),
       channels: same && !invalid ? prior.channels : new Map<string, Channel>(),
       joinedAt: late ? receivedAtMs : same && !invalid && event === 'readings' ? prior.joinedAt : undefined,
       connected: late || event === 'connected' || (same && prior.connected && event !== 'disconnected')};

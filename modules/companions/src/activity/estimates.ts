@@ -53,48 +53,54 @@ export class ZoneEstimates {
   constructor(private readonly save: (row: Interval) => void) {}
   // A contradictory projection can remove all support before its independent
   // receipt arrives. Retain the last verified room bindings across that gap.
-  readonly #mapped = new Map<string, StockBinding[]>();
-  #release(gate: Gate, now: number, final = false): void {
-    const id = gate.zone.id;
+  readonly #mapped = new Map<string, (StockBinding & {detachedAt?: number})[]>();
+  #bind(support: Support, now: number): void {
+    const id = support.location.zoneId;
+    const detached = (this.#mapped.get(id) ?? []).filter(old => !support.bindings.some(current =>
+      old.sensorId === current.sensorId && old.channel === current.channel));
+    // Keep the mapping lifetime separate from the latest projection. Delayed
+    // events can still contradict an earlier position after the zone disappears.
+    this.#mapped.set(id, [...support.bindings, ...detached.map(old => ({...old, detachedAt: old.detachedAt ?? now}))]);
+  }
+  #release(id: string, now: number, final = false): void {
+    const gate = this.#gates.get(id);
     const bindings = this.#mapped.get(id) ?? [];
-    const {at, resumeAt} = this.#signals.vacancy(bindings);
-    const earliest = this.#earliestStart.get(id) ?? 0;
     const through = Math.min(...bindings.map(binding => this.#signals.through(binding.sensorId)));
-    // Separate Pro streams can be published in either order. Hold new points
-    // until their mapped peer catches up, or the finite observation window ends.
-    const ready = final ? Infinity : Math.max(through, now - POSITION_LIFETIME_MS);
-    const accept = (sample: Sample) => {
-      const {frame} = sample;
-      if (gate.pending && frame.key !== gate.pending.last.key) gate.end('revision');
-      frame.id = gate.pending?.first.id ?? frame.id;
-      gate.observe(sample.at, frame.point, frame, sample.latest);
+    // A peer's next batch can still include readings at its last timestamp.
+    const ready = final ? now : Math.min(now, Math.max(through - 1, now - POSITION_LIFETIME_MS));
+    let earliest = this.#earliestStart.get(id) ?? 0;
+    const advance = (until: number) => {
+      if (!gate) return;
+      while (gate.waiting[0] && gate.waiting[0].at <= until) {
+        const sample = gate.waiting.shift();
+        if (!sample || sample.at < earliest) continue;
+        const {frame} = sample;
+        if (gate.pending && frame.key !== gate.pending.last.key) gate.end('revision');
+        frame.id = gate.pending?.first.id ?? frame.id;
+        gate.observe(sample.at, frame.point, frame, sample.latest);
+      }
     };
-    while (gate.waiting[0] && gate.waiting[0].at < at && gate.waiting[0].at <= ready) {
-      const sample = gate.waiting.shift();
-      if (sample && sample.at >= earliest) accept(sample);
+    for (const vacancy of this.#signals.vacancies(bindings, earliest)) {
+      if (vacancy.at > ready + 1) break;
+      advance(vacancy.at - 1);
+      if (vacancy.at >= earliest) {
+        gate?.end('source');
+        this.#cues.delete(id);
+      }
+      earliest = Math.max(earliest, vacancy.at + 1, Math.min(vacancy.resumeAt, ready + 1));
     }
-    if (at >= earliest) {
-      gate.end('source');
-      this.#cues.delete(id);
+    if (earliest > 0) this.#earliestStart.set(id, earliest);
+    advance(ready);
+    if (gate) this.#drain(gate, now);
+    if (bindings.some(binding => binding.detachedAt !== undefined && binding.detachedAt <= ready)) {
+      this.#mapped.set(id, bindings.filter(binding => binding.detachedAt === undefined || binding.detachedAt > ready));
     }
-    if (at >= 0) this.#earliestStart.set(id, Math.max(earliest, at + 1, Math.min(resumeAt, through, now)));
-    while (gate.waiting[0] && gate.waiting[0].at <= ready) {
-      const sample = gate.waiting.shift();
-      if (sample && sample.at >= Math.max(earliest, resumeAt)) accept(sample);
-    }
-    this.#drain(gate, now);
   }
   receive(batch: SignalBatch, now: number): boolean {
     const change = this.#signals.receive(batch, now);
     if (change === 'ignored') return false;
-    for (const [id, bindings] of this.#mapped) {
-      if (this.#gates.has(id)) continue;
-      const {at, resumeAt} = this.#signals.vacancy(bindings);
-      if (at >= 0) this.#earliestStart.set(id, Math.max(this.#earliestStart.get(id) ?? 0, at + 1,
-        Math.min(resumeAt, ...bindings.map(binding => this.#signals.through(binding.sensorId)))));
-    }
+    for (const id of this.#mapped.keys()) this.#release(id, now);
     for (const gate of this.#gates.values()) {
-      this.#release(gate, now);
       const queued = gate.waiting.at(-1);
       const latest = queued?.frame ?? gate.pending?.last;
       if (!latest) continue;
@@ -145,7 +151,7 @@ export class ZoneEstimates {
     for (const span of gate.take()) if (span.toAtMs <= now) this.save(record(span, now));
   }
   #close(gate: Gate, reason: Ending, now: number): void {
-    this.#release(gate, now, true);
+    this.#release(gate.zone.id, now, true);
     // A second source can complete the same instant after the first projection arrives.
     // Never reopen from an older reading once that instant has been contested.
     if (reason === 'conflict') {
@@ -197,21 +203,8 @@ export class ZoneEstimates {
       if (gate.deadline !== undefined && gate.deadline <= now) this.#close(gate, 'expiry', now);
       const {sources, ambiguousTargets} = support.evidence;
       const at = Math.min(...sources.map(source => source.receivedAtMs));
-      const mapped = this.#mapped.get(zoneId) ?? [];
-      const detached = mapped.filter(previous => !support.bindings.some(binding =>
-        binding.sensorId === previous.sensorId && binding.channel === previous.channel));
-      const retained = detached.filter(binding => {
-        const vacancy = this.#signals.vacancy([binding]);
-        const peer = sensors.find(sensor => sensor.sensorId === binding.sensorId);
-        // A projection can be ahead of the absent peer's receipts. Remember
-        // only unresolved bindings, never apply one to a different room.
-        if (vacancy.at < 0 && !peer && now - this.#signals.through(binding.sensorId) < POSITION_LIFETIME_MS) return true;
-        if (vacancy.at >= 0) this.#earliestStart.set(zoneId, Math.max(this.#earliestStart.get(zoneId) ?? 0,
-          vacancy.at + 1, Math.min(now + 1, vacancy.resumeAt)));
-        return false;
-      });
-      this.#mapped.set(zoneId, [...support.bindings, ...retained]);
-      this.#release(gate, now);
+      this.#bind(support, now);
+      this.#release(gate.zone.id, now);
       if (at < (this.#earliestStart.get(zoneId) ?? 0)) continue;
       if (sources.some(source => source.channel.startsWith('target-')) &&
           (ambiguousTargets || this.#signals.contested(sources, at))) {
@@ -247,10 +240,13 @@ export class ZoneEstimates {
       const frame = {key, id: randomUUID(), support, links, primary: preferred.link.sensorId,
         ...(preferred.point ? {point: preferred.point} : {})};
       gate.waiting.push({at, latest: preferred.latest, frame});
-      this.#release(gate, now);
+      this.#release(gate.zone.id, now);
       this.#hint(gate, now);
     }
     for (const [zone, gate] of this.#gates) if (!active.has(zone)) {
+      // A peer projection may hide support before its corresponding report
+      // reaches this owner. Do not finalize speculative points on that projection.
+      if (gate.waiting.length > 0 && (gate.deadline ?? 0) > now) continue;
       this.#close(gate, 'departure', now);
       this.#gates.delete(zone);
     }
