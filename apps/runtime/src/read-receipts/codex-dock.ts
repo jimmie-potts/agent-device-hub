@@ -51,10 +51,10 @@ export function desktopCoverage(table: string, application: string, native: stri
   const parents = new Set([app.pid, ...direct.map(row => row.pid)]);
   const servers = rows.filter(row => parents.has(row.parent) && isNative(row));
   const owned = servers.filter(row => row.parent === observer.pid);
-  if (owned.length !== 1 || !owned[0]?.active) return 'degraded';
+  if (owned.length !== 1 || owned[0]?.active !== true) return 'degraded';
   if (servers.length > 1) {
     const extra = servers.find(row => row.parent === app.pid);
-    if (servers.length !== 2 || !extra?.active || !checkHelper?.(app.pid, extra.pid, extra.name)) return 'degraded';
+    if (servers.length !== 2 || extra?.active !== true || checkHelper?.(app.pid, extra.pid, extra.name) !== true) return 'degraded';
   }
   if (observer.name === 'BunnyObserving') return 'observing';
   if (observer.name === 'BunnyPublished') return 'published';
