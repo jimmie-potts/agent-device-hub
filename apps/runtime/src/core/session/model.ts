@@ -110,6 +110,16 @@ export type RetirementGuard = {
   id: string; identity: Identity; atMs: number; turns: string[]; keys: string[]; ordering: {epoch: string; sequence: number}[];
 };
 
+/**
+ * A conflicting Codex Stop can leave the last selected turn in the store to guard its pending approval.
+ * Readers and notice retention must still see an unknown turn until a fresh start settles the conflict.
+ */
+export function publicTurn(session: StoredSession): KnownId {
+  const conflict = session.identity.provider === 'codex' && session.activity === 'unknown' &&
+    session.unavailable.some(item => item.dimension === 'turn' && item.reason === 'ambiguous');
+  return conflict ? {status: 'unknown'} : session.turn;
+}
+
 export const entityOf = (identity: Identity): string => sessionEntityId(identity);
 export const sameTurn = (a: KnownId, b: KnownId): boolean => a.status === 'known' && b.status === 'known' && a.id === b.id;
 /** Two IDs that are both unknown, or both the same known ID. */

@@ -13,7 +13,7 @@
 import {createHash} from 'node:crypto';
 import type {Attention, KnownId, LifecycleObservation, Unavailable} from '@jimmie-potts/event-contracts/v2/families';
 import {noticeCounts} from '@jimmie-potts/event-contracts/v2/session-view';
-import {SESSION_LIMITS, entityOf, sameId, sameTurn, type Consumer, type HeldAttention, type StoredSession} from './model.js';
+import {SESSION_LIMITS, entityOf, publicTurn, sameId, sameTurn, type Consumer, type HeldAttention, type StoredSession} from './model.js';
 
 /** What one observation did to a session: its outcome, the session after it when it changed, and whether it was fresh evidence. */
 export type Reduction = {outcome: 'applied' | 'duplicate' | 'stale' | 'ambiguous'; session?: StoredSession; fresh: boolean; capacity?: boolean; attentionOnly?: true};
@@ -186,7 +186,8 @@ function selectTurn(session: StoredSession, turn: KnownId, consumers: readonly C
 function retireSuperseded(session: StoredSession): void {
   const excess = session.notices.length - SESSION_LIMITS.notices;
   if (excess <= 0) return;
-  const retiring = new Set(session.notices.filter(notice => !noticeCounts(notice, session.turn)).slice(0, excess).map(notice => notice.id));
+  const turn = publicTurn(session);
+  const retiring = new Set(session.notices.filter(notice => !noticeCounts(notice, turn)).slice(0, excess).map(notice => notice.id));
   session.notices = session.notices.filter(notice => !retiring.has(notice.id));
 }
 
@@ -388,8 +389,14 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       selectTurn(session, turn, consumers, event.kind === 'turn-started');
     } else {
       // Only an eligible start can select by receipt order. Other conflicts stay unknown.
-      if (bestEffort) retire(session, session.turn);
-      session.turn = {status: 'unknown'};
+      // A different Stop cannot retire the selected Codex approval. Keep its turn for replay protection,
+      // a matching end or a genuine new start. The conflict still makes both work and public turn unknown.
+      const waiting = bestEffort && session.identity.provider === 'codex' && (event.kind === 'turn-ended' || publicTurn(session).status === 'unknown') &&
+        session.attention.some(item => item.kind === 'approval' && item.id.status === 'unknown' && sameTurn(item.turn, session.turn));
+      if (!waiting) {
+        if (bestEffort) retire(session, session.turn);
+        session.turn = {status: 'unknown'};
+      }
       ambiguous = true;
       unavailable(session, 'turn', 'ambiguous');
       unavailable(session, 'ordering', 'ambiguous');
@@ -528,7 +535,6 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       break;
   }
   session.attention = session.attention.filter(item => !(terminalDialog(item) && item.turn.status === 'known' && session.retiredTurns.includes(item.turn.id)));
-  retireSuperseded(session);
   boundWatermarks(session);
   if (eventDimension === 'activity' && !rootStart) {
     const conflict = previous !== undefined && previous.activity !== 'unknown' && previous.activity !== session.activity && !orderedActivity && !selectedStart && !matchingStop;
@@ -540,6 +546,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       ambiguous = true;
     }
   }
+  retireSuperseded(session);
   if (session.notices.length > SESSION_LIMITS.notices || session.attention.length > SESSION_LIMITS.attention ||
     session.watermarks.length > SESSION_LIMITS.watermarks) return {outcome: 'ambiguous', fresh: false, capacity: true};
   // Only lifecycle observations are evidence: expiry runs from them, and read evidence does not refresh them.
