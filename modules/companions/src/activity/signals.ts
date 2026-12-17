@@ -64,6 +64,15 @@ function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, gro
         clearLocation(feed, slots);
         interrupted = true;
       } else if (!previous) clearLocation(feed, slots, true);
+    } else if (channel.startsWith('zone-') && !disabled(channels, 'held', false)) {
+      // A tied hold transition applies only to subsequent zone reports, even
+      // when the transport delivers the two receipts in separate batches.
+      const vacancy = feed.vacancies.get(item.channel);
+      if (item.status === 'reported' && item.value === false && !item.possiblyCached) {
+        feed.vacancies.set(item.channel, {at: item.receivedAtMs, resumeAt: item.receivedAtMs + POSITION_LIFETIME_MS});
+      } else if (vacancy) {
+        vacancy.resumeAt = Math.min(vacancy.resumeAt, Math.max(vacancy.at + 1, item.receivedAtMs));
+      }
     } else if (/^target-[123]-active$/.test(channel)) {
       const slot = slotOf(slots, id, channel.slice(0, -7));
       channels.set(channel, item);
@@ -85,12 +94,6 @@ function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, gro
   if (disabled(channels, 'held', false)) return interrupted;
   const vacantRoom = disabled(channels, 'occupancy', true);
   for (const item of group) if (item.channel.startsWith('zone-')) {
-    const vacancy = feed.vacancies.get(item.channel);
-    if (item.status === 'reported' && item.value === false && !item.possiblyCached) {
-      feed.vacancies.set(item.channel, {at: item.receivedAtMs, resumeAt: item.receivedAtMs + POSITION_LIFETIME_MS});
-    } else if (vacancy) {
-      vacancy.resumeAt = Math.min(vacancy.resumeAt, Math.max(vacancy.at + 1, item.receivedAtMs));
-    }
     if (vacantRoom) continue;
     const previous = channels.get(item.channel);
     if (previous?.status === 'reported' && previous.value === true &&
@@ -112,6 +115,11 @@ export class SignalIndex {
 
   #sourceBreak = false;
   interrupted(channel: string): boolean {return this.#sourceBreak || this.#endedChannels.has(channel);}
+
+  through(sensorId: string): number {
+    const feed = this.#feeds.get(sensorId);
+    return feed?.connected === true ? feed.at : Infinity;
+  }
 
   /** Preserve the break independently of how long the negative reading stays current. */
   vacancy(bindings: readonly StockBinding[]): Vacancy {

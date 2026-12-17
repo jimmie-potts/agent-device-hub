@@ -162,6 +162,9 @@ needs fresh support. A held or unsupported interval stays unknown.
 A vacancy in a mapped stock zone interrupts that zone even if the other
 Pro supplied the position. Dropping the binding or withdrawing the
 vacancy cannot reopen a visit with a position from before the break.
+When one Pro reports first, its mapped peer can still contradict it.
+The filter queues at most 256 points per zone for up to five seconds
+while waiting for that peer. Overflow interrupts the visit.
 Conflicting raw reports can still rule out attribution in the filtered
 view even when they contribute no time to it.
 

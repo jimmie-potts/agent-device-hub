@@ -645,3 +645,64 @@ void test('removing a binding after a vacancy cannot revive an older point from 
   db.close();
   assert.deepEqual(sessions, [[1000, 4000], [5000, 7000]]);
 });
+
+void test('the vacancy boundary survives either delivery order, withdrawal, and loss of the other Pro', () => {
+  for (const room of ['studio', 'elsewhere']) for (const order of ['early', 'late', 'projected', 'during', 'tied', 'held']) {
+    for (const split of [false, true]) {
+      const areas: ActivityConfig = {areas: [{area: 'couch', zoneId: 'sofa', reports: [{sensorId: 'west', zoneId: 'hall'}]}],
+        singleOccupant: false};
+      let east: PresenceObservation | undefined, west: PresenceObservation | undefined, last: SignalBatch | undefined;
+      const {frame, estimates, store, db} = setup(areas, {adjust(batch, sensor) {
+        if (sensor.sensorId === 'east') {east = structuredClone(sensor); return;}
+        sensor.targets = [];
+        sensor.occupancy.value = 'vacant';
+        sensor.zones = [{id: 'hall', roomId: room, value: 'unknown', receivedAtMs: known(batch.receivedAtMs)}];
+        batch.readings = [{channel: 'held', status: 'reported', unit: 'binary', value: order === 'held',
+          receivedAtMs: batch.receivedAtMs, possiblyCached: false}];
+        west = sensor; last = batch;
+      }});
+      for (const at of [1000, 2000, 3000, 4000]) frame(at, [.6, .6]);
+      assert.ok(last && east && west);
+      const peer = west;
+      const project = (at: number, bound: boolean) => {
+        assert.ok(east);
+        const sensors = bound ? [east, peer] : [east];
+        estimates.update(plan, sensors, observations(areas, plan, sensors, at, 0, new Map()).at(at), at);
+      };
+      let seq = last.sequence;
+      const send = (now: number, ...readings: SignalReading[]) => {
+        const first = readings[0]; assert.ok(first && last);
+        estimates.receive({...last, sequence: ++seq, receivedAtMs: first.receivedAtMs, readings}, now);
+        project(now, true);
+      };
+      const vacancy: SignalReading = {channel: 'zone-hall', status: 'reported', unit: 'binary',
+        receivedAtMs: 4500, value: false, possiblyCached: false};
+      const release: SignalReading = {channel: 'zone-hall', status: 'missing', unit: 'binary',
+        receivedAtMs: order === 'during' ? 5500 : 4600, possiblyCached: false};
+      const hold: SignalReading = {...vacancy, channel: 'held', value: order !== 'held'};
+      if (order === 'projected') {
+        peer.zones = [{id: 'hall', roomId: room, value: 'vacant', receivedAtMs: known(4500)}];
+        project(4500, true);
+      }
+      if (order === 'late') {frame(5000); project(5000, true);}
+      const now = order === 'late' ? 5500 : 4500;
+      if (order === 'during') {
+        send(now, vacancy);
+        frame(5000);
+        project(5000, true);
+        send(5500, release);
+      } else if (order === 'tied' || order === 'held') {
+        if (split) {send(now, vacancy); send(now, hold);} else send(now, vacancy, hold);
+        send(4600, {...hold, receivedAtMs: 4600, value: false}, release);
+      } else if (split) {send(now, vacancy); send(Math.max(now, 4600), release);}
+      else send(Math.max(now, 4600), vacancy, release);
+      project(order === 'late' || order === 'during' ? 5500 : 4600, false);
+      for (const time of order === 'late' || order === 'during' ? [6000, 7000, 8000] : [5000, 6000, 7000, 8000]) frame(time);
+      estimates.end('loss', 9000);
+      const sessions = store.document(read, 'UTC', false).sessions.map(row => [row.fromAtMs, row.toAtMs]);
+      db.close();
+      assert.deepEqual(sessions, room !== 'studio' || order === 'held' ? [[1000, 8000]] :
+        [[1000, 4000], [order === 'during' ? 6000 : 5000, 8000]], JSON.stringify({room, order, split}));
+    }
+  }
+});
