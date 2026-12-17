@@ -212,6 +212,21 @@ it('an unchanged 1.x producer file drives the 2.0 hook at each lifecycle version
   for (const secret of [CANARY, world.producer, world.reader, MARKER]) assert.equal(evidence.includes(secret), false, 'a dropped field or a token reached the runtime');
 });
 
+it('a Claude denial clears its prompt on the session feed without another prompt or finished notice', async context => {
+  const world = await hookRuntime(context);
+  const producer = await producerFile(context, world.producer, world.port, {lifecycleVersion: '1.2'});
+  const send = async (name: string, extra: Record<string, unknown> = {}): Promise<void> => {
+    quiet(await hook([producer], payload(name, 'denied', {prompt_id: 'first', ...extra})), name);
+  };
+  await send('UserPromptSubmit');
+  await send('PermissionRequest', {tool_name: 'Bash', tool_input: {command: CANARY}});
+  await until(world, 'denied', row => row.attention.items.length === 1, 'the pending approval');
+  await send('Interrupt', {source: 'user', reason: 'permission_denied', via: CANARY});
+  const after = await until(world, 'denied', row => row.attention.items.length === 0, 'Claude denial');
+  assert.deepEqual(after.outcome.notices, []);
+  assert.equal(JSON.stringify([world.logs, after]).includes(CANARY), false);
+});
+
 it('a subagent\'s start and stop reach the core as a child of its session, and a parent in another source is refused', async context => {
   const world = await hookRuntime(context);
   const producer = await producerFile(context, world.producer, world.port, {lifecycleVersion: '1.2'});
