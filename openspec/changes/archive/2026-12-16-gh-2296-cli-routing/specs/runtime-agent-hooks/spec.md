@@ -17,7 +17,12 @@ An explicit Mac launch SHALL keep the official terminal UI and its native app se
 
 #### Scenario: Native fallback and exit
 
-- **WHEN** a caller uses ordinary or ephemeral execution, a nested or unselected CLI, or an unsupported launch option
+- **WHEN** a caller uses ordinary or ephemeral execution, a script that wraps the native executable, a nested or unselected CLI, or an unsupported launch option
 - **THEN** native arguments, streams, exit behavior and anonymous hook coverage remain available without a second decision producer
 - **WHEN** startup fails before the terminal launches or the selected terminal exits
-- **THEN** the launcher removes its temporary listeners and stops its own server. It may fall back before launch and never replays a session
+- **THEN** the launcher removes its temporary listeners and stops its own server. A cancelled startup cannot launch another CLI, including during cleanup. The launcher never replays a session
+
+#### Scenario: A blocked read outlives the terminal
+
+- **WHEN** the terminal exits while the observer is still waiting on the producer or its receipt
+- **THEN** native output reaches the caller, the private server stops and the observer exits within a bounded time even if the read never completes

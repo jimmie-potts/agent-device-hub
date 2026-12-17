@@ -14,12 +14,17 @@ const version = '0.163.0';
 const stop = setTimeout(() => process.exit(17), 12_000);
 stop.unref();
 
-if (mode === '--version') {
+if (mode === '--no-alt-screen') {
+  if (handoff || producer || args.length) process.exit(20);
+  mark('fallback');
+  process.exit(7);
+} else if (mode === '--version') {
+  mark('probed');
   process.stdout.write('codex-cli ' + (scenario === 'unknown' ? 'unknown' : version));
 } else if (mode === 'app-server') {
   if (args[0] !== '--listen' || handoff !== String(process.ppid) || producer !== join(process.env.HOME, 'producer.json')) process.exit(18);
   const alias = args[1].slice('unix://'.length);
-  const socket = join(dirname(alias), scenario === 'wrong-alias' ? 'unrelated' : createHash('sha256').update(alias).digest('hex'));
+  const socket = join(dirname(alias), scenario === 'wrong-alias' || scenario === 'cancel' ? 'unrelated' : createHash('sha256').update(alias).digest('hex'));
   mark('directory', dirname(alias));
   if (scenario === 'startup') process.exit(2);
   const http = createServer();
@@ -42,7 +47,10 @@ if (mode === '--version') {
       }
     });
   });
-  process.on('SIGTERM', () => {mark('stopped'); process.exit(0);});
+  process.on('SIGTERM', () => {
+    mark('terminating');
+    setTimeout(() => {mark('stopped'); process.exit(0);}, scenario === 'cancel' ? 500 : 0);
+  });
 } else if (mode === '--remote') {
   if (handoff || producer || args[1] !== '--no-alt-screen') process.exit(19);
   function open(reconnect) {
@@ -57,5 +65,8 @@ if (mode === '--version') {
     if (reconnect) terminal.once('close', () => open(false));
   }
   open(scenario === 'reconnect');
-  process.on('SIGTERM', () => process.exit(9));
+  process.on('SIGTERM', () => {
+    if (scenario.startsWith('stalled')) process.stdout.write('native finished', () => process.exit(9));
+    else process.exit(9);
+  });
 }

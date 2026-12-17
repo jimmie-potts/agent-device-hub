@@ -69,6 +69,11 @@ original arguments. Keep the previous release until its processes have exited.
 Use Node 24, the absolute path to the official Mac CLI and the **same absolute
 producer path** as the local Codex hook. Keep the command local to the selected
 launch. It needs no shell alias, profile edit, separate service or new token.
+Select the native executable or a symlink to it, such as the Homebrew path
+below. The launcher checks for a single-architecture arm64 or x86-64 Mach-O
+executable before probing its version. An npm script can report the same
+version while starting the server in a grandchild, so scripts keep native
+hooks and receive the original arguments.
 
 ```sh
 node /reviewed/release/apps/runtime/bin/codex-with-cli.mjs /opt/homebrew/bin/codex /private/codex-local/producer.json
@@ -77,7 +82,7 @@ node /reviewed/release/apps/runtime/bin/codex-with-cli.mjs /opt/homebrew/bin/cod
 | Launch | Coverage |
 | --- | --- |
 | Terminal on both stdin and stdout, Codex 0.163.0, no arguments or only `--no-alt-screen` | The launcher starts a private server from the same executable and connects the official terminal through its [Unix transport](https://developers.openai.com/codex/app-server). The observer checks the terminal's initialization, the matching successful server reply and support for resolution notifications. |
-| `exec`, `exec --ephemeral`, a prompt argument, other options, redirected input or output, or a different version | The launcher passes the original arguments and streams to Codex. Ordinary hooks remain available. |
+| `exec`, `exec --ephemeral`, a prompt argument, other options, redirected input or output, a script, another binary format or a different version | The launcher passes the original arguments and streams to Codex. Ordinary hooks remain available. |
 | Direct `codex`, including a nested CLI | Native behavior and existing hooks. The observer attaches to no running client. |
 
 The selected terminal uses the same request matching, publication and hook
@@ -86,13 +91,17 @@ inherits the handoff. The terminal retains its own input, output and permission
 controls. This launcher produces no read receipts.
 
 If the server cannot start within three seconds or its socket is unsafe, the
-launcher falls back before starting the UI. Once the UI starts, the launcher
-never retries the session. An incompatible handshake, late enrollment, invalid
-frame, message over 8 MiB or lost connection returns new approvals to hooks.
+launcher falls back before starting the UI. Cancellation during cleanup
+prevents that fallback. The launcher never retries a session once the UI starts.
+An incompatible handshake, late enrollment, invalid frame, message over 8 MiB
+or lost connection returns new approvals to hooks.
 A reconnected terminal cannot clear a wait from the earlier connection.
 Quit and use the command again for fresh coverage, or run `codex` directly to
 keep hook-only reporting. Normal exit stops the private server and removes
-the relay directory. Codex owns its physical socket. A forced stop can leave
+the relay directory. After native exit, both observers give pending file or
+DNS work 250 ms to settle. If it stays blocked, the observer ends itself with
+`SIGKILL` after forwarding the native output.
+Codex owns its physical socket. A forced stop can leave
 stale files in its shared socket directory. Preserve other sessions' files.
 
 In the [disposable CLI exercise](https://github.com/jimmie-potts/agent-device-hub/issues/2296#issuecomment-7789144806),

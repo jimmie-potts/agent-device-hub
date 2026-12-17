@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import {spawn, spawnSync} from 'node:child_process';
+import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {existsSync} from 'node:fs';
-import {readFile, writeFile} from 'node:fs/promises';
+import {readFile, symlink, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -30,10 +30,10 @@ process.exitCode = 7;
   }
 });
 
-const launch = new URL('../src/codex-cli/launch.js', import.meta.url);
+const preload = new URL('../../tests/fixtures/codex-cli-entry.mjs', import.meta.url);
 const fixture = new URL('../../tests/fixtures/codex-cli.mjs', import.meta.url);
 
-for (const scenario of ['normal', 'startup', 'unknown', 'wrong-alias', 'opt-out', 'reconnect']) {
+for (const scenario of ['normal', 'startup', 'unknown', 'wrong-alias', 'opt-out', 'reconnect', 'shim', 'cancel', 'stalled', 'stalled-receipt']) {
   it('the private terminal launcher handles ' + scenario + ' without relaunching or leaving its server behind', async context => {
     const root = await stateDir(context), producer = join(root, 'producer.json'), native = join(root, 'codex');
     const messages: string[] = [];
@@ -53,27 +53,47 @@ for (const scenario of ['normal', 'startup', 'unknown', 'wrong-alias', 'opt-out'
     await writeFile(producer, JSON.stringify({enabled: true, qualified: true, token: 'x'.repeat(43),
       source: {provider: 'codex', client: 'local', hostId: 'test', sourceId: 'hooks'},
       endpoint: `http://127.0.0.1:${address.port}/api/monitor/v1/events`}), {mode: 0o600});
-    await writeFile(native, `#!${process.execPath}\nimport "${fixture.href}";\n`, {mode: 0o700});
-    const code = `import {launchTerminal} from "${launch.href}";
-      const result = await launchTerminal(process.argv[1], process.argv[2], ['--no-alt-screen'], process.env);
-      process.exit(result === undefined ? 7 : result.code ?? 1);`;
-    const child = spawn(process.execPath, ['--input-type=module', '-e', code, native, producer],
-      {env: {HOME: root, SCENARIO: scenario}, stdio: 'pipe', timeout: 10_000});
+    const target = join(root, 'executable');
+    // Simulate a symlink to a direct arm64 Mach-O executable or to an npm-style script.
+    const executable = scenario === 'shim' ? `#!${process.execPath}
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+const child = spawnSync(process.execPath, [fileURLToPath('${fixture.href}'), ...process.argv.slice(2)], {stdio: 'inherit'});
+process.exit(child.status ?? 1);` : Buffer.from('cffaedfe0c000001000000000200000000000000000000000000000000000000', 'hex');
+    await writeFile(target, executable, {mode: 0o700});
+    await symlink(target, native);
+    const stalled = scenario.startsWith('stalled');
+    if (stalled) execFileSync('mkfifo', ['-m', '600', join(root, 'stalled-read')]);
+    const child = spawn(process.execPath, ['--import', preload.href, entry, native, producer, '--no-alt-screen'],
+      {env: {HOME: root, SCENARIO: scenario}, stdio: 'pipe'});
     const done = once(child, 'exit');
-    context.after(() => {if (child.exitCode === null) child.kill('SIGTERM');});
+    context.after(() => {if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');});
     let output = '';
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', data => {output += String(data);});
-    const reached = ['normal', 'opt-out', 'reconnect'].includes(scenario);
+    const reached = stalled || ['normal', 'opt-out', 'reconnect'].includes(scenario);
     const expected = scenario === 'normal' ? 3 : scenario === 'reconnect' ? 2 : 0;
+    if (scenario === 'cancel') {
+      await waitFor(() => existsSync(join(root, 'terminating')), 7000);
+      child.kill('SIGHUP');
+    }
     if (reached) {
       await waitFor(() => messages.length >= expected && existsSync(join(root, 'ready')));
       child.kill('SIGTERM');
     }
+    let forced = false;
+    const deadline = setTimeout(() => {forced = true; child.kill('SIGKILL');}, 5000);
     await done;
-    assert.equal(child.exitCode, reached ? 9 : 7);
-    assert.equal(output, '');
-    assert.equal(existsSync(join(root, 'stopped')), reached || scenario === 'wrong-alias');
-    if (scenario === 'unknown') assert.equal(existsSync(join(root, 'directory')), false);
+    clearTimeout(deadline);
+    if (stalled) assert.ok(existsSync(join(root, 'reading')));
+    assert.equal(forced, false, 'the launcher must end without supervisor intervention');
+    if (scenario === 'cancel' || stalled) {
+      assert.equal(existsSync(join(root, 'fallback')), false, 'no new CLI during shutdown');
+      assert.equal(child.signalCode, scenario === 'cancel' ? 'SIGHUP' : 'SIGKILL');
+    } else assert.equal(child.exitCode, reached ? 9 : 7);
+    assert.equal(output, stalled ? 'native finished' : '');
+    assert.equal(existsSync(join(root, 'stopped')), reached || scenario === 'wrong-alias' || scenario === 'cancel');
+    if (scenario === 'shim') assert.equal(existsSync(join(root, 'probed')), false, 'a version-matching shim must pass straight through');
+    if (scenario === 'unknown' || scenario === 'shim') assert.equal(existsSync(join(root, 'directory')), false);
     else assert.equal(existsSync(await readFile(join(root, 'directory'), 'utf8')), false);
     assert.equal(messages.length, expected);
     if (scenario === 'reconnect') {

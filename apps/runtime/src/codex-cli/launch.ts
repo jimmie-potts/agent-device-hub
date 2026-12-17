@@ -1,7 +1,7 @@
 import {spawn, spawnSync, type ChildProcess} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
-import {chmodSync, lstatSync, mkdtempSync, realpathSync, rmSync} from 'node:fs';
+import {chmodSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync} from 'node:fs';
 import {connect, createServer, type Socket} from 'node:net';
 import {basename, dirname, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -16,6 +16,24 @@ function exited(child: ChildProcess): Promise<Exit> {
     child.once('error', () => {resolve({code: 1, signal: null});});
     child.once('exit', (code, signal) => {resolve({code, signal});});
   });
+}
+
+// An npm shim can print the same version while spawning the actual server as a
+// grandchild. Only the direct 64-bit Mac executable can own the hook handoff.
+function directExecutable(selected: string): string | undefined {
+  try {
+    const target = realpathSync(selected);
+    const file = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const header = Buffer.alloc(32);
+      if (!fstatSync(file).isFile() || readSync(file, header) !== header.length) return undefined;
+      const cpu = header.readUInt32LE(4);
+      // MH_MAGIC_64, CPU_TYPE_ARM64 or CPU_TYPE_X86_64, and MH_EXECUTE.
+      if (header.readUInt32LE(0) === 0xfeedfacf && (cpu === 0x0100000c || cpu === 0x01000007) &&
+          header.readUInt32LE(12) === 2) return target;
+    } finally {closeSync(file);}
+  } catch { /* An unrecognized entry still gets the original native invocation. */ }
+  return undefined;
 }
 
 // Codex 0.163.0 publishes an alias in our directory. Its physical socket lives in
@@ -63,7 +81,9 @@ function relay(path: string, observer: TerminalObserver) {
 }
 
 /** Undefined permits native fallback only before launching a TUI. */
-export async function launchTerminal(native: string, producer: string, args: string[], env: NodeJS.ProcessEnv): Promise<Exit | undefined> {
+export async function launchTerminal(selected: string, producer: string, args: string[], env: NodeJS.ProcessEnv): Promise<Exit | undefined> {
+  const native = directExecutable(selected);
+  if (native === undefined) return undefined;
   const version = spawnSync(native, ['--version'], {env, encoding: 'utf8', timeout: 1500, killSignal: 'SIGKILL', maxBuffer: 4096, stdio: ['ignore', 'pipe', 'ignore']});
   if (version.status !== 0 || version.stdout.trim() !== 'codex-cli ' + TERMINAL_VERSION) return undefined;
 
@@ -73,7 +93,7 @@ export async function launchTerminal(native: string, producer: string, args: str
   let bridge: ReturnType<typeof relay> | undefined;
   let server: ChildProcess | undefined, terminal: ChildProcess | undefined;
   let stopped: Promise<Exit> | undefined;
-  let cancelled: Exit | undefined;
+  let cancelled: Exit | undefined, result: Exit | undefined;
   const interrupt = (signal: NodeJS.Signals) => {
     if (terminal) terminal.kill(signal);
     else cancelled = {code: null, signal};
@@ -97,11 +117,12 @@ export async function launchTerminal(native: string, producer: string, args: str
     void stopped.then(() => {ended = true;});
     const deadline = performance.now() + 3000;
     while (!cancelled && !ended && performance.now() < deadline && !privateSocket(backend)) await delay(20);
-    if (cancelled || ended || !privateSocket(backend)) return cancelled;
-    terminal = spawn(native, ['--remote', 'unix://' + front, ...args], {env, stdio: 'inherit'});
-    return await exited(terminal);
+    if (!cancelled && !ended && privateSocket(backend)) {
+      terminal = spawn(native, ['--remote', 'unix://' + front, ...args], {env, stdio: 'inherit'});
+      result = await exited(terminal);
+    }
   } catch {
-    return terminal ? {code: 1, signal: null} : cancelled;
+    if (terminal) result = {code: 1, signal: null};
   } finally {
     publisher.close();
     bridge?.close();
@@ -118,4 +139,6 @@ export async function launchTerminal(native: string, producer: string, args: str
     }
     for (const signal of signals) process.removeListener(signal, interrupt);
   }
+  // A signal received while stopping a failed server also cancels fallback.
+  return result ?? cancelled;
 }
