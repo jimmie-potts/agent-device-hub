@@ -4,7 +4,7 @@ import {PAIR_DISTANCE_M, PAIR_SPREAD_MS, type PresenceObservation, type SignalBa
 import type {Ending, Interval, Link} from './contract.js';
 import {algorithm, variants, ZoneFilter, type Transition} from './filter.js';
 import type {Support} from './observations.js';
-import {crossing, opportunity, type Crossing} from './movement.js';
+import {crossing, opportunity, type Crossing, type ReadVacancies} from './movement.js';
 import {SignalIndex, type Match} from './signals.js';
 
 type Point = {x: number; z: number};
@@ -56,11 +56,12 @@ export class ZoneEstimates {
   readonly #gates = new Map<string, Gate>();
   readonly #cues = new Map<string, {evidence: PostureEvidence; admitted: Cue}>();
   readonly #earliestStart = new Map<string, number>();
-  constructor(private readonly save: (row: Interval, previous?: string) => void) {}
+  constructor(private readonly save: (row: Interval, previous?: string) => void,
+    private readonly readVacancies: ReadVacancies) {}
   kitchenOpportunity(now: number) {
     const visits = [...this.#gates.values()].flatMap(gate => gate.pending?.last.point ? [gate.pending] : []);
     const [visit] = visits;
-    return visits.length === 1 && visit ? opportunity(visit, now) : undefined;
+    return visits.length === 1 && visit ? opportunity(visit, now, this.readVacancies) : undefined;
   }
   receive(batch: SignalBatch, now: number): boolean {
     const change = this.#signals.receive(batch, now);

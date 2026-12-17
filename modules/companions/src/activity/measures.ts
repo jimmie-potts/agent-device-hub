@@ -1,6 +1,6 @@
 import {BASE_AREAS, activityOf, type ActivityMeasures, type MeasuredSpan as Span, type Interval, type LabeledInterval, type Period} from './contract.js';
 import {countSegment, emptyTotals} from './query.js';
-import {pacing, pathLimitMs, type Step} from './movement.js';
+import {kitchenMs} from './movement.js';
 import {fail} from '../preferences/validation.js';
 
 type Visit = ActivityMeasures['kitchen']['visits'][number];
@@ -47,13 +47,14 @@ function kitchenSegment(all: Interval[]) {
 }
 
 /** Task support and room coverage are independent. A wait can be confirmed from another room. */
-function ownerDisagrees(all: Interval[]): boolean {
+function ownerDisagrees(all: Interval[]) {
   const personal = all.filter(row => owner(row) && row.occupancy === 'occupied');
   const first = personal[0];
-  return !!first && (personal.some(row => row.location.zoneId !== first.location.zoneId ||
+  const location = first !== undefined && personal.some(row => row.location.zoneId !== first.location.zoneId ||
     row.evidence.planId !== first.evidence.planId || row.evidence.floorId !== first.evidence.floorId ||
-    row.evidence.zoneRevision !== first.evidence.zoneRevision) ||
-    new Set(personal.map(row => row.posture).filter(posture => posture !== 'unknown')).size > 1);
+    row.evidence.zoneRevision !== first.evidence.zoneRevision);
+  const posture = new Set(personal.map(row => row.posture).filter(value => value !== 'unknown')).size > 1;
+  return {location, posture};
 }
 
 function tasks(all: Interval[], disputed: boolean) {
@@ -68,20 +69,20 @@ function tasks(all: Interval[], disputed: boolean) {
   return {supported, waits, conflict, excluded: !conflict && negatives.some(row => row.location.area === 'kitchen')};
 }
 
-export function measurements(period: Period, rows: Interval[], steps: Step[], revision: number, timeZone: string): ActivityMeasures {
+export function measurements(period: Period, rows: Interval[], pacing: ActivityMeasures['pacing'], revision: number, timeZone: string): ActivityMeasures {
   const kitchen = {presenceMs: 0, reportedMs: 0, vacantMs: 0, conflictingMs: 0, unknownMs: length(period), visits: [] as Visit[]};
   const cooking = {activeMs: 0, elapsedMs: 0, ownerActiveMs: 0, ownerElapsedMs: 0, conflictingMs: 0,
     unknownMs: length(period), sessions: [] as Session[]};
   const places = {couch: emptyTotals(period), desk: emptyTotals(period), floor: emptyTotals(period)};
   const active = new Set<Interval>();
-  const window = {fromAtMs: Math.max(0, period.fromAtMs - pathLimitMs), toAtMs: period.toAtMs + pathLimitMs};
+  const window = {fromAtMs: Math.max(0, period.fromAtMs - kitchenMs), toAtMs: period.toAtMs + kitchenMs};
   let prior = window.fromAtMs;
   for (const {at, row, start} of edges(window, rows)) {
     if (at > prior && active.size > 0) {
       if (active.size > 64) fail('capacity');
       const all = [...active].filter(item => !item.label || precise(item));
       const disputed = ownerDisagrees(all);
-      const reliable = disputed ? all.filter(item => !owner(item)) : all;
+      const reliable = disputed.location ? all.filter(item => !owner(item)) : all;
       const from = Math.max(period.fromAtMs, prior), to = Math.min(period.toAtMs, at);
       const ms = Math.max(0, to - from);
       if (ms > 0) for (const area of BASE_AREAS) {
@@ -96,10 +97,10 @@ export function measurements(period: Period, rows: Interval[], steps: Step[], re
         kitchen.presenceMs += ms;
         const visit = extend(kitchen.visits, prior, at, ms > 0 ? present : [], () => ({
           fromAtMs: prior, toAtMs: at, ids: [], kind: 'short-visit' as const}));
-        if (length(visit) >= 30000) visit.kind = 'lingering';
+        if (length(visit) >= kitchenMs) visit.kind = 'lingering';
         else if (present.some(item => item.label?.activity === 'passing')) visit.kind = 'passing';
       }
-      const task = tasks(all, disputed);
+      const task = tasks(all, disputed.location || disputed.posture);
       if (task.conflict) cooking.conflictingMs += ms;
       const work = task.supported;
       const supported = work.concat(task.waits);
@@ -126,5 +127,5 @@ export function measurements(period: Period, rows: Interval[], steps: Step[], re
     ...(row.label ? {activity: activityOf(row as Label), uncertaintyMs: row.label.uncertaintyMs} : {})}));
   return {schema: 'activity-measures/1.0' as const, ...period, timeZone, revision, inputs, kitchen, places,
     cooking: {...cooking, status: cooking.elapsedMs > 0 ? 'supported' : cooking.unknownMs > 0 ? 'unknown' : 'excluded'},
-    pacing: pacing(period, steps, rows)};
+    pacing};
 }

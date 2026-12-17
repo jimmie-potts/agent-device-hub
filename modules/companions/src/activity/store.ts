@@ -5,7 +5,7 @@ import {choices, coverage, reference, validLabel} from './labels.js';
 import type {ActivityConfig, Coverage, LabeledInterval, LabelInput, LabelView, Purpose} from './contract.js';
 import {exact, fail, id, integer, object} from '../preferences/validation.js';
 import {AREAS, endings, type ActivityEdit, type ActivityDocument, type Interval, type Period, type Reference} from './contract.js';
-import {pathLimitMs, type Step} from './movement.js';
+import {kitchenMs, pacing, pathLimitMs, type Step, type Vacancies} from './movement.js';
 import {measurements} from './measures.js';
 import {algorithm, variants} from './filter.js';
 import {answer, clipped, compatible, currentContext, queryOf, validInstant, validPeriod, visits} from './query.js';
@@ -286,14 +286,28 @@ export class ActivityStore {
     }
     return {rows, attribution};
   }
-  measures(params: Readonly<Record<string, string>>, timeZone: string, singleOccupant = false) {
-    const {period} = queryOf(params, timeZone);
-    if (!period) fail('invalid-request');
-    // Classify visits and paths before clipping to the requested day. Exclude
-    // held-out labels in SQL, before deciding how far attribution can reach.
+  /** Both a live suggestion and a historical path must respect the
+   * latest committed vacancies, including edits to closed raw visits. */
+  vacancies(period: Period, zones: ReadonlySet<string>): Vacancies {
+    const result: Vacancies = new Map();
+    if (zones.size === 0) return result;
+    const rows = this.db.prepare(`SELECT * FROM activity_intervals
+      WHERE end_ms>? AND start_ms<? AND json_extract(record,'$.occupancy')='vacant'
+        AND json_extract(record,'$.location.zoneId') IN (SELECT value FROM json_each(?))
+      ORDER BY end_ms, start_ms LIMIT 4097`).all(period.fromAtMs, period.toAtMs, JSON.stringify([...zones]));
+    if (rows.length > 4096) fail('capacity');
+    for (const row of rows.map(decode).sort((a, b) => a.fromAtMs - b.fromAtMs)) {
+      const key = row.location.zoneId;
+      const gaps = result.get(key) ?? [];
+      const last = gaps.at(-1);
+      if (last && last.toAtMs >= row.fromAtMs) last.toAtMs = Math.max(last.toAtMs, row.toAtMs);
+      else gaps.push({fromAtMs: row.fromAtMs, toAtMs: row.toAtMs});
+      result.set(key, gaps);
+    }
+    return result;
+  }
+  #pacing(period: Period) {
     const window = {fromAtMs: Math.max(0, period.fromAtMs - pathLimitMs), toAtMs: period.toAtMs + pathLimitMs};
-    const evidence = this.#evidence(window, singleOccupant, 'daily');
-    const rows = currentContext(window, evidence.rows, singleOccupant);
     const steps: Step[] = this.db.prepare(`SELECT i.*, p.id AS previous FROM activity_intervals i
       LEFT JOIN activity_crossings c ON c.arrival=i.id
       LEFT JOIN activity_intervals p ON p.id=c.departure AND p.revision=c.departure_revision
@@ -302,7 +316,31 @@ export class ActivityStore {
       ORDER BY i.start_ms, i.id LIMIT 4097`).all(window.fromAtMs, window.toAtMs)
       .map(row => ({row: decode(row), ...(typeof row.previous === 'string' ? {previous: row.previous} : {})}));
     if (steps.length > 4096) fail('capacity');
-    return measurements(period, rows, steps, this.revision(), timeZone);
+    const zones = new Set(steps.map(({row}) => row.location.zoneId));
+    return pacing(period, steps, this.vacancies(window, zones));
+  }
+  measures(params: Readonly<Record<string, string>>, timeZone: string, singleOccupant = false) {
+    const {period} = queryOf(params, timeZone);
+    if (!period) fail('invalid-request');
+    // Only labels in the request can require extended attribution. An
+    // adjacent kitchen visit needs at most one dwell threshold per side.
+    const {rows} = this.#evidence(period, singleOccupant, 'daily');
+    const selected = rows.filter(row => row.toAtMs > period.fromAtMs && row.fromAtMs < period.toAtMs);
+    const kitchen = selected.filter(row => row.location.area === 'kitchen' && row.basis !== 'estimate' && row.occupancy === 'occupied');
+    const window = {...period};
+    if (kitchen.some(row => row.fromAtMs <= period.fromAtMs)) window.fromAtMs = Math.max(0, period.fromAtMs - kitchenMs);
+    if (kitchen.some(row => row.toAtMs >= period.toAtMs)) window.toAtMs += kitchenMs;
+    if (window.fromAtMs < period.fromAtMs || window.toAtMs > period.toAtMs) {
+      const adjacent = this.db.prepare(`SELECT * FROM activity_intervals
+        WHERE end_ms>? AND start_ms<? AND (end_ms<=? OR start_ms>=?)
+          AND json_extract(record,'$.label.purpose') IS NOT 'evaluation'
+          AND (json_extract(record,'$.location.area')='kitchen' OR json_extract(record,'$.association')='confirmed-owner')
+        ORDER BY end_ms, start_ms LIMIT 4097`).all(window.fromAtMs, window.toAtMs, period.fromAtMs, period.toAtMs);
+      if (adjacent.length > 4096) fail('capacity');
+      selected.push(...adjacent.map(decode));
+    }
+    const context = currentContext(window, selected, singleOccupant, rows);
+    return measurements(period, context, this.#pacing(period), this.revision(), timeZone);
   }
   document(params: Readonly<Record<string, string>>, timeZone: string, singleOccupant: boolean): ActivityDocument {
     const {mode, ...fields} = params;

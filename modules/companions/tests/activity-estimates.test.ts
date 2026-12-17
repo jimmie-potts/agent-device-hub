@@ -22,7 +22,8 @@ function setup(areas = config, options: {
 } = {}) {
   const db = new DatabaseSync(':memory:');
   const store = new ActivityStore(db), saved: Interval[] = [];
-  const estimates = new ZoneEstimates((row, previous) => {saved.push(row); store.save(row, previous);});
+  const estimates = new ZoneEstimates((row, previous) => {saved.push(row); store.save(row, previous);},
+    (period, zones) => store.vacancies(period, zones));
   let sequence = 0;
   let previous: PresenceObservation[] = [];
   const frame = (at: number, xs = [.6], calibration = 3, map = plan) => {
@@ -578,7 +579,7 @@ void test('an intermediate vacancy on a mapped report interrupts a point even be
 });
 
 function walk(options: {visits?: number; dwell?: number; interrupt?: number; conflict?: number;
-  projectionFirst?: number | 'always'; dropAt?: number; skew?: boolean; change?: number; overlap?: boolean; kitchen?: boolean; stations?: boolean; gap?: number; offset?: number} = {}) {
+  tail?: number; projectionFirst?: number | 'always'; dropAt?: number; skew?: boolean; change?: number; overlap?: boolean; kitchen?: boolean; stations?: boolean; gap?: number; offset?: number} = {}) {
   const map: ApartmentZonesRecord = {...plan, zones: [
     {id: 'left', roomId: 'studio', name: 'Left', start: [0, 0], end: [options.overlap === true ? 1.1 : 1, 1]},
     {id: 'right', roomId: 'studio', name: 'Right', start: [1, 0], end: [2, 1]}]};
@@ -604,7 +605,7 @@ function walk(options: {visits?: number; dwell?: number; interrupt?: number; con
     if (visit === options.interrupt) world.estimates.lost(at);
     if (visit === options.gap) at += 3000;
     const x = visit % 2 === 0 ? .5 : 1.5;
-    for (let second = 0; second <= (options.dwell ?? 7); second++) {
+    for (let second = 0; second <= (visit === 6 ? options.tail ?? options.dwell ?? 7 : options.dwell ?? 7); second++) {
       const xs = visit === options.conflict && second === 1 ? [x, 2 - x] : [x];
       world.frame(at, xs, visit >= (options.change ?? Infinity) ? 4 : 3, map);
       at += 1000;
@@ -728,18 +729,77 @@ void test('a second counter does not erase either kitchen continuity or an earli
 });
 
 void test('a raw vacancy correction breaks the whole path before clipping and rules out coverage at the correction', t => {
-  const {store, estimates, db, at} = walk();
-  t.after(() => db.close());
-  estimates.end('loss', at);
-  const step = store.document(read, 'UTC', false).intervals[3]; assert.ok(step);
+  const world = walk();
+  t.after(() => world.db.close());
+  world.estimates.end('loss', world.at);
+  const {store} = correctRaw(world, 3, 25000, 32000);
+  assert.equal(store.measures({day: read.day}, 'UTC').pacing.estimatedMs, 0);
+  assert.equal(store.measures({fromAtMs: '1000', toAtMs: '5000'}, 'UTC').pacing.estimatedMs, 0);
+  const {pacing} = store.measures({fromAtMs: '25000', toAtMs: '32000'}, 'UTC');
+  assert.equal(pacing.coveredMs, 0);
+  assert.equal(pacing.unknownMs, 7000);
+});
+
+function correctRaw(world: ReturnType<typeof walk>, stepIndex: number, fromAtMs: number, toAtMs: number) {
+  const {db, store, estimates, at} = world;
+  const step = store.document({mode: 'filtered', fromAtMs: '0', toAtMs: String(at)}, 'UTC', false).intervals[stepIndex]; assert.ok(step);
   const {filter: _filter, ...evidence} = step.evidence;
   store.save({...step, evidence: {...evidence, algorithm: 'reported'}, basis: 'point', revision: 0,
     id: 'raw-step', continuityId: 'raw-step'});
-  store.edit({action: 'correct', id: 'raw-step', expectedRevision: store.revision(), replacement: {fromAtMs: step.fromAtMs,
-    toAtMs: step.toAtMs, posture: 'unknown', association: 'anonymous', occupancy: 'vacant'}}, at);
-  assert.equal(store.measures({day: read.day}, 'UTC').pacing.estimatedMs, 0);
-  assert.equal(store.measures({fromAtMs: '1000', toAtMs: '5000'}, 'UTC').pacing.estimatedMs, 0);
-  const {pacing} = store.measures({fromAtMs: String(step.fromAtMs), toAtMs: String(step.toAtMs)}, 'UTC');
-  assert.equal(pacing.coveredMs, 0);
-  assert.equal(pacing.unknownMs, 7000);
+  store.edit({action: 'correct', id: 'raw-step', expectedRevision: store.revision(), replacement: {
+    fromAtMs, toAtMs, posture: 'unknown', association: 'anonymous', occupancy: 'vacant'}}, at);
+  estimates.edited('raw-step', at);
+  return {db, store};
+}
+
+void test('a late correction cannot erase earlier pacing or credit the corrected part of a long final step', t => {
+  const world = walk({tail: 251});
+  t.after(() => world.db.close());
+  world.estimates.end('loss', world.at);
+  const {store} = correctRaw(world, 6, 260000, 270000);
+  const range = (from: number, to: number) =>
+    store.measures({fromAtMs: String(from), toAtMs: String(to)}, 'UTC').pacing;
+  for (const to of [51000, 80000, 80001, 300000]) assert.equal(range(1000, to).estimatedMs, 50000);
+  assert.equal(range(1000, 5000).estimatedMs, 4000);
+  assert.equal(range(1000, 300000).coveredMs, 289000);
+  assert.equal(range(260000, 270000).coveredMs, 0);
+  assert.equal(range(270000, 300000).coveredMs, 30000);
+});
+
+void test('a corrected gap breaks links and every turn still needs two continuous seconds', () => {
+  for (const [index, from, to, expected] of [[3, 28000, 29000, 0], [6, 50999, 51500, 0],
+    [6, 51000, 51500, 50000], [0, 3000, 4000, 47000]] as const) {
+    const world = walk();
+    world.estimates.end('loss', world.at);
+    const {db, store} = correctRaw(world, index, from, to);
+    assert.equal(store.measures({day: read.day}, 'UTC').pacing.estimatedMs, expected, String(from));
+    db.close();
+  }
+});
+
+void test('an edited raw vacancy ends only a kitchen suggestion that relies on it', () => {
+  for (const affected of [true, false]) {
+    const world = walk({kitchen: true, stations: true});
+    const {estimates, at} = world;
+    assert.ok(estimates.kitchenOpportunity(at));
+    correctRaw(world, affected ? 5 : 4, 41000, 48000);
+    assert.equal(estimates.kitchenOpportunity(at) === undefined, affected);
+    world.db.close();
+  }
+});
+
+void test('daily pacing and coverage remain additive across a later correction after midnight', t => {
+  const day = 86400000;
+  const world = walk({offset: day - 55000, tail: 249});
+  t.after(() => world.db.close());
+  world.estimates.end('loss', world.at);
+  const {store} = correctRaw(world, 6, day + 204000, day + 214000);
+  const first = store.measures({day: '1970-01-01'}, 'UTC').pacing;
+  const second = store.measures({day: '1970-01-02'}, 'UTC').pacing;
+  const together = store.measures({fromDay: '1970-01-01', untilDay: '1970-01-03'}, 'UTC').pacing;
+  assert.equal(first.estimatedMs, 50000);
+  assert.equal(second.estimatedMs, 0);
+  assert.equal(together.estimatedMs, first.estimatedMs + second.estimatedMs);
+  assert.equal(together.coveredMs, first.coveredMs + second.coveredMs);
+  assert.equal(together.unknownMs, first.unknownMs + second.unknownMs);
 });

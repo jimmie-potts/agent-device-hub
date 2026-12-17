@@ -180,9 +180,7 @@ void test('incompatible observations for one owner suppress personal work but al
   assert.equal(answer().cooking.ownerActiveMs, 10 * minute);
 });
 
-void test('a held-out label cannot expand a daily read into unrelated history', t => {
-  const {store, add} = setup(t);
-  add('independent', 'visiting', 0, 1441, {purpose: 'evaluation', association: 'one-human'});
+function earlierReports(store: ActivityStore) {
   const original = store.document({day: '1970-01-01'}, 'UTC', false).intervals[0];
   assert.ok(original);
   const {label: _removed, ...sample} = original;
@@ -193,5 +191,45 @@ void test('a held-out label cannot expand a daily read into unrelated history', 
         sources: [{sensorId: 'west', channel: 'target-1', mappingRevision: 1, calibrationRevision: 1,
           firstReceivedAtMs: i, receivedAtMs: i, firstRevision: 1, revision: 1}]}});
   }
+}
+
+void test('a held-out label cannot expand a daily read into unrelated history', t => {
+  const {store, add} = setup(t);
+  add('independent', 'visiting', 0, 1441, {purpose: 'evaluation', association: 'one-human'});
+  earlierReports(store);
   assert.deepEqual(store.measures({day: '1970-01-02'}, 'UTC', true).inputs, []);
+});
+
+void test('a posture disagreement cannot erase an agreed location or supply sitting time', t => {
+  const {add, answer, store} = setup(t);
+  add('a', 'stationary', 0, 10, {posture: 'sitting'});
+  add('b', 'stationary', 0, 10, {posture: 'standing'});
+  assert.equal(answer().kitchen.presenceMs, 10 * minute);
+  assert.equal(answer().kitchen.unknownMs, 50 * minute);
+  const areas = [{area: 'desk' as const, zoneId: 'counter', reports: []}];
+  for (const posture of ['sitting', 'standing'] as const) {
+    store.label({...label, purpose: 'calibration', id: posture, activity: 'stationary', association: 'confirmed-owner',
+      fromAtMs: 20 * minute, toAtMs: 30 * minute, posture}, 60 * minute, {singleOccupant: false, areas}, map);
+  }
+  const {desk} = answer().places;
+  assert.equal(desk.presenceMs, 10 * minute);
+  assert.equal(desk.unknownMs, 50 * minute);
+  assert.equal(desk.ownerSittingMs, 0);
+});
+
+void test('work at a desk yesterday does not use today’s attribution or concurrency budget', t => {
+  const {store} = setup(t);
+  const areas = [{area: 'desk' as const, zoneId: 'counter', reports: []}];
+  const example = {...label, purpose: 'calibration' as const, activity: 'stationary' as const, association: 'one-human' as const,
+    fromAtMs: 0, toAtMs: 1439 * minute};
+  const yesterday = {singleOccupant: true, areas};
+  store.label(example, 1440 * minute, yesterday, map);
+  earlierReports(store);
+  assert.equal(store.measures({day: '1970-01-02'}, 'UTC', true).inputs.length, 0);
+  for (let i = 0; i < 65; i++) store.label({...example, fromAtMs: 1438 * minute,
+    id: 'late-' + String(i)}, 1440 * minute, yesterday, map);
+  for (const single of [true, false]) {
+    assert.equal(store.measures({day: '1970-01-02'}, 'UTC', single).inputs.length, 0);
+    assert.equal(store.measures({fromAtMs: '86400000', toAtMs: '86400001'}, 'UTC', single).inputs.length, 0);
+  }
 });

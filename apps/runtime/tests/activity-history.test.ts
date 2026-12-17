@@ -489,8 +489,9 @@ it('one simulated Pro delivers three return trips through the runtime and a priv
   assert.ok(!JSON.stringify(logs).includes(path.ids[3]));
 });
 
-it('the public kitchen suggestion and path cannot start a turn, grant permission or assert posture', async context => {
-  const {companions, device, report, advance, runtime, start} = await apartment(context, false, true, true);
+async function kitchenWalk(context: Parameters<Parameters<typeof it>[1]>[0]) {
+  const home = await apartment(context, false, true, true);
+  const {companions, device, report, advance} = home;
   device.act({device: 'presence-pro', action: 'report', id: 'presence-b', key: 4, value: false});
   await advance(500);
   const state = () => structuredClone([companions.inspect(), companions.inspectAssistant(), companions.inspectSpeech()]);
@@ -501,6 +502,31 @@ it('the public kitchen suggestion and path cannot start a turn, grant permission
       await advance(1000);
     }
   }
+  return {...home, state, baseline};
+}
+
+it('an operator vacancy correction withdraws a current kitchen suggestion and the disputed pacing path', async context => {
+  const {companions, change, start, query, route, runtime} = await kitchenWalk(context);
+  const hint = companions.kitchenOpportunity();
+  assert.ok(hint);
+  route.searchParams.set('toAtMs', String(start + 60000));
+  const raw = (await query()).intervals.find(row => row.occupancy === 'occupied' &&
+    row.fromAtMs >= start + 40000 && row.toAtMs <= start + 50000 && row.basis === 'point');
+  assert.ok(raw);
+  const input = {action: 'correct', id: raw.id, expectedRevision: raw.revision,
+    replacement: {fromAtMs: raw.fromAtMs, toAtMs: raw.toAtMs, occupancy: 'vacant', association: 'anonymous', posture: 'unknown'}};
+  assert.equal((await change(reader.token, 'deny-kitchen-vacancy', input)).status, 403);
+  assert.deepEqual(companions.kitchenOpportunity(), hint);
+  assert.equal((await change(operator.token, 'correct-kitchen-vacancy', input)).status, 200);
+  assert.equal(companions.kitchenOpportunity(), undefined);
+  const measures = new URL('/modules/companions/content/activity-measures' + route.search, runtime.url);
+  const response = await fetch(measures, {headers: {authorization: 'Bearer ' + reader.token}});
+  assert.equal(response.status, 200);
+  assert.equal((await response.json() as ActivityMeasures).pacing.estimatedMs, 0);
+});
+
+it('the public kitchen suggestion and path cannot start a turn, grant permission or assert posture', async context => {
+  const {companions, advance, runtime, start, state, baseline} = await kitchenWalk(context);
   const hint = companions.kitchenOpportunity();
   assert.equal(hint?.reason, 'kitchen-work-area-change');
   assert.deepEqual(companions.kitchenOpportunity(), hint);

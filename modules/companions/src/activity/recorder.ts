@@ -24,7 +24,8 @@ export class ActivityRecorder {
   readonly #zones: OwnerCopy<ApartmentZonesRecord>;
   readonly #presence: OwnerCopy<PresenceObservation>;
   readonly #loss: DiagnosticEpisodes;
-  readonly estimates = new ZoneEstimates((row, previous) => this.#write(row, previous));
+  readonly estimates = new ZoneEstimates((row, previous) => this.#write(row, previous),
+    (period, zones) => this.store.vacancies(period, zones));
   #signals: Subscription | undefined;
   readonly #open = new Map<string, Open>();
   #window: ObservationWindow | undefined;

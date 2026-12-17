@@ -4,8 +4,12 @@ import {variants} from './filter.js';
 import {compatible} from './query.js';
 
 export const pathLimitMs = 180000;
-const minDurationMs = 45000, dwellMs = 2000, turns = 7, kitchenMs = 30000;
-export type Crossing = {previous: string; kitchen?: {id: string; fromAtMs: number; members: Set<string>; initial: WorkArea | undefined; changed: boolean; invalidated: boolean}};
+export const kitchenMs = 30000;
+const minDurationMs = 45000, dwellMs = 2000, turns = 7;
+type Stop = Period & {zoneId: string};
+export type Vacancies = Map<string, Period[]>;
+export type ReadVacancies = (period: Period, zones: ReadonlySet<string>) => Vacancies;
+export type Crossing = {previous: string; kitchen?: {id: string; fromAtMs: number; members: Map<string, Stop>; initial: WorkArea | undefined; changed: boolean; invalidated: boolean}};
 type Sample = {id: string; pointAt: number; key: string; primary: string; point?: {x: number; z: number};
   support: {workArea?: WorkArea; location: Interval['location']; evidence: Interval['evidence']}; crossing?: Crossing};
 type Visit = Period & {first: Sample; last: Sample};
@@ -30,19 +34,24 @@ export function crossing(before: Visit, after: Visit, left: NamedFloorZone, righ
   const previous = before.first.id;
   if (a.support.location.area !== 'kitchen' || b.support.location.area !== 'kitchen') return {previous};
   const kitchen = before.first.crossing?.kitchen ??
-    {id: previous, fromAtMs: before.fromAtMs, members: new Set<string>(), initial: a.support.workArea, invalidated: false, changed: false};
+    {id: previous, fromAtMs: before.fromAtMs, members: new Map<string, Stop>(), initial: a.support.workArea, invalidated: false, changed: false};
   kitchen.initial ??= b.support.workArea;
   if (b.support.workArea !== undefined && kitchen.initial !== b.support.workArea) kitchen.changed = true;
   if (kitchen.members.size >= 64) kitchen.invalidated = true;
-  else kitchen.members.add(previous);
+  else kitchen.members.set(previous, {zoneId: left.id, fromAtMs: before.fromAtMs, toAtMs: before.toAtMs});
   return {previous, kitchen};
 }
 
-export function opportunity(visit: Visit, now: number) {
+export function opportunity(visit: Visit, now: number, readVacancies: ReadVacancies) {
   const entered = visit.first.crossing?.kitchen;
   const expiresAtMs = Math.min(visit.toAtMs + variants.robust.maxGapMs, visit.fromAtMs + kitchenMs);
   if (entered?.changed !== true || entered.invalidated || visit.toAtMs - entered.fromAtMs < kitchenMs || visit.toAtMs - visit.fromAtMs < dwellMs ||
     now < visit.toAtMs || now >= expiresAtMs) return;
+  const stops = [...entered.members.values(), {zoneId: visit.last.support.location.zoneId,
+    fromAtMs: visit.fromAtMs, toAtMs: visit.toAtMs}];
+  const gaps = readVacancies({fromAtMs: entered.fromAtMs, toAtMs: visit.toAtMs}, new Set(stops.map(stop => stop.zoneId)));
+  if (stops.some(stop => gaps.get(stop.zoneId)?.some(gap =>
+    gap.toAtMs > stop.fromAtMs && gap.fromAtMs < stop.toAtMs) === true)) return;
   return {reason: 'kitchen-work-area-change' as const, visitId: entered.id, fromAtMs: entered.fromAtMs,
     observedAtMs: visit.toAtMs, expiresAtMs};
 }
@@ -64,26 +73,35 @@ function union(period: Period, spans: Period[]): number {
   return total;
 }
 
-export function pacing(period: Period, steps: Step[], context: Interval[]): ActivityMeasures['pacing'] {
-  const coverage: Period[] = [];
-  const vacancies = new Map<string, Period[]>();
-  for (const row of context) if (row.occupancy === 'vacant') {
-    const key = row.location.zoneId;
-    const breaks = vacancies.get(key) ?? [];
-    const last = breaks.at(-1);
-    if (last && last.toAtMs >= row.fromAtMs) last.toAtMs = Math.max(last.toAtMs, row.toAtMs);
-    else breaks.push({fromAtMs: row.fromAtMs, toAtMs: row.toAtMs});
-    vacancies.set(key, breaks);
+
+/** A correction breaks a visit only at its actual bounds. An incoming link
+ * belongs to the first fragment and an outgoing link to the last one. */
+function* supportedSteps(steps: Step[], vacancies: Vacancies) {
+  for (const {row, previous} of steps) {
+    if (!qualified(row)) continue;
+    let fromAtMs = row.fromAtMs;
+    function fragment(toAtMs: number) {
+      const part = {...row, fromAtMs, toAtMs};
+      const step: Step = {row: part};
+      if (fromAtMs === row.fromAtMs && previous !== undefined) step.previous = previous;
+      return {step, outgoing: toAtMs === row.toAtMs};
+    }
+    for (const gap of vacancies.get(row.location.zoneId) ?? []) {
+      if (gap.fromAtMs >= row.toAtMs) break;
+      if (gap.toAtMs <= fromAtMs) continue;
+      if (gap.fromAtMs - fromAtMs >= dwellMs) yield fragment(gap.fromAtMs);
+      fromAtMs = gap.toAtMs;
+    }
+    if (row.toAtMs - fromAtMs >= dwellMs) yield fragment(row.toAtMs);
   }
+}
+
+export function pacing(period: Period, steps: Step[], vacancies: Vacancies): ActivityMeasures['pacing'] {
+  const coverage: Period[] = [];
   const known = new Map<string, Step>();
   const paths: Path[] = [];
-  for (const step of steps) {
+  for (const {step, outgoing} of supportedSteps(steps, vacancies)) {
     const {row} = step;
-    if (!qualified(row)) continue;
-    // A corrected vacancy anywhere in the supporting step invalidates
-    // both adjacent links, including the part outside this day's view.
-    const gaps = vacancies.get(row.location.zoneId);
-    if (gaps?.some(gap => gap.toAtMs > row.fromAtMs && gap.fromAtMs < row.toAtMs) === true) continue;
     const chain = [row];
     let cursor = step;
     while (chain.length < turns && cursor.previous !== undefined) {
@@ -96,7 +114,7 @@ export function pacing(period: Period, steps: Step[], context: Interval[]): Acti
     }
     const departure = chain.at(-2);
     coverage.push({fromAtMs: departure?.toAtMs ?? row.fromAtMs, toAtMs: row.toAtMs});
-    known.set(row.id, step);
+    if (outgoing) known.set(row.id, step);
     const first = chain[0], second = chain[1];
     if (!first || !second || chain.length !== turns || first.location.zoneId === second.location.zoneId ||
       chain.some((item, index) => item.location.zoneId !== (index % 2 === 1 ? second : first).location.zoneId)) continue;

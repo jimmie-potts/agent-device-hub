@@ -159,7 +159,10 @@ export use the same local result. The `activity-measures/1.0` response
 links visits, sessions and paths to current interval IDs and revisions.
 Paths may use up to three minutes either side of the requested period
 to verify a return across midnight. Only the requested portion counts.
-Corrections and deletions invalidate affected paths. Older visits
+A vacancy correction splits a visit at the corrected times. Each
+remaining turn still needs two continuous seconds. A later vacancy
+leaves an earlier completed path intact. Corrections that break a
+kitchen suggestion withdraw it on the next read. Older visits
 without a saved crossing cannot establish a return trip.
 
 Optionally assign a kitchen zone one `workArea` of `preparation`, `sink`,

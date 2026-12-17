@@ -36,7 +36,10 @@ export class ActivityHistory {
   }
   kitchenOpportunity() {
     if (this.#closed || this.context.signal.aborted || this.#recorder?.failed() === true) return;
-    return this.#recorder?.estimates.kitchenOpportunity(this.context.clock.now());
+    // A suggestion requires positive evidence. Withhold it when the
+    // current corrections cannot be checked.
+    try {return this.#recorder?.estimates.kitchenOpportunity(this.context.clock.now());}
+    catch {return undefined;}
   }
   candidate(zoneId: string): string | undefined {
     if (this.#closed || this.context.signal.aborted) return;
