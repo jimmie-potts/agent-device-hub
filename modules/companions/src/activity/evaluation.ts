@@ -4,7 +4,7 @@ import {groups, reduced, resolutionMs, slices, sourceGroups, type Example, type 
 
 export type {Example} from './features.js';
 export const settings = {model: 'bernoulli-v1', detail: 'continuous-second-change-v3', split: 'local-day-and-visit-v2', features: groups, resolutionMs,
-  omissions: 'refit-sources-v1', singlePro: 'first-sensor-id',
+  omissions: 'refit-sources-v1', singlePro: 'first-calibration-sensor-id',
   smoothing: 1, prior: 'equal', threshold: .5, tie: 'unknown', score: 'episode-v2'} as const;
 type Outcome = 'stationary' | 'sitting';
 type Trial = {positive: boolean; purpose: Purpose; parts: Slice[]};
@@ -127,7 +127,7 @@ function assess(area: Area, outcome: Outcome, trials: Trial[], reducedTrials: Ma
 }
 
 export function evaluate(examples: Example[], signals: SignalBatch[]): Result[] {
-  const firstPro = examples.flatMap(example => example.rows.filter(row => row.basis !== 'estimate')
+  const firstPro = examples.filter(example => example.label.label.purpose === 'calibration').flatMap(example => example.rows.filter(row => row.basis !== 'estimate')
     .flatMap(row => row.evidence.sources.map(source => source.sensorId))).sort()[0];
   const prepared = examples.map(example => ({label: example.label, parts: slices(example, signals),
     omissions: sourceGroups.map(group => ({group, parts: slices(reduced(example, group, firstPro), signals)}))}));

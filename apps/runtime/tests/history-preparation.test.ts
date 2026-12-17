@@ -151,6 +151,8 @@ void it('conflicting receipt table, trigger and index names cannot hide a second
   for (const conflict of [
     'CREATE TRIGGER core_history_signal_receipts BEFORE INSERT ON core_history_signal_receipts BEGIN SELECT RAISE(IGNORE); END',
     'CREATE TABLE core_history_index_signals (id INTEGER)',
+    'CREATE UNIQUE INDEX synthetic_unique ON core_history_signal_receipts(seq)',
+    'CREATE UNIQUE INDEX synthetic_unique ON core_history_signal_receipts(received_ms)',
     'CREATE TRIGGER CORE_HISTORY_TIME BEFORE INSERT ON core_history BEGIN SELECT RAISE(IGNORE); END',
     'CREATE TRIGGER suppress_receipt BEFORE INSERT ON core_history_signal_receipts BEGIN SELECT RAISE(IGNORE); END',
   ]) {

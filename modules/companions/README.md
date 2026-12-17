@@ -286,6 +286,10 @@ time zone. Save the JSON privately if you want to compare runs.
    `evidence=<evidence>` from that report instead. This checks the
    independent inputs and visual observations while allowing rule changes.
    Compare the versioned settings, scores and coverage side by side.
+   `methods.rules` and `methods.parameters` describe the saved estimates
+   that were scored. Both are null when the selection has no saved
+   estimates. `methods.working` describes the current filter. A selection
+   that mixes saved filter versions returns a revision conflict.
    A changed input invalidates its old digest. Rerun after corrections.
 
 The `activity-comparison/1.0` response covers couch, desk and floor.
@@ -317,8 +321,10 @@ is waiting. Unknown posture supplies neither posture class.
   Each entry in `without` scores the candidate with that feature removed.
   For point, stock and second-Pro comparisons, the service rebuilds the
   evidence windows and refits the model using only the remaining sources.
-  The one-Pro run keeps the first sensor ID in lexical order throughout,
-  even in windows when only the other Pro reported.
+  The one-Pro run keeps the first sensor ID in lexical order from
+  calibration, even in windows when only the other Pro reported.
+  A change in the omitted sensor alone cannot split a continuous pair
+  of readings from the retained sensor.
   Removing visual support disables posture scoring. The model cannot
   substitute stillness for a camera observation.
 - `falsePositives` counts positive runs in negative windows. `missed`

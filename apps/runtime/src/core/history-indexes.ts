@@ -43,6 +43,8 @@ export function missingHistoryIndexes(db: DatabaseSync): string[] {
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name='core_history_signal_receipts' COLLATE NOCASE LIMIT 1").get()) {
     throw new HistoryPreparationRequired();
   }
+  if (table && db.prepare(`SELECT 1 FROM pragma_index_list('core_history_signal_receipts')
+      WHERE "unique" = 1 AND origin <> 'pk' LIMIT 1`).get()) throw new HistoryPreparationRequired();
   if (table === undefined && trigger === undefined) missing.push(prepareReceipts);
   else if (table?.type !== 'table' || table.tbl_name !== 'core_history_signal_receipts' || table.sql !== receiptTable || trigger?.type !== 'trigger' ||
     trigger.tbl_name !== 'core_history' || trigger.sql !== receiptTrigger) throw new HistoryPreparationRequired();
@@ -59,5 +61,5 @@ export function initializeHistoryIndexes(db: DatabaseSync): void {
   if (missing.length === 0) return;
   if (db.prepare('SELECT 1 FROM core_history LIMIT 1').get()) throw new HistoryPreparationRequired();
   for (const sql of missing) db.exec(sql);
-  if (missingHistoryIndexes(db).length) throw new HistoryPreparationRequired();
+  if (missingHistoryIndexes(db).length !== 0) throw new HistoryPreparationRequired();
 }

@@ -5,10 +5,11 @@ import {PRESENCE_SOURCE, SIGNAL_TYPE} from '@jimmie-potts/event-contracts/v2/pre
  * clock boundaries. Keep one key per distinct receipt, never a second payload. */
 export const receiptTable = 'CREATE TABLE core_history_signal_receipts (received_ms INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(received_ms,seq)) STRICT, WITHOUT ROWID';
 const filter = (row: string) => `${row}.source='${PRESENCE_SOURCE}' AND ${row}.kind='occurrence' AND ${row}.type='${SIGNAL_TYPE}'`;
-const insert = (row: 'NEW' | 'h') => `INSERT OR IGNORE INTO core_history_signal_receipts(received_ms,seq)
+const insert = (row: 'NEW' | 'h') => `INSERT INTO core_history_signal_receipts(received_ms,seq)
   SELECT json_extract(item.value, '$.receivedAtMs'), ${row}.seq
   FROM ${row === 'h' ? 'core_history AS h CROSS JOIN ' : ''}json_each(${row}.record, '$.data.readings') AS item
-  WHERE ${row === 'h' ? filter(row) + ' AND ' : ''}item.type='object' AND json_type(item.value, '$.receivedAtMs')='integer'`;
+  WHERE ${row === 'h' ? filter(row) + ' AND ' : ''}item.type='object' AND json_type(item.value, '$.receivedAtMs')='integer'
+  ON CONFLICT(received_ms,seq) DO NOTHING`;
 export const receiptTrigger = `CREATE TRIGGER core_history_index_signals AFTER INSERT ON core_history
   WHEN ${filter('NEW')} BEGIN ${insert('NEW')}; END`;
 export function signalBatchCount(db: DatabaseSync): number {

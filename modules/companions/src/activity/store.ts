@@ -147,9 +147,20 @@ export class ActivityStore {
     if (rows.length > 4096) fail('capacity');
     return rows.map(decode);
   }
-  comparisonEvidence(period: Period): Interval[] {
-    return this.#overlapping(period).filter(row => oneOf(row.basis, ['point', 'stock-zone', 'combined']))
-      .concat(this.#overlapping(period, true).filter(row => row.basis === 'estimate' && row.evidence.filter !== undefined));
+  /** One index walk for all selected references. Check bounds before decoding
+   * a record, including a continuous visit spanning the entire selection. */
+  comparisonEvidence(windows: readonly Period[]): Interval[] {
+    if (windows.length === 0) return [];
+    if (windows.length > 64) fail('capacity');
+    const from = Math.min(...windows.map(window => window.fromAtMs));
+    const to = Math.max(...windows.map(window => window.toAtMs));
+    const overlap = windows.map(() => '(end_ms>? AND start_ms<?)').join(' OR ');
+    const rows = this.db.prepare(`SELECT * FROM activity_intervals INDEXED BY activity_bounds
+      WHERE end_ms>? AND start_ms<? AND (${overlap}) ORDER BY end_ms, start_ms LIMIT 4097`)
+      .all(from, to, ...windows.flatMap(window => [window.fromAtMs, window.toAtMs]));
+    if (rows.length > 4096) fail('capacity');
+    return rows.map(decode).filter(row => oneOf(row.basis, ['point', 'stock-zone', 'combined']) ||
+      row.basis === 'estimate' && row.evidence.filter !== undefined);
   }
   labels(params: Readonly<Record<string, string>>, nowMs: number, timeZone: string,
     config?: ActivityConfig, map?: ApartmentZonesRecord): LabelView | Coverage {

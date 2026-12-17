@@ -15,14 +15,27 @@ type SourceGroup = typeof sourceGroups[number];
  * Keep one fixed Pro across every example, including times when only its peer reports. */
 export function reduced(example: Example, group: SourceGroup, firstPro: string | undefined): Example {
   const rows: Interval[] = [];
-  for (const row of example.rows) {
+  const last = new Map<string, Interval>();
+  for (const row of [...example.rows].sort((a, b) => a.fromAtMs - b.fromAtMs)) {
     if (row.basis === 'estimate') {
       if (row.evidence.visual) rows.push(row);
       continue;
     }
     const sources = row.evidence.sources.filter(source => group === 'secondPro' ? source.sensorId === firstPro :
       !source.channel.startsWith(group === 'point' ? 'target-' : 'zone-'));
-    if (sources.length) rows.push({...row, evidence: {...row.evidence, sources}});
+    if (sources.length === 0) continue;
+    // Removing a peer can turn a change in support into a continuous band.
+    // Never join across a true gap, different track, mapping or visit.
+    const identity = sources.map(source => JSON.stringify([source.sensorId, source.channel,
+      source.mappingRevision, source.calibrationRevision])).sort();
+    const key = JSON.stringify([row.continuityId, row.occupancy, row.evidence.ambiguousTargets, identity]);
+    const prior = last.get(key);
+    if (prior && prior.toAtMs === row.fromAtMs) prior.toAtMs = row.toAtMs;
+    else {
+      const selected = {...row, evidence: {...row.evidence, sources}};
+      rows.push(selected);
+      last.set(key, selected);
+    }
   }
   return {label: example.label, rows};
 }

@@ -350,7 +350,7 @@ void test('a standing visitor supplies posture alone and the same cue survives a
     assert.ok(store.save({...parent, id: 'posture-' + id, fromAtMs: cue.sampledAtMs, toAtMs: b + 2000,
       recordedAtMs: b + (id === 'before' ? 2100 : 2200), posture, association: 'one-human',
       evidence: {...parent.evidence, visual: cue, filter: {...filter, reason: 'posture'}}}));
-    return run(evidence ? {...query, evidence} : query);
+    return run(evidence !== undefined ? {...query, evidence} : query);
   }
   const before = await replay('before', 'standing');
   assert.deepEqual(before.results.find(row => row.outcome === 'stationary')?.evaluation, {on: 0, off: 0});
@@ -362,7 +362,7 @@ void test('a standing visitor supplies posture alone and the same cue survives a
 });
 
 void test('a prior rule version stays readable when the working thresholds change', async t => {
-  const {store, add, run} = setup(t);
+  const {add, run} = setup(t);
   add(example(b, true), 3000, 2500);
   const before = await run();
   const old = variants.robust;
@@ -371,6 +371,8 @@ void test('a prior rule version stays readable when the working thresholds chang
     const after = await run({...query, evidence: before.evidence});
     assert.notEqual(before.fingerprint, after.fingerprint);
     assert.deepEqual(before.results[0]?.rules, after.results[0]?.rules);
+    assert.deepEqual(after.methods.parameters, old);
+    assert.deepEqual(Reflect.get(after.methods, 'working'), {algorithm, parameters: variants.robust});
   } finally {variants.robust = old;}
 });
 
@@ -416,4 +418,53 @@ void test('declining part of a rule-covered negative is not an improvement with 
   assert.equal(result.learned.coveredMs, 5000);
   assert.equal(result.rules.coveredMs, 4000);
   assert.equal(result.decision, 'no-improvement');
+});
+
+void test('an omitted Pro cannot split a retained distance pair, but real gaps and track changes still can', async t => {
+  for (const mode of ['continuous', 'gap', 'slot', 'session', 'revision']) {
+    const {add, store, batches, run} = setup(t);
+    for (const start of [a, a + 5000, b, b + 5000]) {
+      add({...example(start, start % day === 0), toAtMs: start + 1000}, 0);
+      const first = visit('visit-' + String(start), start, start + 200);
+      store.save(first);
+      const both = visit('both-' + String(start), start + (mode === 'gap' ? 201 : 200), start + 1000);
+      if (mode !== 'session') both.continuityId = first.continuityId;
+      both.basis = 'combined';
+      const source = both.evidence.sources[0]; assert.ok(source);
+      if (mode === 'slot') source.channel = 'target-2';
+      if (mode === 'revision') source.mappingRevision++;
+      both.evidence.sources.push({...source, sensorId: 'west', channel: 'zone-hall'});
+      store.save(both);
+      batches.push({sensorId: 'east', runId, sequence: batches.length + 1, connection: 1, mappingRevision: 1,
+        calibrationRevision: {status: 'known', value: 2}, event: 'readings', receivedAtMs: start + 100, dropped: 0,
+        configured: ['target-1-distance'], readings: [100, 900].map(offset => ({channel: 'target-1-distance',
+          receivedAtMs: start + offset, possiblyCached: false, status: 'reported', unit: 'mm',
+          value: start % day === 0 ? 500 : offset}))});
+    }
+    const row = (await run()).results[0]; assert.ok(row);
+    for (const group of ['stock', 'secondPro'] as const) {
+      assert.equal(row.without[group].coveredMs, mode === 'continuous' ? 2000 : 0, mode + '/' + group);
+    }
+  }
+});
+
+void test('a held-out posture label cannot select the training sensor for a stationary run', async t => {
+  const {add, run, store} = setup(t);
+  for (const start of [a, a + 5000, b, b + 5000]) add(example(start, start % day === 0));
+  const before = await run();
+  const extra = visit('other', b + 10000, b + 13000);
+  for (const source of extra.evidence.sources) source.sensorId = 'alpha';
+  store.save(extra);
+  add({...example(b + 10000, false), activity: 'waiting'}, 0);
+  assert.deepEqual((await run()).results[0]?.without.secondPro, before.results[0]?.without.secondPro);
+});
+
+void test('all reference windows share one bounded lookup including evidence spanning a window', async t => {
+  const {add, store, run} = setup(t);
+  for (let i = 0; i < 64; i++) add(example(b + 5000 * i, true), 0);
+  store.save(visit('spanning', b - 5000, b + 400000));
+  const reads = t.mock.method(store, 'comparisonEvidence');
+  const report = await run();
+  assert.equal(report.results[0]?.raw.coveredMs, 64 * 3000);
+  assert.equal(reads.mock.callCount(), 1);
 });

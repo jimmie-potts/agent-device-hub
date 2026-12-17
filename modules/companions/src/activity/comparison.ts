@@ -4,7 +4,7 @@ import type {SignalBatch} from '@jimmie-potts/event-contracts/v2/presence-data';
 import {localDate} from '../local-day.js';
 import {fail} from '../preferences/validation.js';
 import {queryOf} from './query.js';
-import {algorithm, variants} from './filter.js';
+import {algorithm, variants, savedFilters} from './filter.js';
 import type {Interval, LabeledInterval, Period, Purpose} from './contract.js';
 import type {ActivityStore} from './store.js';
 import {evaluate, settings, type Example} from './evaluation.js';
@@ -32,14 +32,18 @@ function inputs(store: ActivityStore, period: Period, zone: string) {
     split.set(key, purpose);
   };
   let duration = 0, count = 0, priorEnd = 0;
-  for (const label of store.comparisonLabels(period)) {
+  const labels = store.comparisonLabels(period);
+  const windows = labels.map(label => ({fromAtMs: Math.max(period.fromAtMs, label.fromAtMs),
+    toAtMs: Math.min(period.toAtMs, label.toAtMs)}));
+  const evidence = store.comparisonEvidence(windows);
+  for (const label of labels) {
     const {fromAtMs, toAtMs, label: {purpose}} = label;
     // Partial references still reserve every selected day they touch.
     const overlap = {fromAtMs: Math.max(period.fromAtMs, fromAtMs), toAtMs: Math.min(period.toAtMs, toAtMs)};
     const firstDay = Date.parse(localDate(overlap.fromAtMs, zone));
     const lastDay = Date.parse(localDate(overlap.toAtMs - 1, zone));
     for (let day = firstDay; day <= lastDay; day += 86400000) assign('day/' + String(day), purpose);
-    const rows = store.comparisonEvidence(overlap).filter(row => contributes(row, label));
+    const rows = evidence.filter(row => row.fromAtMs < overlap.toAtMs && row.toAtMs > overlap.fromAtMs && contributes(row, label));
     count += rows.length;
     if (count > 4096) fail('capacity');
     for (const row of rows) if (row.occupancy === 'occupied') {
@@ -83,7 +87,7 @@ function observationsOf({label, rows}: Example) {
   const raw = rows.filter(row => row.basis !== 'estimate');
   // A filter checkpoint may rewrite its row ID, revision, source links or end reason.
   // Only the qualified cue and its actual observation window are model inputs.
-  const visual = rows.filter(row => row.basis === 'estimate' && row.evidence.visual).map(row => ({
+  const visual = rows.filter(row => row.basis === 'estimate' && row.evidence.visual !== undefined).map(row => ({
     fromAtMs: row.fromAtMs, toAtMs: row.toAtMs, location: row.location, posture: row.posture, cue: row.evidence.visual,
   })).map(item => JSON.stringify(item)).sort();
   return {label, raw, visual};
@@ -100,7 +104,12 @@ export async function compare(store: ActivityStore, params: Params, zone: string
   if ('error' in signals) fail(signals.error.code);
   if (!store.examplesCurrent(revision)) fail('revision-conflict');
   if (signals.length > 8192) fail('capacity');
-  const methods = {raw: 'zone-v1', rules: algorithm, parameters: variants.robust, ...settings};
+  const versions = new Set(examples.flatMap(example => example.rows
+    .filter(row => row.basis === 'estimate').map(row => row.evidence.algorithm)));
+  if (versions.size > 1) fail('revision-conflict');
+  const [saved] = versions;
+  const methods = {raw: 'zone-v1', rules: saved ?? null, parameters: saved !== undefined ? savedFilters.get(saved) : null,
+    working: {algorithm, parameters: {...variants.robust}}, ...settings};
   // A second digest lets an operator compare changed rules against the same reports and labels.
   const observations = examples.map(observationsOf);
   const evidence = createHash('sha256').update(JSON.stringify({period, zone, observations, signals})).digest('hex');
