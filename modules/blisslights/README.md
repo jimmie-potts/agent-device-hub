@@ -72,6 +72,26 @@ For a fresh, steady, moving effect with brightness 1–3, type a whole number fr
 
 Only a disposable simulator shows **Turn off** and **Turn on** after Refresh. Standby retains all seven settings and blocks effect edits. After a simulator restart, choose **Refresh** to check the retained state. A dark effect may still be on. No hardware power state, wake command or effect retention is implied.
 
+### Physical power is unverified
+
+The [offline power module](src/mac/power.ts) prepares explicit On and Off
+payloads for synthetic tests. The running helper has no path to send them.
+There is no activation setting. Selecting a preset could replace the current
+effect, so it cannot substitute for wake.
+
+The [synthetic checks](tests/power.test.ts) compare two authenticated pairs
+of lighting and configuration replies from one session. They check all seven
+settings against a baseline and report whether configuration byte 7 is zero.
+That byte may describe a remembered scene. Even two matching pairs leave
+power unknown. Missing, stale, conflicting or unauthenticated replies give
+no usable comparison. An echo, a dark breathing effect or a lost connection
+cannot confirm standby.
+
+Enabling either operation requires an independent indication of current
+power for the enrolled model and firmware. Verify shutoff and Bluetooth
+wake separately, including what happens to the previous effect. Keep the
+existing single writer, fresh readback and refusal to replay uncertain work.
+
 ### Simulator timers
 
 Choose **Refresh**, then **Auto-off**. Select **Maximum on time**, enter
