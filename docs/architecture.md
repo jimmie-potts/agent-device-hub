@@ -370,6 +370,13 @@ owns the section, flow, limits and future workspace reference. Source checks use
 the synthetic provider and fake transports; live provider use and installation
 are separately selected.
 
+Companions also coordinates brief, event-triggered visual evidence.
+The [Mac and Windows inputs](../modules/companions/native/vision/README.md)
+own capture and local analysis. Only structured, expiring evidence
+crosses the SDK edge. The current track owner must recheck the
+association at consumption. Neither input grants motion, access to
+personal profiles or authority to start a conversation.
+
 The same owner retains explicit titled preferences and their private history in
 separate tables on that connection. Authenticated content reads expose current
 active entries or the private management/export view; a metadata-only revision

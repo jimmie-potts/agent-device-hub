@@ -820,6 +820,21 @@ rechecks the original request's authority immediately before changing state;
 expected refusal codes leave the core running. A lost reply is never retried
 automatically. Inspect the current rules/settings before another edit.
 
+## Local video endpoints
+
+The [Companions observation owner](../../modules/companions/README.md#brief-visual-observations)
+accepts two dedicated credentials with empty scopes. Pair
+`visual-mac` only with `bunny/parts/visual-mac` and `visual-windows` only
+with `bunny/parts/visual-windows`. Each grants one connection-bound
+`visual-work` responder with a required `visual-interrupt` handler, an
+endpoint registration request and a private result command to Companions.
+Neither credential can subscribe, read state or operate a device.
+Endpoint loss retires pending work and invalidates unexpired evidence.
+
+The [host adapters](../../modules/companions/native/vision/README.md)
+are separate from the Reachy motion owner and music inputs. No helper
+starts with the runtime. No default device is selected.
+
 ## Mac Music playback
 
 The [playback owner](../../modules/playback/README.md#optional-mac-music-source)

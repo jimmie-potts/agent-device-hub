@@ -10,7 +10,7 @@ the controls were saved; fixture completion means its synthetic input was
 admitted. Card decision/publication and visibility are separate. Session attention remains
 available independently of this module.
 
-Reachy uses fixed phrases with seeded variation and no model account, camera
+The fixed-text cards use seeded variation and need no model account, camera
 or sensors. Optional speech uses one explicitly selected browser endpoint. Approval cards ask the human to review the
 request; turn-ended cards have no response content or task-result evidence.
 Cards identify their source/session, evidence, and decision reason. Publication
@@ -51,6 +51,35 @@ From the root with Node 24, run `npm run build`, `npm run typecheck`,
 checks, `reachy-text` catalog and the runtime dashboard browser journey.
 These checks use synthetic inputs and private disposable stores. Installed
 client smoke and desk installation are separate evidence in the owning issues.
+
+## Brief visual observations
+
+A track owner can ask `observeVisual` for identity evidence on a new or
+lost track, or for posture or kitchen evidence on an ambiguous activity.
+The owner supplies a fresh event ID and time, its parent trace when
+available, an abort signal and a function that reads the current
+association. It must abort on loss of authority or track continuity.
+Keep plan, floor, zone, generation, candidate and authorized view revisions
+current. Never use a persistent person ID or name as a candidate.
+
+With one eligible candidate, Companions tries the best available view and
+may try a second eligible source within the same five seconds. Each
+source gets at most one frame, including when events overlap. An event
+cannot repeat. A track and purpose have a 30-second cooldown. A host
+with uncertain release stays unavailable. `visualCounts()` gives only
+aggregate unavailable, expired, interrupted and uncertain counts.
+
+Call `identity()` or `activity()` on the returned evidence when using it.
+A different purpose, lost endpoint, changed selection, ambiguous
+association, stale clock or expired sample yields no usable evidence.
+The time limit is at most two seconds from the sample and never past the
+event deadline. A detection cannot enroll someone, identify a radar slot
+or confirm posture or cooking. No evidence goes to speech, a model
+prompt, an automatic action or durable history through this interface.
+
+The [local video helpers](native/vision/README.md) require separate
+source selection. No account, camera, profile or coverage is created
+when the module starts.
 
 ## Private activity history
 

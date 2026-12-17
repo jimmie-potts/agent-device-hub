@@ -291,7 +291,7 @@ test('CI runs eleven GitHub-hosted Linux jobs and retains every suite once', () 
   // manually disabled state of the retired ci.yml and work-guide.yml copies.
   // Hub #1942: runtime-dashboard-browser.yml runs the full runtime dashboard browser suite after merges to main;
   // tests/runtime_browser_ci.test.mjs checks it.
-  assert.deepEqual(fs.readdirSync(path.join(root, '.github/workflows')).sort(), ['checks.yml', 'codeql.yml', 'integration.yml', 'music-native.yml', 'release-qualification.yml', 'runtime-dashboard-browser.yml', 'workflow.yml']);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.github/workflows')).sort(), ['checks.yml', 'codeql.yml', 'integration.yml', 'music-native.yml', 'release-qualification.yml', 'runtime-dashboard-browser.yml', 'vision-native.yml', 'workflow.yml']);
   assert.equal(fs.existsSync(path.join(root, '.depot')), false, 'Depot workflows would run twice');
   // Workflow checks run in their own workflow so Markdown-only changes still run them (Hub #861).
   assert.equal(workflowChecks.name, 'Workflow');
@@ -755,5 +755,30 @@ test('Music native CI compiles with SDK26 and exercises only synthetic capture',
   assert.equal(job['timeout-minutes'], 10);
   assert.deepEqual(job.steps.filter(step => step.run).map(step => step.run), [
     'sh apps/music-producer/native/test.sh', 'sh apps/music-producer/native/build.sh', 'sh apps/music-producer/native/adapter-test.sh',
+  ]);
+});
+
+test('Local vision CI compiles both helpers and runs only the synthetic host checks', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(root, '.github/workflows/vision-native.yml'), 'utf8'));
+  const paths = ['modules/companions/native/vision/**', 'modules/companions/src/vision/**', '.github/workflows/vision-native.yml'];
+  assert.deepEqual(workflow.permissions, {contents: 'read'});
+  assert.deepEqual(workflow.on.pull_request.paths, paths);
+  assert.deepEqual(workflow.on.push, {branches: ['main'], paths});
+  assert.deepEqual(Object.keys(workflow.jobs).sort(), ['macos', 'windows']);
+  for (const [id, runner] of [['macos', 'macos-15'], ['windows', 'windows-2022']]) {
+    const job = workflow.jobs[id];
+    assert.equal(job['runs-on'], runner);
+    assert.equal(job.if, "github.event_name != 'pull_request' || !github.event.pull_request.draft");
+    assert.equal(job['timeout-minutes'], 10);
+    assert.equal(job.steps.length, 2);
+    assert.match(job.steps[0].uses, /^actions\/checkout@[0-9a-f]{40}$/);
+    assert.equal(job.steps[0].with['persist-credentials'], false);
+  }
+  assert.equal(workflow.jobs.macos.steps[1].run, 'sh modules/companions/native/vision/check.sh "$RUNNER_TEMP/vision"');
+  const windows = workflow.jobs.windows.steps[1];
+  assert.equal(windows.shell, 'cmd');
+  assert.deepEqual(windows.run.trim().split('\n'), [
+    'call "%ProgramFiles%\\Microsoft Visual Studio\\2022\\Enterprise\\Common7\\Tools\\VsDevCmd.bat" -arch=x64 || exit /b 1',
+    'call modules\\companions\\native\\vision\\check.cmd "%RUNNER_TEMP%\\vision"',
   ]);
 });

@@ -9,6 +9,7 @@ import type {IncomingMessage} from 'node:http';
 import type {ErrorCode} from '@jimmie-potts/event-contracts/v2';
 import type {Call, Cancel, Clock, EdgePrincipal, Scheduler} from '@jimmie-potts/sdk';
 import {DIRECT_COMMANDS} from '../core/tracker.js';
+import {visualRole} from '@jimmie-potts/event-contracts/v2/visual';
 import {MUSIC_PRODUCER_SOURCE} from '@jimmie-potts/event-contracts/v2/music-capture';
 import {MUSIC_PLAYBACK_SOURCE} from '@jimmie-potts/event-contracts/v2/music-playback';
 import {codingDestinationForSource} from '@jimmie-potts/event-contracts/v2/coding';
@@ -66,6 +67,12 @@ export const CONTROL_KEYS: readonly string[] = DIRECT_COMMANDS.map(family => `bu
  * authority.
  */
 export function edgePermissions(principal: Principal): EdgePrincipal {
+  const visual = visualRole(principal.source);
+  if (visual !== undefined && principal.kind === 'credential' && principal.role === visual && principal.scopes.size === 0) {
+    return {id: principal.id, source: principal.source, calls: [], keys: [], publishes: [],
+      endpoint: {requiredInterrupt: 'visual-interrupt', respond: ['visual-work', 'visual-interrupt'],
+        request: ['visual-endpoint', 'visual-result'], publish: []}};
+  }
   if (principal.kind === 'credential' && principal.role === 'reachy-mac' &&
       principal.source === 'bunny/parts/reachy-mac' && principal.scopes.size === 0) {
     return {id: principal.id, source: principal.source, calls: [], keys: [], publishes: [],

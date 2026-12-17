@@ -28,6 +28,28 @@ The existing `test:runtime:built` CI suite discovers these tests. Run the root
 type, lint and workflow checks as well. Use only synthetic stores for timing and
 space measurements.
 
+## Transient visual evidence checks
+
+Use Node 24, `npm ci`, `npm run build`, `npm run typecheck` and
+`npm run lint:js`. The existing CI groups run `npm run test:events:built`,
+`npm run test:events:python`, `npm run test:companions:built` and
+`npm run test:runtime:built`. After building, the focused checks are
+`node --test packages/event-contracts/tests/visual.test.mjs` and
+`node --test apps/runtime/dist/tests/visual.test.js`. Use fictional
+events and disposable storage. Never open a camera in these checks.
+Check authority, expiry, cancellation and consumer behavior for each
+host separately and with overlapping views. Run both workflow checks.
+
+Run `node --test modules/companions/dist/tests/vision*.test.js` and the
+[synthetic native checks](../modules/companions/native/vision/README.md#host-checks).
+Each host script compiles its adapter and runs only the shared test
+executable. The Linux check covers the portable logic alone.
+[Local vision source](../.github/workflows/vision-native.yml) runs the
+macOS and Windows checks on changes to the native directory, the
+Companions vision source or that workflow in a ready PR or on main.
+Neither job runs the camera adapter. A passing build supplies no evidence
+of device availability, coverage or recognition accuracy.
+
 ## Presence Pro source checks
 
 The stock Native API module uses the existing build/type checks and
@@ -658,7 +680,7 @@ minutes for the hook step. The wrapper requires `GITHUB_ACTIONS=true` because
 it changes apt configuration and stops apt-get processes.
 
 Active workflow files are `checks.yml`, `workflow.yml`, `integration.yml`,
-`release-qualification.yml`, `codeql.yml`, `music-native.yml` and
+`release-qualification.yml`, `codeql.yml`, `music-native.yml`, `vision-native.yml` and
 `runtime-dashboard-browser.yml`. The Work Guide
 workflow and its path exceptions are removed. The existing Workflow workflow
 owns both Workflow checks and Retained documentation checks.

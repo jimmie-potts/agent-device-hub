@@ -1,0 +1,352 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bunny.invalid/events/visual-result/2.0",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "workRequestId",
+        "eventId",
+        "camera",
+        "generation",
+        "viewRevision",
+        "zoneRevision",
+        "zoneId",
+        "candidates",
+        "visibility",
+        "release",
+        "sampledAtMs",
+        "expiresAtMs",
+        "uncertaintyMs",
+        "purpose",
+        "match"
+      ],
+      "properties": {
+        "workRequestId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "requestId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "eventId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "camera": {
+          "enum": [
+            "reachy",
+            "pc"
+          ]
+        },
+        "generation": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "viewRevision": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "zoneRevision": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "zoneId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+          }
+        },
+        "visibility": {
+          "const": "clear"
+        },
+        "release": {
+          "const": "confirmed"
+        },
+        "sampledAtMs": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/instantMs"
+        },
+        "expiresAtMs": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/instantMs"
+        },
+        "uncertaintyMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 999
+        },
+        "purpose": {
+          "const": "identity"
+        },
+        "match": {
+          "enum": [
+            "recognized",
+            "unknown"
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "workRequestId",
+        "eventId",
+        "camera",
+        "generation",
+        "viewRevision",
+        "zoneRevision",
+        "zoneId",
+        "candidates",
+        "visibility",
+        "release",
+        "sampledAtMs",
+        "expiresAtMs",
+        "uncertaintyMs",
+        "purpose",
+        "posture"
+      ],
+      "properties": {
+        "workRequestId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "requestId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "eventId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "camera": {
+          "enum": [
+            "reachy",
+            "pc"
+          ]
+        },
+        "generation": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "viewRevision": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "zoneRevision": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "zoneId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+          }
+        },
+        "visibility": {
+          "const": "clear"
+        },
+        "release": {
+          "const": "confirmed"
+        },
+        "sampledAtMs": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/instantMs"
+        },
+        "expiresAtMs": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/instantMs"
+        },
+        "uncertaintyMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 999
+        },
+        "purpose": {
+          "const": "posture"
+        },
+        "posture": {
+          "enum": [
+            "sitting",
+            "standing",
+            "other"
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "workRequestId",
+        "eventId",
+        "camera",
+        "generation",
+        "viewRevision",
+        "zoneRevision",
+        "zoneId",
+        "candidates",
+        "visibility",
+        "release",
+        "sampledAtMs",
+        "expiresAtMs",
+        "uncertaintyMs",
+        "purpose",
+        "action"
+      ],
+      "properties": {
+        "workRequestId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "requestId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "eventId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "camera": {
+          "enum": [
+            "reachy",
+            "pc"
+          ]
+        },
+        "generation": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "viewRevision": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "zoneRevision": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "zoneId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+          }
+        },
+        "visibility": {
+          "const": "clear"
+        },
+        "release": {
+          "const": "confirmed"
+        },
+        "sampledAtMs": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/instantMs"
+        },
+        "expiresAtMs": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/instantMs"
+        },
+        "uncertaintyMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 999
+        },
+        "purpose": {
+          "const": "kitchen"
+        },
+        "action": {
+          "enum": [
+            "preparing",
+            "cooking",
+            "waiting",
+            "cleaning",
+            "visiting"
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "workRequestId",
+        "eventId",
+        "camera",
+        "generation",
+        "viewRevision",
+        "zoneRevision",
+        "zoneId",
+        "purpose",
+        "candidates",
+        "visibility",
+        "reason",
+        "release"
+      ],
+      "properties": {
+        "workRequestId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "requestId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "eventId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/requestId"
+        },
+        "camera": {
+          "enum": [
+            "reachy",
+            "pc"
+          ]
+        },
+        "generation": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "viewRevision": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "zoneRevision": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"
+        },
+        "zoneId": {
+          "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+        },
+        "purpose": {
+          "enum": [
+            "identity",
+            "posture",
+            "kitchen"
+          ]
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/routingId"
+          }
+        },
+        "visibility": {
+          "const": "unknown"
+        },
+        "reason": {
+          "enum": [
+            "unavailable",
+            "busy",
+            "occluded",
+            "ambiguous",
+            "cancelled",
+            "expired",
+            "clock"
+          ]
+        },
+        "release": {
+          "enum": [
+            "confirmed",
+            "uncertain"
+          ]
+        }
+      }
+    }
+  ]
+}

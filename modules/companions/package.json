@@ -9,6 +9,10 @@
       "types": "./dist/src/index.d.ts",
       "import": "./dist/src/index.js"
     },
+    "./vision": {
+      "types": "./dist/src/vision/helper.d.ts",
+      "import": "./dist/src/vision/helper.js"
+    },
     "./profile": {
       "types": "./dist/src/profile.d.ts",
       "import": "./dist/src/profile.js"

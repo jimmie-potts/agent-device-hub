@@ -1,3 +1,5 @@
+import {VisualEndpoints} from './vision/endpoints.js';
+import type {Trigger, Evidence} from './vision/owner.js';
 import type {ActivityConfig} from './activity/contract.js';
 import {activityConfig} from './activity/observations.js';
 import {ActivityHistory, activityLabelDraft} from './activity/engine.js';
@@ -43,7 +45,10 @@ type RetainedArtworkRead = NonNullable<AssistantOptions['retainedArtwork']>;
 type CatalogIdentityRead = NonNullable<AssistantOptions['readCatalogIdentity']>;
 export const isCompanionsModule = (module: BunnyModule): module is CompanionsModule =>
   module.manifest.name === 'companions' && 'setArtCatalog' in module && typeof module.setArtCatalog === 'function';
-export type CompanionsModule = BunnyModule & {setArtCatalog(read: RetainedArtworkRead): void; setDeviceHistory(read: DeviceHistoryRead): void; setCatalogIdentity(read: CatalogIdentityRead): void; inspect(): CompanionState | undefined; inspectAssistant(): AssistantState | undefined; inspectSpeech(): SpeechState | undefined; inspectCoding(): CodingState | undefined; stopCodingJob(jobId: string, operationId: string): Promise<Reply>; pending(): number};
+export type CompanionsModule = BunnyModule & {
+  visualCounts(): ReturnType<VisualEndpoints['owner']['counts']> | undefined;
+  observeVisual(trigger: Trigger): Promise<Evidence | undefined>;
+  setArtCatalog(read: RetainedArtworkRead): void; setDeviceHistory(read: DeviceHistoryRead): void; setCatalogIdentity(read: CatalogIdentityRead): void; inspect(): CompanionState | undefined; inspectAssistant(): AssistantState | undefined; inspectSpeech(): SpeechState | undefined; inspectCoding(): CodingState | undefined; stopCodingJob(jobId: string, operationId: string): Promise<Reply>; pending(): number};
 /** The name under the section's `secrets` of the file holding the hosted provider's API key. */
 export const API_KEY_SECRET = 'anthropic-api-key';
 export const OPENAI_KEY_SECRET = 'openai-responses-api-key';
@@ -159,6 +164,8 @@ export function createCompanionsModule(options: CompanionsOptions = {}): Compani
   return {manifest: {name: 'companions', apiVersion: '1.3', configure: configureCompanions, pages: [{id: 'reachy', title: REACHY_PROFILE.name, presentation: 'react'}, {id: 'microduck', title: 'MicroDuck', presentation: 'react'}, {id: 'assistant', title: 'Conversation', presentation: 'react'}, {id: 'jobs', title: 'Jobs', presentation: 'react'}, {id: 'preferences', title: 'Preferences', presentation: 'react'}, {id: 'knowledge', title: 'Companion knowledge', presentation: 'react'}, {id: 'activity', title: 'Activity', presentation: 'react'}, {id: 'duck-conversation', title: 'Duck conversation', presentation: 'react'}],
     content: (ref, request) => engine.codingJobs(ref, request) ?? engine.qualifiedSpeech(ref, request) ?? engine.activity?.content(ref, request) ?? engine.knowledge?.content(ref, request) ?? engine.preferences?.content(ref, request) ?? engine.assistant?.content(ref, request),
     upload: {family: 'assistant-input', maxBytes: PREFERENCE_UPLOAD_BYTES, stage: request => (request.target === 'activity' ? engine.activity?.stage(request) : request.target === 'knowledge' ? engine.knowledge?.stage(request) : request.target === 'preferences' ? engine.preferences?.stage(request) : engine.assistant?.stage(request)) ?? errorBody('unavailable')}},
+    visualCounts: () => engine.visual?.owner.counts(),
+    observeVisual: trigger => engine.visual?.owner.observe(trigger) ?? Promise.resolve(undefined),
     setArtCatalog: read => {engine.retainedArtwork = read;},
     setDeviceHistory: read => {engine.deviceHistory = read;},
     setCatalogIdentity: read => {engine.catalogIdentity = read;},
@@ -166,6 +173,7 @@ export function createCompanionsModule(options: CompanionsOptions = {}): Compani
     stopCodingJob: (jobId, operationId) => engine.coding?.stopJob(jobId, operationId) ?? Promise.resolve(errorBody('unavailable')), pending: () => engine.pending()};
 }
 class Companions {
+  visual: VisualEndpoints | undefined;
   retainedArtwork: RetainedArtworkRead | undefined;
   deviceHistory: DeviceHistoryRead | undefined;
   catalogIdentity: CatalogIdentityRead | undefined;
@@ -298,6 +306,8 @@ class Companions {
     await this.preferences.start();
     this.knowledge = new Knowledge(context, this.#outbox, this.assistant, this.preferences.store);
     await this.knowledge.start();
+    this.visual = new VisualEndpoints(context);
+    await this.visual.start();
     const historyZone = this.options.historyTimeZone ?? configured?.assistant.historyTimeZone ?? this.assistant.spend.timeZone;
     this.activity = new ActivityHistory(context, this.#outbox, historyZone, configured?.activity);
     await this.activity.start();
@@ -329,6 +339,7 @@ class Companions {
   async stop(): Promise<void> {
     this.#closed = true; this.#pending.clear(); this.#scheduled?.(); this.#retry?.(); this.#expiry?.();
     await Promise.all(this.#subscriptions.map(subscription => subscription.close()));
+    await this.visual?.stop();
     await this.coding?.stop();
     await this.speech?.stop();
     await this.assistant?.stop();
