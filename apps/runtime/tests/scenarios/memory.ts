@@ -330,7 +330,7 @@ class Memory implements MemoryHarness {
     await this.#settled();
     const producer = this.#producerFile;
     if (producer === undefined) throw new StepFailure('the harness wrote no producer file');
-    if (runtime === 'running') return runHookScript(producer, payload);
+    if (runtime === 'running') return runHookScript(producer, payload, this.now());
     // The runtime stops as a process does: its gateway, its modules, and its listener, so the hook's call is refused.
     const old = this.#current();
     this.#gateway = this.#nextGateway();
@@ -345,7 +345,7 @@ class Memory implements MemoryHarness {
     if (this.transport === 'in-process') for (const part of this.#parts.values()) await this.#retire(part, false);
     this.#release(old.watcher.close());
     try {
-      return await runHookScript(producer, payload);
+      return await runHookScript(producer, payload, this.now());
     } finally {
       // The service manager starts it again on the same port and state directory.
       await new Promise<void>((resolve, reject) => {

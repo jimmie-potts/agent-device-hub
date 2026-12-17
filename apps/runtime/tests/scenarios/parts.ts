@@ -171,9 +171,15 @@ const HOOK_SCRIPT = fileURLToPath(new URL('../../../bin/monitor-hook.mjs', impor
 const HOOK_ENVIRONMENT: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CLAUDE_CODE_') && name !== 'CODEX_HOME'));
 
 /** Runs the hook script once, as a client's hook command does: `node monitor-hook.mjs <producer>` with `payload` on stdin. */
-export async function runHookScript(producer: string, payload: HookPayload): Promise<HookRun> {
+export async function runHookScript(producer: string, payload: HookPayload, virtualNowMs: number | undefined): Promise<HookRun> {
+  const args = [HOOK_SCRIPT, producer];
+  if (virtualNowMs !== undefined) {
+    // The hook runs in its own process. Give its observation the run's instant without changing its real I/O deadline.
+    if (!Number.isSafeInteger(virtualNowMs) || virtualNowMs < 0) throw new RangeError('invalid virtual hook time');
+    args.unshift(`--import=data:text/javascript,${encodeURIComponent(`Date.now = () => ${String(virtualNowMs)}`)}`);
+  }
   const started = performance.now();
-  const child = spawn(process.execPath, [HOOK_SCRIPT, producer], {stdio: ['pipe', 'pipe', 'pipe'], env: HOOK_ENVIRONMENT});
+  const child = spawn(process.execPath, args, {stdio: ['pipe', 'pipe', 'pipe'], env: HOOK_ENVIRONMENT});
   let output = '';
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => { output += chunk; });
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => { output += chunk; });

@@ -489,12 +489,12 @@ class Run implements RunHarness {
     await this.#actions;
     await this.#catchUp();
     const producer = producerOf(this.#target.dataDir);
+    const v = this.#virtual;
     if (runtime === 'running') {
-      const ran = await runHookScript(producer, payload);
+      const ran = await runHookScript(producer, payload, v?.clock.now());
       await this.#refresh();
       return ran;
     }
-    const v = this.#virtual;
     const restarted = this.#post('restart', {holdMs: STOPPED_HOLD_MS, ...(v === undefined ? {} : {untilReleased: true})});
     // Until the restart's answer, the run's refresh would wait on the stopped runtime; a failed restart fails the hook.
     restarted.catch(() => {});
@@ -505,7 +505,7 @@ class Run implements RunHarness {
     }
     let ran: HookRun;
     try {
-      ran = await runHookScript(producer, payload);
+      ran = await runHookScript(producer, payload, v?.clock.now());
     } finally {
       if (v !== undefined) await this.#post('release');
     }
