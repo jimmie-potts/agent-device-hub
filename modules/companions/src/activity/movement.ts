@@ -9,7 +9,7 @@ const minDurationMs = 45000, dwellMs = 2000, turns = 7;
 type Stop = Period & {zoneId: string; role: WorkArea | undefined};
 export type Vacancies = Map<string, Period[]>;
 export type ReadVacancies = (period: Period, zones: ReadonlySet<string>) => Vacancies;
-export type Crossing = {previous: string; kitchen?: {id: string; members: Map<string, Stop>}};
+export type Crossing = {previous: string; kitchen?: {members: Map<string, Stop>}};
 type Sample = {id: string; pointAt: number; key: string; primary: string; point?: {x: number; z: number};
   support: {workArea?: WorkArea; location: Interval['location']; evidence: Interval['evidence']}; crossing?: Crossing};
 type Visit = Period & {first: Sample; last: Sample};
@@ -33,12 +33,12 @@ export function crossing(before: Visit, after: Visit, left: NamedFloorZone, righ
     Math.hypot(a.point.x - b.point.x, a.point.z - b.point.z) > jumpMeters + speedMps * motionMs / 1000) return;
   const previous = before.first.id;
   if (a.support.location.area !== 'kitchen' || b.support.location.area !== 'kitchen') return {previous};
-  const kitchen = before.first.crossing?.kitchen ?? {id: previous, members: new Map<string, Stop>()};
+  const kitchen = before.first.crossing?.kitchen ?? {members: new Map<string, Stop>()};
   kitchen.members.set(previous, {zoneId: left.id, role: a.support.workArea, fromAtMs: before.fromAtMs, toAtMs: before.toAtMs});
-  // Bound the live window without rotating the visit ID or granting a new opener.
+  // Retain only the most recent stops needed to test continuous movement.
   if (kitchen.members.size > 64) {
     const oldest = kitchen.members.keys().next();
-    if (!oldest.done) kitchen.members.delete(oldest.value);
+    if (oldest.done !== true) kitchen.members.delete(oldest.value);
   }
   return {previous, kitchen};
 }
@@ -46,14 +46,14 @@ export function crossing(before: Visit, after: Visit, left: NamedFloorZone, righ
 /** An edited stop breaks the path. Later complete stops can still prove a fresh transition. */
 export function forgetStop(link: Crossing | undefined, id: string): void {
   const members = link?.kitchen?.members;
-  if (!members?.has(id)) return;
+  if (!members || !members.has(id)) return;
   for (const key of members.keys()) {
     members.delete(key);
     if (key === id) break;
   }
 }
 
-export function opportunity(visit: Visit, now: number, readVacancies: ReadVacancies) {
+export function opportunity(visit: Visit, now: number, readVacancies: ReadVacancies, visitId: string) {
   const entered = visit.first.crossing?.kitchen;
   const first = entered?.members.values().next().value;
   const expiresAtMs = Math.min(visit.toAtMs + variants.robust.maxGapMs, visit.fromAtMs + kitchenMs);
@@ -66,8 +66,10 @@ export function opportunity(visit: Visit, now: number, readVacancies: ReadVacanc
   // Look for contradictions through the read, but never credit the unobserved tail as dwell.
   let fromAtMs = visit.toAtMs;
   const roles = new Set<WorkArea>();
+  let end = now;
   for (const stop of stops.reverse()) {
-    const end = stop === last ? now : stop.toAtMs;
+    // A contradiction while crossing still terminates the earlier stop.
+    // Check through arrival, but only its supported samples count as dwell.
     let start = stop.fromAtMs;
     for (const gap of gaps.get(stop.zoneId) ?? []) {
       if (gap.fromAtMs >= end) break;
@@ -75,11 +77,12 @@ export function opportunity(visit: Visit, now: number, readVacancies: ReadVacanc
     }
     if (stop.toAtMs - start < dwellMs) break;
     fromAtMs = start;
+    end = stop.fromAtMs;
     if (stop.role !== undefined) roles.add(stop.role);
     if (start > stop.fromAtMs) break;
   }
   if (roles.size < 2 || visit.toAtMs - fromAtMs < kitchenMs) return;
-  return {reason: 'kitchen-work-area-change' as const, visitId: entered.id, fromAtMs, observedAtMs: visit.toAtMs, expiresAtMs};
+  return {reason: 'kitchen-work-area-change' as const, visitId, fromAtMs, observedAtMs: visit.toAtMs, expiresAtMs};
 }
 
 export type Step = {row: Interval; previous?: string};

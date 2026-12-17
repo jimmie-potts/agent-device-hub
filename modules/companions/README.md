@@ -164,7 +164,8 @@ remaining turn still needs two continuous seconds. A later vacancy
 leaves an earlier completed path intact. Corrections that break a
 kitchen suggestion withdraw it on the next read, even when the vacancy
 starts after the latest position. Only movement since the last break
-can support a new suggestion. It keeps the same visit ID so a caller
+can support a new suggestion. Editing the current stop or crossing a work area too quickly to count
+resets the movement evidence. The visit keeps its ID so a caller
 can ask at most once during the visit. Older visits
 without a saved crossing cannot establish a return trip.
 

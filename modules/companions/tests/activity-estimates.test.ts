@@ -611,7 +611,7 @@ function walk(options: {visits?: number; dwell?: number; interrupt?: number; con
       at += 1000;
     }
   }
-  return {...world, at};
+  return {...world, at, map};
 }
 
 void test('only continuous plausible turns on the same track give a pacing estimate, and removing a step breaks it', t => {
@@ -844,5 +844,50 @@ void test('a past kitchen edit keeps the visit ID and uses only roles proven aft
     if (after) assert.equal(after.visitId, before.visitId);
     assert.deepEqual(estimates.kitchenOpportunity(50001), after);
     db.close();
+  }
+});
+
+void test('a vacancy between the final point and the next stop survives that crossing', () => {
+  for (const first of [57000, 58000]) {
+    const world = walk({kitchen: true, stations: true});
+    const hint = world.estimates.kitchenOpportunity(56000); assert.ok(hint);
+    correctRaw(world, 4, 56500, 57000);
+    assert.equal(world.estimates.kitchenOpportunity(57000), undefined);
+    for (let i = 0; i < 40; i++) {
+      const at = first + i * 1000;
+      world.frame(at, [Math.floor(i / 8) % 2 === 0 ? 1.5 : .5], 3, world.map);
+      const later = world.estimates.kitchenOpportunity(at);
+      if (i < 30 || i % 8 < 2) assert.equal(later, undefined, String(at));
+      else {
+        assert.equal(later?.fromAtMs, first);
+        assert.equal(later.visitId, hint.visitId);
+      }
+    }
+    world.db.close();
+  }
+});
+
+void test('edits and a short transit reset movement evidence without granting a second kitchen opener', () => {
+  for (const action of ['correct', 'delete', 'transit', 'loss'] as const) {
+    const world = walk({kitchen: true, stations: true});
+    const {store, estimates, map} = world;
+    const hint = estimates.kitchenOpportunity(56000); assert.ok(hint);
+    if (action === 'loss') estimates.lost(56000);
+    if (action === 'correct' || action === 'delete') {
+      const active = store.document(read, 'UTC', false).intervals.at(-1); assert.ok(active);
+      const {id, revision: expectedRevision, fromAtMs, toAtMs} = active;
+      store.edit(action === 'delete' ? {action, id, expectedRevision} : {action, id, expectedRevision,
+        replacement: {fromAtMs, toAtMs, occupancy: 'occupied', posture: 'standing', association: 'anonymous'}}, 56000);
+      estimates.edited(id, 56000);
+      assert.equal(estimates.kitchenOpportunity(56000), undefined);
+    }
+    for (let i = 0; i < 40; i++) {
+      const x = action === 'transit' && i < 2 ? 1.5 : Math.floor(i / 8) % 2 === 0 ? .5 : 1.5;
+      world.frame(57000 + i * 1000, [x], 3, map);
+    }
+    const next = estimates.kitchenOpportunity(96000); assert.ok(next);
+    assert.equal(next.visitId === hint.visitId, action !== 'loss', action);
+    assert.ok(next.fromAtMs >= 57000, action);
+    world.db.close();
   }
 });

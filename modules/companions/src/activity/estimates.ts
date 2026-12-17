@@ -53,6 +53,9 @@ function record(span: Transition<Frame>, now: number): Interval {
 export class ZoneEstimates {
   readonly #signals = new SignalIndex();
   #departure: Departure | undefined;
+  // A correction or a short transit can remove the movement evidence
+  // without giving a continuously tracked kitchen stay a second opener.
+  #opener: {id: string; key: string; at: number; links: Link[]} | undefined;
   readonly #gates = new Map<string, Gate>();
   readonly #cues = new Map<string, {evidence: PostureEvidence; admitted: Cue}>();
   readonly #earliestStart = new Map<string, number>();
@@ -61,11 +64,16 @@ export class ZoneEstimates {
   kitchenOpportunity(now: number) {
     const visits = [...this.#gates.values()].flatMap(gate => gate.pending?.last.point ? [gate.pending] : []);
     const [visit] = visits;
-    return visits.length === 1 && visit ? opportunity(visit, now, this.readVacancies) : undefined;
+    const opener = this.#opener;
+    return visits.length === 1 && visit && opener && opener.key === visit.last.key && opener.at === visit.toAtMs ?
+      opportunity(visit, now, this.readVacancies, opener.id) : undefined;
   }
   receive(batch: SignalBatch, now: number): boolean {
     const change = this.#signals.receive(batch, now);
     if (change === 'ignored') return false;
+    const opener = this.#opener;
+    if (opener && (this.#signals.contested(opener.links, opener.at) ||
+      opener.links.some(link => link.sensorId === batch.sensorId && this.#signals.interrupted(link.channel)))) this.#opener = undefined;
     const previous = this.#departure?.visit;
     if (previous && (this.#signals.contested(previous.last.links, previous.toAtMs) ||
       this.#signals.vacancy(previous.last.support.bindings, previous.toAtMs, now) ||
@@ -134,13 +142,14 @@ export class ZoneEstimates {
     this.#drain(gate, now);
   }
   end(reason: Ending, now: number): void {
+    this.#opener = undefined;
     this.#departure = undefined;
     for (const gate of this.#gates.values()) this.#close(gate, reason, now);
     this.#gates.clear();
     if (reason === 'loss') this.#signals.clear();
   }
   lost(now: number): void {this.end('loss', now);}
-  discard(): void {this.#departure = undefined; this.#gates.clear(); this.#cues.clear(); this.#signals.clear();}
+  discard(): void {this.#opener = undefined; this.#departure = undefined; this.#gates.clear(); this.#cues.clear(); this.#signals.clear();}
   edited(id: string, at: number): boolean {
     const previous = this.#departure?.visit.first;
     if (previous?.id === id) this.#departure = undefined;
@@ -219,7 +228,13 @@ export class ZoneEstimates {
       const frame = {pointAt: preferred.latest, key, id: gate.pending?.first.id ?? randomUUID(), support, links, primary: preferred.link.sensorId,
         ...(preferred.point ? {point: preferred.point} : {})};
       gate.observe(at, preferred.point, frame, preferred.latest);
-      if (preferred.point && gate.pending?.first === frame) landing = gate;
+      if (gate.pending?.last === frame && preferred.point) {
+        const prior = this.#opener;
+        const same = prior !== undefined && prior.key === key && at >= prior.at && at - prior.at < variants.robust.maxGapMs;
+        this.#opener = support.location.area === 'kitchen' ?
+          {id: same ? prior.id : randomUUID(), key, at, links} : undefined;
+        if (gate.pending.first === frame) landing = gate;
+      }
       this.#drain(gate, now);
       this.#hint(gate, now);
     }
