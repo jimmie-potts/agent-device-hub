@@ -245,6 +245,52 @@ remains blocked or its state cannot be checked, the observer ends itself with
 collector read from keeping an exited app-server connection open. Raw native
 content and credentials are never logged or published by the observer.
 
+### Open or return to Desktop in one click
+
+Keep B.U.N.N.Y. running through its existing Mac sign-in setup. The owner of
+the Mac installation can point the existing shortcut at the first command in
+a qualified host release. Use the absolute path to the reviewed Node 24
+executable. Use the second command for a local status check at any time.
+
+```sh
+node /reviewed/release/apps/runtime/bin/codex-with-read.mjs --dock /Applications/ChatGPT.app /private/codex-read/producer.json
+node /reviewed/release/apps/runtime/bin/codex-with-read.mjs --status /Applications/ChatGPT.app /private/codex-read/producer.json
+```
+
+`--dock` asks macOS to open the selected bundle or activate its running
+instance. A cold start supplies the same observer selection as the direct
+command. A second click preserves the existing connection, including one
+that started without monitoring. No separate service is needed. The launcher
+exits after a short check. `--status` checks once without activating Desktop.
+
+Both commands print a local JSON result. `launch` records whether macOS
+accepted the request (`accepted`), failed to confirm it (`unavailable`) or
+received no request (`not-requested`). If the bundle or its executable
+is missing, `--dock` reports `unavailable` and `degraded`, exits nonzero
+and makes no activation attempt. Check `coverage` separately.
+
+- `observing` means the selected app has one observer reporting initialization
+  and enrollment with one live bundled server.
+- `published` means that observer also reports SDK acceptance. It gives no
+  assurance about a specific event, read receipt or physical display.
+- `degraded` means the connection could not be confirmed. Examples include
+  an ordinary launch, startup still in progress, missing enrollment, failed
+  publication, a suspended app, observer or server, or a second bundled
+  server under the same app.
+
+The check uses the observer's short process title and its parent and child
+executables. It reads no command arguments. The result is advisory and can
+change immediately. Releases without the lifecycle observer's status signal
+report `degraded` even when read collection works. Receipt enrollment stays
+independent. Never infer a session state or approval from this check.
+
+If startup is slow, repeat `--status`. If coverage stays degraded, verify
+the selected release and enrollment. Keep ongoing work intact. Coordinate
+a normal Desktop quit and relaunch with the owner before replacing an
+unobserved connection. Retain the previous shortcut and release. Restore
+that shortcut if selection fails. The ordinary Dock or Finder icon still
+starts the app normally.
+
 ## Verify and disable
 
 Use a disposable session and runtime first. Check that completion and opening
