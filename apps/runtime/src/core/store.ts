@@ -743,8 +743,8 @@ export class CoreStore {
     // here, so it is never left unhandled.
     if (!this.#db.isOpen) {
       const error = new Error('the core store\'s database is closed');
-      await sent.catch(() => {});
-      this.#writes.failed(error);
+      void sent.catch(() => {});
+      queueMicrotask(() => this.#writes.failed(error));
       throw error;
     }
     // The outbox commits before it returns, or returns a rejection with the transaction rolled back, and it resolves
@@ -759,7 +759,16 @@ export class CoreStore {
         // The connection's next transaction fails in turn; nothing is reported committed.
       }
     }
-    const stored = open ? undefined : statements.revision.get() as {commits: number} | undefined;
+    let stored: {commits: number} | undefined;
+    try {
+      stored = open ? undefined : statements.revision.get() as typeof stored;
+    } catch (error) {
+      // The counter is unreadable. Consume a possible rollback rejection, but never wait on
+      // publication, issue another write or report an unverified change as committed.
+      void sent.catch(() => {});
+      queueMicrotask(() => this.#writes.failed(error));
+      throw error;
+    }
     if (stored?.commits !== commits) {
       try {
         await sent;

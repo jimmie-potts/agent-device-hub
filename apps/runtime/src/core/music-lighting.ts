@@ -8,7 +8,7 @@ import {errorBody, isErrorCode, type ErrorCode, type Message} from '@jimmie-pott
 import {coreValidator} from '@jimmie-potts/event-contracts/v2/families';
 import type {LightingControl, LightingDeviceState, LightingEnded, LightingState, LightingWork} from '@jimmie-potts/event-contracts/v2/music-lighting';
 import {Outcome, recordLog, type Cancel, type Command, type ModuleScheduler, type Reply, type StateDraft, type SyncedCopy, type TraceContext} from '@jimmie-potts/sdk';
-import {writeCode} from './write-health.js';
+import {databaseError, writeCode} from './write-health.js';
 import {Backoff} from './backoff.js';
 import type {CoreHandle, CorePart} from './core.js';
 import type {ModeParticipant} from './mode-participants.js';
@@ -140,7 +140,7 @@ export class MusicLightingPart implements CorePart {
     for (const {state, notes} of rows) {
       if (state.session.status !== 'idle' && notes.startWork !== undefined) this.#expireAt(state.id, state.session.generation, notes.startWork);
     }
-    if (this.#follower?.fresh === true) void this.#serial(() => this.#reconcile()).catch(() => {this.#failed();});
+    if (this.#follower?.fresh === true) void this.#serial(() => this.#reconcile()).catch((error: unknown) => {this.#failed(error);});
   }
 
   async close(): Promise<void> {
@@ -223,16 +223,17 @@ export class MusicLightingPart implements CorePart {
           const ending = this.#unheard(row, tx.atMs);
           if (ending !== undefined) this.#end(tx, row, ending);
         });
-      }).catch(() => {this.#failed();});
+      }).catch((error: unknown) => {this.#failed(error);});
     });} catch {
       // The module is stopping, and its scheduler refuses new timers: nothing is left to settle in this run.
       return;
     }
     this.#timers.add(timer);
   }
-  #failed(): void {
+  #failed(error: unknown): void {
+    if (databaseError(error)) return;
     const core = this.#core;
-    if (core !== undefined && !this.#closed) recordLog(core.log, 'operation.failed', {'bunny.operation': 'storage', 'bunny.outcome': Outcome.failed, 'bunny.code': 'internal'});
+    if (core !== undefined && !this.#closed) recordLog(core.log, 'operation.failed', {'bunny.operation': 'status', 'bunny.outcome': Outcome.failed, 'bunny.code': 'internal'});
   }
 
   async #control(input: Command<LightingControl>): Promise<Reply> {
@@ -243,7 +244,7 @@ export class MusicLightingPart implements CorePart {
     try {
       return await this.#serial(() => this.#decide(command));
     } catch (error) {
-      this.#failed();
+      this.#failed(error);
       return errorBody(writeCode(error), {detail: 'the music lighting session could not be saved; the light was not addressed'});
     } finally {
       this.#admission.end(command);
@@ -330,7 +331,7 @@ export class MusicLightingPart implements CorePart {
       code = 'uncertain-result';
     }
     // Transport commands are tracked separately. The synced device record owns their actual effect on the show.
-    if (isStart(work) || work.action === 'stop') await this.#serial(() => this.#replied(target, work, code, parent)).catch(() => {this.#failed();});
+    if (isStart(work) || work.action === 'stop') await this.#serial(() => this.#replied(target, work, code, parent)).catch((error: unknown) => {this.#failed(error);});
   }
 
   async #replied(target: string, work: LightingWork, code: ErrorCode, parent: TraceContext): Promise<void> {
@@ -372,14 +373,14 @@ export class MusicLightingPart implements CorePart {
       if (change.type === 'failed') {this.#retry(follow);return;}
       if (change.type === 'synced') {
         follow.fresh = true;
-        void this.#serial(async () => {if (follow.fresh && this.#follower === follow) await this.#reconcile();}).catch(() => {this.#failed();});
+        void this.#serial(async () => {if (follow.fresh && this.#follower === follow) await this.#reconcile();}).catch((error: unknown) => {this.#failed(error);});
         return;
       }
       if (change.type === 'removed') {this.#devices.delete(change.entity.id);return;}
       const message = change.message;
       if (message.source !== OWNER || message.subject !== message.data.id) return;
       this.#devices.set(message.subject, structuredClone(message.data));
-      void this.#serial(() => this.#observe(message)).catch(() => {this.#failed();});
+      void this.#serial(() => this.#observe(message)).catch((error: unknown) => {this.#failed(error);});
     }, {owner: OWNER, timeoutMs: 5000, onRestarted: () => {follow.fresh = false;}}).then(async result => {
       if (result.status !== 'synced') this.#retry(follow);
       else if (this.#closed || this.#follower !== follow) await result.copy.close();

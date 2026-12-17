@@ -117,6 +117,10 @@ void test('a refused automation fact leaves the saved rule and live evaluation u
     parent: requestParent, body: () => Promise.resolve({})});
   assert.deepEqual(routed, {status: 500, body: {error: {code: 'internal', retryable: false}}});
   const diagnostic = w.diagnostics().find(record => record.event === 'operation.failed' && record.trace !== undefined);
+  const warnings = w.diagnostics().filter(record => record.event === 'operation.failed' && record.level !== 'debug' &&
+    record.fields['bunny.operation'] === 'storage');
+  assert.deepEqual(warnings.map(record => record.fields['bunny.code']), ['internal'], 'only the store diagnoses the failure');
+  assert.equal(diagnostic?.fields['bunny.operation'], 'automation');
   assert.equal(diagnostic?.trace?.traceparent, requestParent.traceparent);
   assert.deepEqual(w.core.automation.rule(rule.id), rule);
   assert.equal(w.db.prepare('SELECT enabled FROM rules WHERE id = ?').get(rule.id)?.enabled, 1);

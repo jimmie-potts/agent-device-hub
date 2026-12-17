@@ -3,6 +3,7 @@ import {SCHEMA_BASE, type Message} from '@jimmie-potts/event-contracts/v2';
 import {coreValidator} from '@jimmie-potts/event-contracts/v2/families';
 import {sameState} from '@jimmie-potts/event-contracts/v2/bookkeeping';
 import {Outcome, recordLog, type Draft, type StateDraft, type TraceContext} from '@jimmie-potts/sdk';
+import {databaseError} from './write-health.js';
 import {AutomationError, type AutomationSettings, type Rule} from './automation.js';
 import type {DefinitionCommit} from './automation-store.js';
 import type {CoreHandle} from './core.js';
@@ -121,8 +122,9 @@ export class AutomationDefinitions {
     } catch (error) {
       if (authorizationFailed || error instanceof AutomationError) throw error;
       try {
-        recordLog(core.log, 'operation.failed',
-          {'bunny.operation': 'storage', 'bunny.outcome': Outcome.failed, 'bunny.code': 'internal'}, parent);
+        // Preserve the request trace separately from the store's failure condition.
+        if (parent !== undefined || !databaseError(error)) recordLog(core.log, 'operation.failed',
+          {'bunny.operation': 'automation', 'bunny.outcome': Outcome.failed, 'bunny.code': 'internal'}, parent);
       } catch { /* Diagnostic sinks do not decide the write result. */ }
       throw new AutomationError('internal', 500);
     }

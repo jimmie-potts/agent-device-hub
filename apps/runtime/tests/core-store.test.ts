@@ -89,6 +89,16 @@ it('classifies a wrapped ENOSPC on a core transaction as full without taking or 
   assert.equal(world.published.length, published, 'nothing from the failed transaction was published');
 });
 
+it('a refused write with an unreadable commit counter records one failure and consumes the outbox rejection', async context => {
+  const world = await World.open(context);
+  // Simulate loss of the counter in this disposable store. Both the write and its verification fail.
+  world.db.exec('DROP TABLE core_revision');
+  await assert.rejects(world.store.transaction(() => {}), /core_revision/);
+  assert.deepEqual(world.store.writeHealth, {status: 'refusing', code: 'internal', since: START, count: 1});
+  assert.equal(world.store.revision, 0);
+  assert.equal(world.published.length, 0);
+});
+
 it('a verified commit installs part state before publication and preserves the result if a callback throws', async context => {
   const world = await World.open(context);
   const installed: string[] = [];

@@ -11,6 +11,7 @@ import {ART_SHOW_BROWSER, ART_SHOW_DURATION_MS, ART_SHOW_MOOD, acceptsArtRenditi
 import type {ArtRecord, ArtworkSummary} from '@jimmie-potts/event-contracts/v2/art-state';
 import {coreValidator, operationEntityId} from '@jimmie-potts/event-contracts/v2/families';
 import {Outcome, type Command, type Reply, type StateDraft, type TraceContext} from '@jimmie-potts/sdk';
+import {databaseError} from './write-health.js';
 import type {ArtCatalogRead} from './art-catalog.js';
 import type {ArtPermit, ArtPlan, ArtPlanAttempt, ArtPlanResult, ArtPlans} from './art-plans.js';
 import {START_TOLERANCE_MS} from './art-schedule-model.js';
@@ -274,9 +275,9 @@ export class ArtShowPart implements CorePart {
         committed = this.#admission.complete(tx, command, artShowOutcome(result));
       });
       committed?.();
-    } catch {
-      // The tracker's deadline ends the operation uncertain; the fault itself is recorded here (ADR 0012).
-      this.#failed();
+    } catch (error) {
+      // The store reports failed writes. The tracker's existing deadline still ends the operation uncertain.
+      if (!databaseError(error)) this.#failed();
     } finally {
       this.#admission.end(command);
     }
