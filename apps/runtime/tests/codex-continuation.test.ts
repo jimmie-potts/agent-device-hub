@@ -99,3 +99,20 @@ void test('a competing client start before the previous completion and a cross-t
     assert.deepEqual(f.facts, []);
   }
 });
+
+void test('the bound terminal survives replay, a competing next start, steering, and owner resync', () => {
+  for (const disturb of [
+    (f: ReturnType<typeof fixture>) => {f.turn('before','completed');},
+    (f: ReturnType<typeof fixture>) => {f.turn('before');},
+    (f: ReturnType<typeof fixture>) => {f.request('turn/steer', {expectedTurnId:'next'});},
+    (f: ReturnType<typeof fixture>) => {f.request('turn/start');},
+    (f: ReturnType<typeof fixture>) => {f.observer.reset();},
+  ]) {
+    const f = fixture();
+    f.prompt(); f.turn('next'); disturb(f); f.turn('next','failed'); f.turn('next','failed');
+    assert.deepEqual(f.facts.map(item => item.event.kind), ['turn-started','turn-ended']);
+    const stopped = fixture();
+    stopped.prompt(); stopped.turn('next'); disturb(stopped); stopped.hook('next','interrupt'); stopped.turn('next','interrupted');
+    assert.deepEqual(stopped.facts.map(item => item.event.kind), ['turn-started']);
+  }
+});

@@ -1,3 +1,4 @@
+import {CodexReadObserver} from '../src/read-receipts/codex-observer.js';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {writeFile} from 'node:fs/promises';
@@ -113,3 +114,64 @@ it('a continuation requires the same feed and stays ahead of later approvals dur
   assert.equal(messages[0]?.includes('lifecycle/2.6'), true);
   assert.equal(messages[0]?.includes('wrong-owner'), false);
 });
+
+for (const loss of ['sync', 'coverage', 'closed', 'archive-other'] as const) {
+  it(`queued starts respect ${loss} scope without losing an admitted approval pair`, async context => {
+    const messages: string[] = [];
+    let release = () => {};
+    const hold = new Promise<void>(resolve => {release = resolve;});
+    const server = createServer((request, response) => {
+      let data = '';
+      request.setEncoding('utf8').on('data', chunk => {data += String(chunk);});
+      request.on('end', () => {
+        messages.push(data);
+        void hold.then(() => {response.end(JSON.stringify({schema: REMOTE_SCHEMA, status: 'published'}));});
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    context.after(() => {release(); server.closeAllConnections(); server.close();});
+    const address = server.address(); assert.ok(address !== null && typeof address !== 'string');
+    const path = join(await stateDir(context), 'producer.json');
+    const source = {provider: 'codex', client: 'local', hostId: 'test', sourceId: 'hooks'} as const;
+    await writeFile(path, JSON.stringify({source, token: 'x'.repeat(43), qualified: true, enabled: true,
+      endpoint: `http://127.0.0.1:${address.port}/api/monitor/v1/events`}), {mode: 0o600});
+    const publisher = new CodexAttentionPublisher(path, () => {});
+    context.after(() => publisher.close());
+    await publisher.enrollment;
+    const observer = new CodexReadObserver({
+      accept: () => {}, bind: () => ({identity: {...source,sessionId:'other'}, turnId:'before', generation:1, noticeId:'notice'}),
+      onReady: () => {publisher.initialized();}, onGap: () => {publisher.gap();},
+      onContinuationGap: thread => {publisher.discardStarts(thread);},
+      onAttention: value => {publisher.accept(value);}, onContinuation: value => {publisher.continueTurn(value);},
+    });
+    const frame = (side: 'client' | 'server', value: object) => observer.observe(side, Buffer.from(JSON.stringify(value)+'\n'));
+    const threadId = 'other';
+    const notice = (method: string, params: object) => frame('server', {method, params:{threadId, ...params}});
+    const turn = (id: string, status: string) => notice(status === 'inProgress' ? 'turn/started' : 'turn/completed',
+      {turn:{id,status,rootTurnId:id,clientTurnId:null}});
+    frame('client', {method:'initialize',id:1,params:{clientInfo:{name:'Codex Desktop'}}});
+    frame('server', {id:1,result:{}});
+    publisher.accept(fact('attention-approval'));
+    await waitFor(() => messages.length === 1);
+    turn('before','inProgress');
+    notice('hook/started',{turnId:'before',run:{eventName:'stop'}});
+    notice('thread/goal/updated',{turnId:'before',goal:{threadId,status:'active'}});
+    turn('before','completed');
+    turn('automatic','inProgress');
+    if (loss === 'sync') observer.reset();
+    else if (loss === 'coverage') publisher.gap();
+    else if (loss === 'closed') notice('thread/closed',{});
+    else notice('thread/archived',{threadId:'separate'});
+    turn('automatic','failed');
+    publisher.accept(fact('attention-resolved'));
+    release();
+    await waitFor(() => messages.at(-1)?.includes('attention-resolved') === true);
+    assert.equal(messages.length,loss === 'archive-other' ? 4 : 2);
+    if (loss === 'archive-other') {
+      assert.equal(messages[1]?.includes('turn-started'), true);
+      assert.equal(messages[2]?.includes('turn-ended'), true);
+    }
+    assert.equal(messages[0]?.includes('attention-approval'), true);
+  });
+}

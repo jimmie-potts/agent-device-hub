@@ -245,6 +245,7 @@ it('a goal continues through the enrolled Desktop stream and both credentials re
     accept: receipt => {read.accept(receipt);},
     onReady: () => {publisher.initialized();}, onGap: () => {publisher.gap();},
     onAttention: fact => {publisher.accept(fact);},
+    onContinuationGap: thread => {publisher.discardStarts(thread);},
     onContinuation: fact => {publisher.continueTurn(fact);}});
   const frame = (side: 'client' | 'server', data: object) => {observer.observe(side, Buffer.from(JSON.stringify(data) + '\n'));};
   const notice = (method: string, params: object) => frame('server', {method, params: {threadId: 'thread-a', ...params}});
@@ -267,6 +268,7 @@ it('a goal continues through the enrolled Desktop stream and both credentials re
   assert.deepEqual(during.attention.items, []);
   frame('server', {method:'item/commandExecution/requestApproval',id: 2,params:{threadId:'thread-a',turnId:'auto'}});
   await waitFor(async () => (await world.records())[0]?.attention.items.length === 1);
+  observer.reset();
   turn('auto','failed');
   await waitFor(async () => (await world.records())[0]?.work.state === 'idle');
   const final = (await world.records())[0]; assert.ok(final);

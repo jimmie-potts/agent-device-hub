@@ -11,6 +11,7 @@ export type CodexObserverOptions = {
   now?: () => number;
   onAttention?: (fact: CodexAttention) => void;
   onContinuation?: (fact: CodexContinuation) => void;
+  onContinuationGap?: (thread?: string) => void;
   onReady?: () => void;
   onGap?: () => void;
 };
@@ -108,7 +109,7 @@ export class CodexReadObserver {
     } catch {this.close();}
   }
 
-  /** Owner-stream gaps invalidate every candidate; a later sync permits only new native actions. */
+  /** A copy gap cancels candidates and unsent starts. A dispatched turn still owns its exact native terminal. */
   reset(): void {
     this.#continuations?.reset();
     this.#threads.clear();
@@ -201,7 +202,7 @@ export class CodexReadObserver {
       if ((capabilities != null && !fields(capabilities)) || (omitted != null && (!Array.isArray(omitted) ||
         omitted.some(method => typeof method !== 'string' || method === 'serverRequest/resolved')))) this.#lostCoverage();
       if (!this.#gap && this.#options.onContinuation && CodexContinuations.supported(omitted)) {
-        this.#continuations = new CodexContinuations(this.#options.bind, this.#options.onContinuation);
+        this.#continuations = new CodexContinuations(this.#options.bind, this.#options.onContinuation, this.#options.onContinuationGap);
       }
       this.#track(key, {kind: 'initialize', at: now}); return;
     }

@@ -80,6 +80,12 @@ connection. A client request to start work, a lost frame or a sync gap
 discards the candidate. This limit applies only to matching adjacent
 notifications. Silence never stops work or dismisses an approval.
 
+A sync gap drops starts still waiting in the observer queue. A turn already
+sent can still report its exact terminal on the same native connection.
+Steering work or replaying the previous completion does not erase this
+binding. An Interrupt that reaches the owner before a queued start prevents
+it from reviving that turn.
+
 The core accepts the handoff only on the same generation and completed
 predecessor with no pending attention. Stop and Interrupt remain the usual
 terminal signals. A failed or interrupted continuation without its terminal

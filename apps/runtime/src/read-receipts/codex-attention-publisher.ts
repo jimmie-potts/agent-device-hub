@@ -26,7 +26,9 @@ async function enroll(path: string): Promise<Enrollment | undefined> {
 export class CodexAttentionPublisher {
   readonly enrollment: Promise<void>;
   readonly #report: (coverage: Coverage) => void;
-  readonly #queue: CodexAttention[] = [];
+  #queue: CodexAttention[] = [];
+  // A pair shares its binding by reference only inside this observer. An unsent start cannot arm an end.
+  readonly #dispatched = new WeakSet<CodexContinuation['event']['continuation']>();
   // A degraded connection can still finish its own requests. Never take over a fallback hint mid-turn.
   readonly #admitted = new Set<string>();
   #enrollment: Enrollment | undefined;
@@ -51,9 +53,15 @@ export class CodexAttentionPublisher {
     this.#start();
   }
 
+  discardStarts(thread?: string): void {
+    this.#queue = this.#queue.filter(({event, sessionId}) => !(event.kind === 'turn-started' &&
+      'continuation' in event && (thread === undefined || thread === sessionId)));
+  }
+
   gap(): void {
     if (this.#lost) return;
     this.#lost = true;
+    this.discardStarts();
     if (!this.#closed) this.#report('degraded');
   }
 
@@ -61,7 +69,7 @@ export class CodexAttentionPublisher {
 
   /** Reading a completed turn grants no lifecycle authority. Match the two independently enrolled feeds. */
   continueTurn(fact: CodexContinuation): void {
-    if (this.#closed || this.#lost || !this.#ready || !this.#enrollment) return;
+    if (this.#closed || !this.#ready || !this.#enrollment || (this.#lost && fact.event.kind === 'turn-started')) return;
     const {identity, sessionId, turn, observedAtMs, event} = fact;
     const {feed} = this.#enrollment;
     if (identity.provider !== feed.provider || identity.client !== feed.client || identity.hostId !== feed.hostId ||
@@ -106,12 +114,14 @@ export class CodexAttentionPublisher {
       const fact = this.#queue.shift();
       if (!fact) break;
       const {sessionId, observedAtMs, event, turn} = fact;
+      if ('continuation' in event && event.kind !== 'turn-started' && !this.#dispatched.delete(event.continuation)) continue;
       const {key, draft} = lifecycleMessage({identity: {...feed, sessionId}, parent: {status: 'unknown'},
         ordering: {status: 'unknown'}, turn, observedAtMs, event});
       const message = prepareMessage(source, draft, {now: () => observedAtMs});
       for (let backoff = 200; !this.#closed; backoff = Math.min(2000, backoff * 2)) {
         const remaining = observedAtMs + 30_000 - Date.now();
         if (remaining <= 0) {this.gap(); break;}
+        if ('continuation' in event && event.kind === 'turn-started') this.#dispatched.add(event.continuation);
         const result = await publishOnce({source, token, url, timeoutMs: Math.min(2400, remaining)}, key, message);
         if (this.#closed) return;
         if (result.status === 'published') {

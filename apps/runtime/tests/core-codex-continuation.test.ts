@@ -241,3 +241,35 @@ it('a continuation cannot replace ordered work, a child, or an ambiguous turn', 
   await take(ordered, turnEnded, 'first', {ordering: {...ordering, sequence: 2}});
   assert.equal(await take(ordered, continuation(record(ordered).generation), 'next'), 'stale');
 });
+
+it('an unselected Interrupt prevents a later automatic start without changing the selected finish', async context => {
+  for (const restart of [false, true]) {
+    const w = await World.open(context);
+    const gen = await finish(w);
+    const before = record(w);
+    const index = w.published.length;
+    await take(w, {kind: 'turn-interrupted'}, 'next');
+    assert.deepEqual(record(w), before);
+    assert.equal(w.published.length, index);
+    if (restart) await w.crashAndRestart();
+    assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+    assert.deepEqual(record(w), before);
+    assert.equal(await take(w, continuation(gen), 'another'), 'applied');
+    await take(w, {kind: 'turn-interrupted'}, 'other');
+    assert.equal(await take(w, continuation(gen, 'first', 'turn-ended'), 'another'), 'applied');
+    assert.equal(record(w).work.state, 'idle');
+  }
+});
+
+it('an overtaking Interrupt keeps unrelated waits and prevents revival after their resolution', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  await take(w, approvalPrompt('held'));
+  await take(w, unknownApproval, 'next');
+  await take(w, {kind: 'turn-interrupted'}, 'next');
+  assert.deepEqual(record(w).attention.items.map(item => item.id), [{status: 'known', id: 'held'}]);
+  await take(w, {kind: 'attention-resolved', attention: {status: 'known', id: 'held'}});
+  assert.equal(record(w).attention.items.length, 0);
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  assert.equal(record(w).work.state, 'idle');
+});

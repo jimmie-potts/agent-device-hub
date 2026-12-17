@@ -294,7 +294,7 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   const session = reduced.session;
   if (session === undefined) return empty(state, reduced.outcome);
   const outcome = reduced.outcome === 'ambiguous' ? 'ambiguous' : 'applied';
-  // A terminal hook naming an unselected Claude prompt can only change its own waits and private guard.
+  // A terminal hook naming an unselected prompt can only change its own waits and private guard.
   if (reduced.attentionOnly === true) return changedOne(state, session, outcome, occurrencesOf(observation, previous, session, reduced.fresh));
   let displaced: {removed: TransitionResult['removed']; guards: readonly RetirementGuard[]} | undefined;
   if (full) {

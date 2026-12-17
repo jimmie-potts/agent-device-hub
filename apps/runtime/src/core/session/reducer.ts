@@ -377,10 +377,18 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
         if (session.notices.length >= SESSION_LIMITS.notices) return {outcome: 'ambiguous', fresh: false, capacity: true};
         rememberClaudeEnd(session, turn.id, 'unselected-stop');
       }
+      // An Interrupt can beat the observer's queued start. Retire only its turn on a completed root.
+      // While work is active, preserve the selected turn's predecessor for a matching terminal fallback.
+      const overtaken = event.kind === 'turn-interrupted' && bestEffort && session.identity.provider === 'codex' &&
+        session.identity.client === 'local' && session.parent.status !== 'known' && observation.parent.status !== 'known' &&
+        session.activity === 'idle' && session.notices.some(notice => sameTurn(notice.turn, session.turn));
+      if (overtaken) retire(session, turn);
       forgetTurnDialogs(session, observation);
-      if (event.kind !== 'turn-ended' && !newlyClosed && session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
+      if (event.kind !== 'turn-ended' && !newlyClosed && !overtaken && session.attention.length === previous.attention.length) {
+        return {outcome: 'stale', fresh: false};
+      }
       remember();
-      return {session, outcome: 'applied', fresh: false, ...(claudeEnd ? {attentionOnly: true} : {})};
+      return {session, outcome: 'applied', fresh: false, ...(claudeEnd || overtaken ? {attentionOnly: true} : {})};
     }
     if (comparable) {
       // An ordered, newer start is as good evidence of the new turn as a best-effort one (Hub #505). No producer sent
