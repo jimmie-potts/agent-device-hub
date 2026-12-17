@@ -16,6 +16,15 @@ core owns room identity/history; the apartment view renders the reports. Follow
 [diagnostic contract](observability-contract.md). No Home Assistant deployment,
 broker, generic sensor framework, identity inference or device actuation is needed.
 
+## Independent readings after the pilot
+
+The [independent signal contract](../modules/presence-pro/README.md#independent-signal-history)
+extends this pilot. It records separate stock callbacks, including repeats,
+as bounded SDK occurrences through the same owner and private core history.
+The small record below continues to describe the live map. The initial
+pilot limits on physical evidence still apply to the new channels until
+separately verified.
+
 ## What the stock interface establishes
 
 Research used official Pro **v1.3.0**, commit

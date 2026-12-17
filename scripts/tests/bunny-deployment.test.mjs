@@ -49,6 +49,8 @@ async function fixture(t) {
     if(args[0]==='start'){Object.assign(info.State,{Status:'running',Running:true,Pid:124});await writeFile(state,'latest-before\nnew-candidate-state\n');return '';}
     if(args[0]==='rm')return '';
     if(args[0]==='run'&&args.at(-1)==='/backup/snapshot-1')return JSON.stringify({status:'absent'});
+    if(args.includes('worker-prepare-history'))return JSON.stringify({operation:'prepare-history',status:'complete',history:true,built:0,durationMs:10,
+      manifestSha256:'7'.repeat(64),image:args[args.indexOf('--entrypoint')+2],candidate:args.find(x=>x.startsWith('BUNNY_MAINTENANCE_REVISION=')).split('=')[1]});
     if(args[0]==='run')return JSON.stringify(args.includes('worker-backup')?{operation:'backup',status:'complete',files:2}:{stateSha256:'9'.repeat(64),manifestSha256:'7'.repeat(64),configSha256:'8'.repeat(64)});
     if(args[0]==='exec')return JSON.stringify(args.includes('-e')?{client:'trusted-browser',status:'passed'}:{schema:'runtime-health/1.0',status:'ok',modules:[{name:'core',state:'running'}]});
     throw Error('unexpected command '+JSON.stringify(args));
@@ -59,12 +61,20 @@ test('qualified batch backs up stopped writer, preserves private resources and r
   const f=await fixture(t);assert.equal((await f.deploy()).outcome,'succeeded');
   const beforeBackup=f.calls.findIndex(a=>a.includes('worker-backup'));
   assert.ok(f.calls.findIndex(a=>a[0]==='stop')<beforeBackup);
-  assert.ok(beforeBackup<f.calls.findIndex(a=>a[0]==='rm'));
+  const preparation=f.calls.findIndex(a=>a.includes('worker-prepare-history'));
+  assert.ok(beforeBackup<preparation && preparation<f.calls.findIndex(a=>a[0]==='rm'), 'verify history after backup and before removal');
+  const worker=f.calls[preparation];
+  assert.ok(worker.includes(newImage) && worker.includes('--network=none') && worker.includes('--read-only'));
+  assert.ok(worker.includes('type=volume,source=archives,target=/backup,readonly'));
+  assert.ok(worker.includes('BUNNY_HISTORY_MANIFEST='+'7'.repeat(64)));
+  assert.equal(worker.filter(arg=>arg==='--mount').length,2);
   assert.ok(!f.calls.some(a=>a.includes('-v')||a[0]==='restore'));
   const record=JSON.parse(await readFile(join(f.root,'synthetic.records','batch-synthetic.json'),'utf8'));
   assert.equal(record.schema,'bunny-batch-record/1.0');assert.equal(record.outcome,'succeeded');assert.equal(record.targetImage,newImage);assert.ok(record.writerReleasedAt);
   assert.equal(await readPending({root:f.root,project:'synthetic'}),undefined);
   assert.equal(record.recovery.status,'unknown');
+  assert.equal(record.historyPreparation.image,newImage);
+  assert.equal(record.historyPreparation.built,0);
 });
 test('the real sign-in resolver can find the deployed revision before the batch succeeds',async t=>{
   const f=await fixture(t);
@@ -239,3 +249,30 @@ test('the deploy command reaches its entry point through a symlinked path',{skip
     assert.deepEqual(result,{code:1,stdout:'',stderr:refusalMessage(Error('deployment-refused'))},path);
   }
 });
+
+for (const fault of ['lost reply', 'wrong backup', 'wrong image', 'moved writer', 'malformed']) {
+  test(`a history preparation fault holds the stopped instance before activation: ${fault}`, async t => {
+    const f = await fixture(t);
+    const run = f.run;
+    f.run = async args => {
+      const response = await run(args);
+      if (!args.includes('worker-prepare-history')) return response;
+      if (fault === 'lost reply') throw new Error('private synthetic failure');
+      if (fault === 'malformed') return '{}';
+      if (fault === 'moved writer') f.info.State.Running = true;
+      const result = JSON.parse(response);
+      if (fault === 'wrong backup') result.manifestSha256 = 'e'.repeat(64);
+      if (fault === 'wrong image') result.image = oldImage;
+      return JSON.stringify(result);
+    };
+    await assert.rejects(f.deploy());
+    const pending = await readPending({root: f.root, project: 'synthetic'});
+    assert.equal(pending.failedPhase, 'preparing-history');
+    assert.equal(pending.outcome, 'uncertain');
+    assert.ok(!JSON.stringify(pending).includes('private synthetic failure'));
+    await assert.rejects(f.deploy());
+    assert.equal(f.calls.filter(a => a.includes('worker-prepare-history')).length, 1);
+    assert.ok(!f.calls.some(a => ['rm','start'].includes(a[0]) || a.includes('create')));
+    assert.equal(await readFile(f.state, 'utf8'), 'latest-before\n');
+  });
+}

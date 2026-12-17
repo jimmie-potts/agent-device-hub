@@ -1,6 +1,6 @@
 import {MessageValidator, SCHEMA_BASE, type Message} from '@jimmie-potts/event-contracts/v2';
 import {registerCoreFamilies} from '@jimmie-potts/event-contracts/v2/families';
-import {FAMILY, SCHEMA, SOURCE, TYPE, type PresenceObservation} from './contracts.js';
+import {FAMILY, SCHEMA, SIGNAL_BATCH_SIZE, SIGNAL_SCHEMA, SIGNAL_TYPE, SIGNAL_UNITS, SOURCE, TYPE, type PresenceObservation, type SignalBatch} from './contracts.js';
 
 const block = (name: string): object => ({$ref: `${SCHEMA_BASE}blocks/2.0#/$defs/${name}`});
 const closed = (properties: Record<string, object>): object => ({type: 'object', additionalProperties: false, required: Object.keys(properties), properties});
@@ -17,8 +17,36 @@ const body = closed({id: block('id'), sensorId: block('id'), revision: block('re
   occupancy: report(occupancy), held: report(tagged({type: 'boolean'})),
   zones: {type: 'array', maxItems: 4, items: closed({id: block('id'), roomId: block('id'), value: occupancy, receivedAtMs: instant})},
   targets: {type: 'array', maxItems: 3, items: target}});
-export const presenceSchemas: Readonly<Record<string, object>> = {[SCHEMA]: {$schema: 'https://json-schema.org/draft/2020-12/schema', $id: SCHEMA, ...body}};
+const channel = {type: 'string', maxLength: 133,
+  pattern: '^(occupancy|held|pir|static|tracking|mmwave|zone-[a-z0-9]+(-[a-z0-9]+)*|target-[123]-(active|x|y|speed|distance|angle|resolution))$'};
+const receipt = {channel, receivedAtMs: block('instantMs'), possiblyCached: {type: 'boolean'}, unit: {enum: SIGNAL_UNITS}};
+const signals = closed({
+  sensorId: block('id'), runId: {type: 'string', pattern: '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'},
+  connection: block('revision'), mappingRevision: block('revision'), calibrationRevision: tagged(block('revision')),
+  configured: {type: 'array', minItems: 1, maxItems: 31, uniqueItems: true, items: channel},
+  sequence: block('revision'), receivedAtMs: block('instantMs'), dropped: {type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER},
+  event: {enum: ['readings', 'connected', 'disconnected']},
+  readings: {type: 'array', maxItems: SIGNAL_BATCH_SIZE, items: {oneOf: [
+    closed({...receipt, status: {enum: ['missing', 'invalid']}}),
+    closed({...receipt, status: {const: 'reported'}, value: {oneOf: [number, {type: 'boolean'}]}}),
+  ]}},
+});
+export const presenceSchemas: Readonly<Record<string, object>> = {
+  [SCHEMA]: {$schema: 'https://json-schema.org/draft/2020-12/schema', $id: SCHEMA, ...body},
+  [SIGNAL_SCHEMA]: {$schema: 'https://json-schema.org/draft/2020-12/schema', $id: SIGNAL_SCHEMA, ...signals},
+};
 export function registerPresenceFamilies(validator: MessageValidator): void {
+  validator.register(SIGNAL_SCHEMA, presenceSchemas[SIGNAL_SCHEMA] as object, (message: Message) => {
+    const batch = message.data as unknown as SignalBatch;
+    if (message.kind !== 'occurrence' || message.type !== SIGNAL_TYPE || message.source !== SOURCE || message.subject !== batch.sensorId) return 'signal identity mismatch';
+    if ((batch.event === 'readings') !== (batch.readings.length > 0) || !batch.configured.includes('occupancy')) return 'invalid signal batch';
+    for (const item of batch.readings) {
+      const binary = !item.channel.startsWith('target-') || item.channel.endsWith('-active');
+      if (!batch.configured.includes(item.channel) || binary !== (item.unit === 'binary')
+        || item.status === 'reported' && binary !== (typeof item.value === 'boolean')) return 'signal binding mismatch';
+    }
+    return undefined;
+  });
   validator.register(SCHEMA, presenceSchemas[SCHEMA] as object, (message: Message) => {
     const state = message.data as unknown as PresenceObservation;
     if (message.kind !== 'state' || message.type !== TYPE || message.source !== SOURCE || message.subject !== state.id || state.id !== state.sensorId) return 'presence owner/kind/type/identity mismatch';

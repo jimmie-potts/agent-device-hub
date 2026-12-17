@@ -60,7 +60,9 @@ during a session leaves the core stopped until the next sign-in.
    replacement image and matching scripts manually, then follow
    [Replace an image](#replace-an-image). Preserve the previous image and latest
    state if the new start fails; do not assume an older reader can reopen changed
-   stores. The core store's history migration (#1740) applies here too: check the
+   stores. Include [history preparation](#prepare-history-before-activation)
+   in the downtime and free space assessment. The earlier fact log also
+   needs space on older stores. Check the
    state volume's free space against
    [Core history fact log](../apps/runtime/UPGRADE.md#core-history-fact-log).
 6. For owner-selected recovery, preserve the failed/latest instance and state,
@@ -710,6 +712,61 @@ docker compose -f ~/.local/share/bunny/diagnostics/current/compose.yaml down -v
 That removes only this project's containers, network and the three
 `bunny-diagnostics_*` volumes.
 
+## Prepare history before activation
+
+A forward [qualified batch](#deploy-a-qualified-batch) performs this step
+automatically. Use the operator from the selected release. Include the
+[space and time estimate](../apps/runtime/UPGRADE.md#plan-space-and-downtime)
+in the forward assessment. Keep the start hold in place. The operator
+checks PID zero and the preserved volumes, then runs the qualified image
+without networking. It mounts only state and the read-only archive.
+The worker holds the existing core lease while comparing the backup's
+core database and sidecars with the stopped copy, preparing history and
+checking the committed definitions on reopen. It releases the lease
+before the operator removes the stopped container. The private batch
+record binds the result to the image, revision and manifest digest.
+
+For manual forward replacement, first [back up the stopped instance](#back-up-a-stopped-instance)
+to a named volume. Use the same project, Compose file, archive volume
+and snapshot. When the old image predates preparation, select the
+qualified forward helper against that exact stopped baseline. If backup
+used a qualification request, use a new request ID for preparation.
+The hosted download directory belongs to one request only.
+
+```sh
+node scripts/bunny.mjs prepare-history UNIQUE_SNAPSHOT --project SELECTED_PROJECT --compose PRIVATE_COMPOSE --archive-volume PRIVATE_ARCHIVE_VOLUME --qualification-request PRIVATE_FORWARD_REQUEST
+```
+
+Omit `--qualification-request` only when the selected stopped container
+already uses the intended image with preparation support. For local
+Compose replacement without a hosted helper, retain the original backup,
+create the reviewed replacement stopped, verify its identity and volumes,
+then take another stopped backup with that image and prepare against that
+new snapshot before the first start. A new empty volume needs no upgrade.
+Direct container starts, sign-in, CLI and simulated runtimes all use the
+core's schema check. Standalone state directories use the
+[standalone command](../apps/runtime/UPGRADE.md#history-read-indexes).
+
+Require a successful exit and a complete result. No reply, a stale
+backup, a failed check or a changed writer means stop. Preserve the
+latest state and WAL, inspect the phase and actual process and image
+identity, then reconcile any pending batch. For a manual preparation, inspect the
+private `~/.local/state/bunny-operations/<project>.pending.json`. After confirming
+the worker has exited and the original container is still stopped, use
+its pending operation ID with the same project.
+
+```sh
+node scripts/bunny.mjs reconcile-history PENDING_ID --project SELECTED_PROJECT
+```
+
+The operator checks the worker, stopped container ID, image and volume
+mounts before releasing the hold. Reconciliation records that observation
+only. Leave the runtime stopped until preparation succeeds. Correct the
+cause and use
+a new request and fresh verified backup for an explicit retry. A retry
+checks the latest schema even when a previous commit lacked a receipt.
+Never restore an old snapshot to retry preparation.
+
 ## Replace an image
 
 Set the [start hold](#hold-the-core-stopped) first, and remove it once the replacement
@@ -730,7 +787,9 @@ fresh provisioning again. Before starting, inspect that the new container uses
 exactly the recorded private volumes, intended image, network, admission settings
 and `restart=no`; stop on an ownership mismatch or an unreadable result.
 
-Use the operator's explicit project/Compose selection to start, then verify
+Complete [history preparation](#prepare-history-before-activation) for a
+forward replacement before starting. Use the operator's explicit
+project/Compose selection to start, then verify
 process state, runtime health and the selected client path. If verification fails,
 stop the owned replacement and preserve its latest state for diagnosis. Returning
 to an old image or snapshot requires the separate compatibility and recovery
@@ -1190,14 +1249,14 @@ On the selected Mac host, every cooperating write uses one private POSIX directo
 `~/.local/state/bunny-operations`, outside Git. Each project has one empty SQLite coordination file ending in
 `.operation-owner`, a pending marker and a records directory. Deployment, manual
 maintenance and reconciliation use the runtime core's same lease helper on that
-file. Process death releases the OS lease, while the pending marker remains. Manual `start`, `stop`, `backup` and `restore`
+file. Process death releases the OS lease, while the pending marker remains. Manual `start`, `stop`, `backup`, `prepare-history` and `restore`
 commands use the same guard; `status` stays read-only. Do not bypass an active
 operation with direct Docker/Compose commands, an old operator revision or another
 host. The lock coordinates these host commands; the runtime still owns its actual
 store/device leases. No lock claims to exclude a different computer.
 
-The operator records intent before stop, backup, removal, creation, start, health
-and client verification. It verifies PID zero before backup/removal, removes only
+The operator records intent before stop, backup, forward history preparation,
+removal, creation, start, health and client verification. It verifies PID zero before backup/removal, removes only
 the selected stopped container without its volumes and starts only the exact
 replacement after checking its preserved resources. Health must identify every
 `requiredModules` entry as running. The fixed client probe signs into the local

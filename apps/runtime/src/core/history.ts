@@ -19,7 +19,7 @@
 // writes no row and updates the entity's open span in `core_history_span`, beside the log. A state that differs writes a change row against the last row's record, with
 // the span it closes. For a family a module publishes on a poll, a confirmation after a silence longer than the gap
 // writes one gap row. The span table is never part of the log: `after` reads rows only, and rows are never updated.
-import {indexHistory} from './history-indexes.js';
+import {initializeHistoryIndexes} from './history-indexes.js';
 import {historyWindow} from './history-window.js';
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync, StatementSync} from 'node:sqlite';
@@ -542,6 +542,7 @@ function migrate(database: DatabaseSync): string {
     CREATE TABLE IF NOT EXISTS core_history_span (source TEXT NOT NULL, family TEXT NOT NULL, id TEXT NOT NULL, row_revision INTEGER, seen_revision INTEGER NOT NULL,
       seen_message_id TEXT NOT NULL, seen_type TEXT NOT NULL, since_at_ms INTEGER, confirmed_at_ms INTEGER NOT NULL, confirmations INTEGER NOT NULL,
       PRIMARY KEY (source, family, id)) STRICT`);
+  initializeHistoryIndexes(database);
   database.prepare('INSERT INTO core_origin VALUES (1, ?) ON CONFLICT (only) DO NOTHING').run(randomUUID());
   const {origin} = database.prepare('SELECT origin FROM core_origin WHERE only = 1').get() as {origin: string};
   // A store written before #1740 lacks the columns; they are added as the store's parts add theirs (music-lighting.ts).
@@ -561,6 +562,5 @@ function migrate(database: DatabaseSync): string {
   database.exec(`DROP INDEX IF EXISTS core_history_message;
     CREATE UNIQUE INDEX IF NOT EXISTS core_history_origin ON core_history (origin, origin_seq);
     CREATE UNIQUE INDEX IF NOT EXISTS core_history_origin_message ON core_history (origin, source, message_id) WHERE message_id IS NOT NULL`);
-  indexHistory(database);
   return origin;
 }
