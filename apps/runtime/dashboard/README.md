@@ -906,7 +906,13 @@ The page computes that age against its own clock from the record's
 `lastEvidenceAtMs`, which the core publishes to the minute, so a stuck
 "working" session can be told apart from real work without another read or any
 polling. Approval, input and question attention add amber highlighting and
-text. Native card disclosure repeats the evidence age, attention lines, retained notices and their acknowledgments,
+text. Home and Habitat say **Check approval** when local Codex reports
+only unidentified approvals and the hub marks attention unconfirmed. An
+automatic review can produce the same hook. The card keeps its priority
+and still counts under **Needs you**. An identified approval on that turn
+restores **Waiting for approval** until that request ends.
+
+Native card disclosure repeats the evidence age, attention lines, retained notices and their acknowledgments,
 source/session/work/read/parent/child evidence, any companions and optional label editing.
 Collapse and filtering retain drafts; replacing a generation retires them.
 Read-only callers see the same evidence without label controls. A card is

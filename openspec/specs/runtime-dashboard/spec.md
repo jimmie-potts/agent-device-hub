@@ -65,6 +65,11 @@ The dashboard SHALL keep one copy of the core's `session` family through SDK syn
 - **WHEN** a hook observes a session start and a turn, then an approval prompt, then its resolution
 - **THEN** the session appears quiet, then working by its title and client, then waits for approval with an amber card and written attention state, with its attention line available on expansion, then works again with no attention, and the page sends nothing
 
+#### Scenario: Local Codex cannot confirm a human approval
+- **WHEN** every attention item is an unidentified local Codex approval and the shared session view reports unconfirmed attention
+- **THEN** Home and Habitat say Check approval and retain the same attention priority and count
+- **AND** adding an identified approval shows Waiting for approval until that request resolves, leaving Check approval for the unidentified item
+
 #### Scenario: A reconnect resyncs with nothing replayed
 - **WHEN** the runtime ends the page's stream and the hook observes a turn's end and a new session meanwhile
 - **THEN** the page syncs again and shows the finished turn unread and the new session, and sends no command

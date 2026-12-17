@@ -63,16 +63,19 @@ The pending receipt honestly records a null artifact until the host copies and
 validates only the fixed image build manifest from the owned created container.
 That readback is saved before startup. No native/image mismatch is ignored.
 
-The selected `mac-codex-local` capture invokes the real metadata-only hook against
-the synthetic core, observes Working, Waiting for approval, a subagent's own
-Working card and Finished in the browser, checks the approval's removal at its
-turn's Stop and the child's known parent, checks retained
-completion, content exclusion, source-bound ingest/read/control/admin refusals,
-Host/Origin admission, stalled/unavailable receivers and browser recovery. It
+The `mac-codex-local` capture shows **Waiting for approval** for two routed
+requests. Resolving the second leaves the first open. Resolving the first
+returns the card to **Working**. The real metadata-only hook then sends an
+unidentified request to the synthetic core. The card says **Check approval**
+until that turn's Stop. The capture also checks the child's known parent,
+retained completion, content exclusion, source-bound ingest/read/control/admin
+refusals, Host/Origin admission, stalled or unavailable receivers and browser
+recovery. It
 uses no installed credential, Codex hook settings, history or personal store.
 It does not establish that an installed client emitted every supported hook.
 The recording labels its synthetic actions, scrolls the actual status badge
-into view and pauses on Working, Waiting for approval, the subagent and Finished. Browser recovery uses visible
+into view and pauses on Working, both approval states, the subagent and
+Finished. Browser recovery uses visible
 target/pointer/click cues that respect reduced motion. The final screenshot
 keeps the recorded viewport rather than resizing it; other capture steps retain
 their existing full-page default. After the restart, recovery must show the

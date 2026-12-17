@@ -5,7 +5,7 @@ import {chromium} from 'playwright';
 import {openJourneyContext} from './browser-context.ts';
 import {changes,feed,startWorld,holdDashboardStream} from './harness.ts';
 import {openHabitat} from './navigation-helpers.ts';
-import {IDENTITY} from '../../dist/tests/fixtures/agents.js';
+import {IDENTITY,approvalPrompt,approvalResolved,unknownApproval} from '../../dist/tests/fixtures/agents.js';
 const world=await startWorld(),browser=await chromium.launch({headless:true});
 const output=process.env.DASHBOARD_RECEIPTS;if(output!==undefined)await mkdir(output,{recursive:true});
 try{
@@ -71,5 +71,34 @@ try{
  await desktop.goto(world.url+'/#/habitat');await feed(desktop,'connected');await desktop.locator('#habitat[data-ready=true]').waitFor();await desktop.locator('#live-session').selectOption({label:'Synthetic desktop conversation · Codex Desktop'});await desktop.locator('#live-bunny').selectOption('0');await desktop.locator('#live-bind').click();
  await desktop.locator('#agent-0').click();assert.equal(navigations.length,0);await desktop.waitForTimeout(650);await desktop.locator('#agent-0').click();await desktop.waitForTimeout(100);assert.deepEqual(navigations,[`codex://threads/${native}`]);
  await desktop.locator('#agent-0').focus();await desktop.keyboard.press('Enter');assert.equal(navigations.length,1);await desktop.keyboard.press('Space');await desktop.waitForTimeout(100);assert.equal(navigations.length,2);assert.deepEqual(desktopSent,[]);await windows.close();
+ // An unidentified local hook may be an automatic review. A separately routed request on the same turn takes priority.
+ const local={identity:{...IDENTITY,provider:'codex',client:'local',sourceId:'codex-local-hooks',sessionId:'synthetic-local'}} as const;
+ await world.observe({kind:'turn-started'},local);
+ await world.observe(unknownApproval,local);
+ const card=page.locator('.agent-status-card[data-attention=true]').filter({hasText:'synthetic-local'});
+ await card.locator('.agent-state .chip').filter({hasText:'Check approval'}).waitFor();
+ await card.locator('summary').click();
+ await card.getByText('Approval · unconfirmed',{exact:true}).waitFor();
+ await openHabitat(page);
+ await page.locator('#habitat[data-ready=true]').waitFor();
+ await page.locator('#live-session').selectOption({label:'synthetic-local · Codex (local)'});
+ await page.locator('#live-bunny').selectOption('0');
+ await page.locator('#live-bind').click();
+ const checkResident=async(text:string):Promise<void>=>{
+  await page.locator('#agent-0[data-state=approval] .agent-status-text').filter({hasText:text}).waitFor();
+  assert.equal(await page.locator('#agent-state option:checked').textContent(),text);
+  assert.ok((await page.locator('#live-detail').innerText()).includes(text));
+ };
+ await checkResident('Check approval');
+ await world.observe(approvalPrompt('routed'),local);
+ await checkResident('Waiting for approval');
+ assert.match(await page.locator('#summary').innerText(),/1 waiting$/);
+ await world.observe(approvalResolved('routed'),local);
+ await checkResident('Check approval');
+ assert.match(await page.locator('#summary').innerText(),/1 needs attention$/);
+ await page.locator('#live-mode').selectOption('demo');
+ assert.equal(await page.locator('#agent-state option[value=approval]').textContent(),'Waiting for approval');
+ assert.deepEqual(sent,[]);assert.deepEqual(errors,[]);
+
  await context.close();process.stdout.write(JSON.stringify({journey:'shared-habitat',capacity:10,overflow:2,singleConnection:true,reconnect:true,import:true,cleanup:true,commands:0,physical:false})+'\n');
 }finally{await browser.close();await world.close();}
