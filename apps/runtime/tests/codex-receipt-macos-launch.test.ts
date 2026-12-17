@@ -52,11 +52,16 @@ child.spawnSync = (file, args, options) => {
     } else assert.equal(args.length, 2);
     return {status: 0};
   }
+  if (file === '/usr/bin/pgrep') {
+    assert.deepEqual(args.slice(0, -1), ['-P', '11', '-f', '-x']);
+    assert.ok(args.at(-1).includes(' exec-server '));
+    return {status: 0, stdout: '14'};
+  }
   assert.equal(file, '/bin/ps');
   assert.equal(args.at(-1), 'pid=,ppid=,state=,comm=');
   assert.equal(activations, mode === '--dock' ? 1 : 0);
   return {status: 0, stdout: ['11 1 S ' + join(bundle, 'Contents/MacOS/Synthetic'),
-    '12 11 S BunnyPublished', '13 12 S ' + native].join('\\n')};
+    '12 11 S BunnyPublished', '13 12 S ' + native, '14 11 S ' + native].join('\\n')};
 };
 syncBuiltinESMExports();
 `);

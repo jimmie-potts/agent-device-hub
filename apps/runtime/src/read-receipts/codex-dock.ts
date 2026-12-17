@@ -5,8 +5,26 @@ import {setTimeout as wait} from 'node:timers/promises';
 type Coverage = 'observing' | 'published' | 'degraded';
 type Process = {pid: string; parent: string; name: string; active: boolean};
 
+type ExecutionProbe = (parent: string, candidate: string, executable: string) => boolean;
+
+// Desktop also runs a direct exec-server from the same executable. Only the OS
+// matches its complete launch form. Never request argument text or pass values
+// from configuration to the launcher. A different layout stays ambiguous.
+export function isDesktopExecutionHelper(parent: string, candidate: string, executable: string): boolean {
+  const literal = executable.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  // pgrep matches flattened arguments. Require a single config field, the
+  // known flag sequence, a remote URL and an ID longer than "app-server".
+  const pattern = '^' + literal + ' (-c|--config) [^[:space:]=]+=[^[:space:]]* exec-server' +
+    ' --concurrent-requests [1-9][0-9]* --remote [[:alpha:]][[:alnum:]+.-]*://[^[:space:]]+' +
+    ' --environment-id [[:alnum:]_-]{11,}$';
+  const result = spawnSync('/usr/bin/pgrep', ['-P', parent, '-f', '-x', pattern],
+    {encoding: 'utf8', timeout: 500, maxBuffer: 256, stdio: ['ignore', 'pipe', 'ignore']});
+  return result.status === 0 && !result.error && result.stdout.trim() === candidate;
+}
+
 /** Only advisory. The observer owns its title. No title or process identity authorizes a lifecycle event. */
-export function desktopCoverage(table: string, application: string, native: string): Coverage {
+export function desktopCoverage(table: string, application: string, native: string,
+  checkHelper?: ExecutionProbe): Coverage {
   const rows: Process[] = [];
   for (const line of table.split('\n')) {
     const row = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/u.exec(line);
@@ -32,8 +50,12 @@ export function desktopCoverage(table: string, application: string, native: stri
   // Even a sibling without an observer title can own a competing connection.
   const parents = new Set([app.pid, ...direct.map(row => row.pid)]);
   const servers = rows.filter(row => parents.has(row.parent) && isNative(row));
-  const [server] = servers;
-  if (!server || !server.active || servers.length !== 1 || server.parent !== observer.pid) return 'degraded';
+  const owned = servers.filter(row => row.parent === observer.pid);
+  if (owned.length !== 1 || !owned[0]?.active) return 'degraded';
+  if (servers.length > 1) {
+    const extra = servers.find(row => row.parent === app.pid);
+    if (servers.length !== 2 || !extra?.active || !checkHelper?.(app.pid, extra.pid, extra.name)) return 'degraded';
+  }
   if (observer.name === 'BunnyObserving') return 'observing';
   if (observer.name === 'BunnyPublished') return 'published';
   return 'degraded';
@@ -53,7 +75,7 @@ function inspect({application, native}: DesktopLaunch): Coverage {
   // comm deliberately excludes arguments. Discard the snapshot after this check.
   const ps = spawnSync('/bin/ps', ['-ww', '-ax', '-o', 'pid=,ppid=,state=,comm='],
     {encoding: 'utf8', timeout: 1000, maxBuffer: 2 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore']});
-  return ps.status === 0 ? desktopCoverage(ps.stdout, application, native) : 'degraded';
+  return ps.status === 0 ? desktopCoverage(ps.stdout, application, native, isDesktopExecutionHelper) : 'degraded';
 }
 
 /** A launch request accepted by macOS says nothing about the observer or delivery. */

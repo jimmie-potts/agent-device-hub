@@ -291,11 +291,19 @@ and makes no activation attempt. Check `coverage` separately.
   assurance about a specific event, read receipt or physical display.
 - `degraded` means the connection could not be confirmed. Examples include
   an ordinary launch, startup still in progress, missing enrollment, failed
-  publication, a suspended app, observer or server, or a second bundled
-  server under the same app.
+  publication, a suspended app, observer or server, or a second possible
+  app server under the same app.
 
-The check uses the observer's short process title and its parent and child
-executables. It reads no command arguments. The result is advisory and can
+Desktop can start an execution helper (`exec-server`) directly alongside
+the observed `app-server`. Both use the same executable. If the active
+observer has exactly one running server and Desktop has one extra direct
+candidate, the launcher asks macOS `pgrep` to match the helper’s full
+launch form under that parent. Only the single expected process ID can
+confirm the helper. A changed flag layout, another server, an ambiguous
+match or a failed check leaves coverage degraded.
+
+The launcher reads process names and IDs. The OS checks the role pattern
+locally and returns no argument text. The result is advisory and can
 change immediately. Releases without the lifecycle observer's status signal
 report `degraded` even when read collection works. Receipt enrollment stays
 independent. Never infer a session state or approval from this check.
