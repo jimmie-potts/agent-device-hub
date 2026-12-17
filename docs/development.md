@@ -53,6 +53,15 @@ for disposable acceptance and proof. Scenario selection and full-suite triggers
 are in [runtime verification runs](../apps/runtime/DEVELOPMENT.md#runtime-verification-runs).
 The headings below preserve existing links and route component detail to its owner.
 
+## Codex terminal UI checks
+
+For changes to the Mac terminal launcher, use Node 24, run `npm ci` and
+`npm run build`, then run `node --test apps/runtime/dist/tests/codex-cli-*.test.js`.
+The Runtime unit tests CI job discovers them through `test:runtime:built`.
+Run the shared publisher, hook and contract checks listed below and the
+[Mac hook checks](#local-mac-codex-hook-checks). Keep real terminal acceptance
+separate from the synthetic tests.
+
 ## Codex explicit read receipts
 
 Use Node 24, build, and run the focused receipt commands in

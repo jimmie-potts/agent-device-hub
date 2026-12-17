@@ -53,10 +53,12 @@
     "@jimmie-potts/weather": "0.1.0",
     "@jimmie-potts/wemo": "0.1.0",
     "@jimmie-potts/volcano": "0.1.0",
-    "@jimmie-potts/presence-pro": "0.1.0"
+    "@jimmie-potts/presence-pro": "0.1.0",
+    "ws": "8.22.0"
   },
   "devDependencies": {
     "@jimmie-potts/agent-state": "3.6.0",
-    "@jimmie-potts/wispr-contracts": "1.0.0"
+    "@jimmie-potts/wispr-contracts": "1.0.0",
+    "@types/ws": "8.18.2"
   }
 }
