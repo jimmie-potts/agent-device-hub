@@ -1,3 +1,4 @@
+import type {CodexContinuation} from './codex-continuations.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {prepareMessage, publishOnce} from '@jimmie-potts/sdk';
 import {sourceOf} from '../hook/adapter.js';
@@ -57,6 +58,18 @@ export class CodexAttentionPublisher {
   }
 
   close(): void {this.#closed = true; this.#queue.length = 0; this.#admitted.clear();}
+
+  /** Reading a completed turn grants no lifecycle authority. Match the two independently enrolled feeds. */
+  continueTurn(fact: CodexContinuation): void {
+    if (this.#closed || this.#lost || !this.#ready || !this.#enrollment) return;
+    const {identity, sessionId, turn, observedAtMs, event} = fact;
+    const {feed} = this.#enrollment;
+    if (identity.provider !== feed.provider || identity.client !== feed.client || identity.hostId !== feed.hostId ||
+      identity.sourceId !== feed.sourceId || identity.sessionId !== sessionId) return;
+    if (this.#queue.length >= 256) {this.gap(); return;}
+    this.#queue.push({sessionId, turn, observedAtMs, event});
+    this.#start();
+  }
 
   accept(fact: CodexAttention): void {
     if (this.#closed || !this.#ready) return;

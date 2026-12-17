@@ -977,6 +977,11 @@ For the Mac CLI, [observe one terminal launch](../../docs/mac-codex-hook-qualifi
 to match routed approvals with server resolutions. Other launches retain the
 ordinary local hook.
 
+For [automatic Codex goal turns](../../docs/mac-codex-hook-qualification.md#automatic-goal-continuations),
+the enrolled Desktop observer can report a start that has no prompt hook.
+The core checks the previous completed turn and session generation from
+`lifecycle/2.6` before applying it.
+
 Qualified explicit read actions use the separate
 [Claude terminal plugin and Codex Desktop observer](READ-RECEIPTS.md). Ordinary
 lifecycle hooks do not infer readership. The core publishes a committed

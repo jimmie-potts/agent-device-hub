@@ -17,6 +17,7 @@ export async function runCodexProxy(options: CodexProxyOptions): Promise<{code: 
     ...(lifecycle && {
       onReady: () => {lifecycle.initialized();},
       onAttention: fact => {lifecycle.accept(fact);},
+      onContinuation: fact => {lifecycle.continueTurn(fact);},
       onGap: () => {lifecycle.gap();},
     }),
     bind: (thread, turn) => publisher?.bind(thread, turn), accept: receipt => {publisher?.accept(receipt);}});

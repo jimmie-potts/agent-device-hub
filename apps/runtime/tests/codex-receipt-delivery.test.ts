@@ -77,3 +77,39 @@ it('a server initialized before enrollment cannot adopt the next hook wait halfw
   await publisher.enrollment;
   assert.deepEqual(states, ['degraded']);
 });
+
+it('a continuation requires the same feed and stays ahead of later approvals during SDK retry', async context => {
+  const messages: string[] = [];
+  const server = createServer((request, response) => {
+    let data = '';
+    request.setEncoding('utf8').on('data', chunk => {data += String(chunk);});
+    request.on('end', () => {
+      messages.push(data);
+      if (messages.length === 1) response.writeHead(503).end(JSON.stringify(errorBody('unavailable')));
+      else response.end(JSON.stringify({schema: REMOTE_SCHEMA, status: 'published'}));
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  context.after(() => {server.closeAllConnections(); server.close();});
+  const address = server.address(); assert.ok(address !== null && typeof address !== 'string');
+  const path = join(await stateDir(context), 'producer.json');
+  const source = {provider: 'codex', client: 'local', hostId: 'test', sourceId: 'hooks'} as const;
+  await writeFile(path, JSON.stringify({source, token: 'x'.repeat(43), qualified: true, enabled: true,
+    endpoint: `http://127.0.0.1:${address.port}/api/monitor/v1/events`}), {mode: 0o600});
+  const publisher = new CodexAttentionPublisher(path, () => {});
+  context.after(() => publisher.close());
+  await publisher.enrollment;
+  publisher.initialized();
+  const start = {identity: {...source, sessionId: 'thread'}, sessionId: 'thread', turn: {status: 'known', id: 'turn'},
+    observedAtMs: Date.now(), event: {kind: 'turn-started', continuation: {generation: 5, previousTurnId: 'before'}}} as const;
+  publisher.continueTurn({...start, identity: {...start.identity, hostId: 'elsewhere'},
+    event: {...start.event, continuation: {...start.event.continuation, previousTurnId: 'wrong-owner'}}});
+  publisher.continueTurn(start);
+  publisher.accept(fact('attention-approval'));
+  await waitFor(() => messages.at(-1)?.includes('attention-approval') === true);
+  assert.equal(messages.length, 3);
+  assert.equal(messages[0], messages[1]);
+  assert.equal(messages[0]?.includes('lifecycle/2.6'), true);
+  assert.equal(messages[0]?.includes('wrong-owner'), false);
+});
