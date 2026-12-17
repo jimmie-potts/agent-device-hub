@@ -24,7 +24,7 @@ export class PowerSession {
 
   constructor(device: Identity, key: Buffer) {
     this.#device = {...device};
-    if (this.#device.id && /^[a-f0-9]{8}$/.test(this.#device.field) && this.#device.type === 0x68 &&
+    if (typeof this.#device.id === 'string' && this.#device.id.length > 0 && /^[a-f0-9]{8}$/.test(this.#device.field) && this.#device.type === 0x68 &&
         this.#device.firmware === 'v001.13' && key.length === 16)
       this.#frames = new Frames(Buffer.from(key), Buffer.from(this.#device.field, 'hex'));
   }
