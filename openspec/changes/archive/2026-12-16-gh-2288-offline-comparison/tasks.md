@@ -11,4 +11,4 @@
 ## 3. Integrate
 
 - [x] 3.1 Exercise authenticated reads, typed errors and the absence of live effects through the runtime.
-- [ ] 3.2 Document the private workflow, run affected checks and synchronize and archive the change.
+- [x] 3.2 Document the private workflow, run affected checks and synchronize and archive the change.
