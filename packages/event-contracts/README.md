@@ -361,6 +361,16 @@ The edge and core require the producer source derived from this identity.
 The marker conveys no answer or permission and changes no session output schema.
 See [the retirement rules](MAPPING.md#lifecycle-observation).
 
+### Codex goal continuations (`lifecycle/2.6`)
+
+The Desktop observer uses the shared `codex/local` feed for an automatic
+continuation. A `turn-started`, `turn-ended` or `turn-interrupted` event carries
+`continuation: {generation, previousTurnId}`. The turn must be known and
+different from its predecessor. The only other fields are the session identity,
+unknown parent and ordering, and `observedAtMs`. The edge and core require
+the converted hook producer for that identity. The [core checks the binding](MAPPING.md#lifecycle-observation)
+before it changes the session. The event conveys no permission decision.
+
 ### Explicit client read receipts (`lifecycle/2.1`, opt-in)
 
 `@jimmie-potts/event-contracts/v2/read-receipts` exports

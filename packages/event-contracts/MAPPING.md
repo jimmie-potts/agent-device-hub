@@ -134,7 +134,20 @@ usual approval handling. A blocked Stop can lead to a new card on the
 same prompt. A repeated Stop leaves that card visible. A retained denial
 blocks delayed cards for its prompt.
 The core retains card provenance privately across restart and publishes only
-the existing attention fields. The 1.x mappings below remain unchanged.
+the existing attention fields.
+
+The Desktop observer uses `lifecycle/2.6` for a Codex goal continuation
+([Hub #2312](https://github.com/jimmie-potts/agent-device-hub/issues/2312)).
+The core requires the same existing root generation, a retained completion
+notice for the predecessor and no conflicting turn or work evidence. Ordered
+work and retired or finished targets are ineligible. A start observed since
+the core started can advance the selected idle predecessor only when the
+session has no pending attention. A terminal event requires the active
+target to have directly replaced that predecessor, even when a prompt hook
+selected the target first. It follows the existing Stop or Interrupt rules
+on that turn. Identified approvals, questions and other turns' waits stay
+visible. A delayed Stop can supply metadata without publishing another
+finish. The 1.x mappings below remain unchanged.
 
 | 1.x field | 2.0 home | Notes |
 | --- | --- | --- |

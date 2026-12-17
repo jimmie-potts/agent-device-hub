@@ -37,6 +37,30 @@ test('Claude question dialogs have a closed version, an anonymous question and a
   for (const version of ['2.0', '2.2', '2.3', '2.4']) assert.equal(valid(asked, {}, version), false);
 });
 
+test('a Codex continuation binds a root turn to another turn in one generation and admits no other metadata', () => {
+  const original = fixtures.valid.lifecycle;
+  const identity = {...original.data.identity, provider: 'codex', client: 'local'};
+  const unknown = {status: 'unknown'}, turn = {status: 'known', id: 'next'};
+  const continuation = {generation: 5, previousTurnId: 'previous'};
+  const start = {kind: 'turn-started', continuation};
+  const valid = (event, changes = {}, version = '2.6') => {
+    const data = {identity, event, turn, parent: unknown, ordering: unknown, observedAtMs: 100, ...changes};
+    return coreValidator().validate({...original, dataschema: `https://bunny.invalid/events/lifecycle/${version}`, subject: sessionEntityId(data.identity), data}).ok;
+  };
+  for (const kind of ['turn-started', 'turn-ended', 'turn-interrupted']) assert.equal(valid({kind, continuation}), true);
+  for (const invalid of [{kind: 'turn-started'}, {...start, kind: 'attention-resolved'}, {...start, result: 'succeeded'},
+    {...start, continuation: {generation: 5}}, {...start, continuation: {...continuation, previousTurnId: turn.id}},
+    {...start, continuation: {...continuation, generation: -1}}, {...start, continuation: {...continuation, prompt: 'excluded'}}]) {
+    assert.equal(valid(invalid), false);
+  }
+  for (const changes of [{identity: {...identity, client: 'desktop'}}, {identity: {...identity, provider: 'claude', client: 'code'}},
+    {turn: unknown}, {parent: {status: 'top-level'}}, {parent: {status: 'known', identity: {...identity, sessionId: 'root'}}},
+    {ordering: {status: 'known', authority: identity.sourceId, epoch: 'one', sequence: 1}}, {occurredAtMs: 99}, {title: original.data.title}]) {
+    assert.equal(valid(start, changes), false);
+  }
+  for (const version of ['2.0', '2.2', '2.3', '2.4', '2.5']) assert.equal(valid(start, {}, version), false);
+});
+
 test('shared local Codex lifecycle is admitted without Desktop metadata privileges',()=>{
   const message=structuredClone(Object.values(fixtures.valid).find(m=>m.type==='org.bunny.lifecycle.observed'));
   message.data.identity.client='local';message.data.identity.provider='codex';
@@ -135,6 +159,8 @@ test('each family has one kind and one type, and its schema is built from the sh
       || (family === 'lifecycle' && dataschema === 'https://bunny.invalid/events/lifecycle/2.4')
       // Claude Code question dialogs (Hub #823).
       || (family === 'lifecycle' && dataschema === 'https://bunny.invalid/events/lifecycle/2.5')
+      // Codex goal continuations (Hub #2312).
+      || (family === 'lifecycle' && dataschema === 'https://bunny.invalid/events/lifecycle/2.6')
       || (['attention-raised', 'attention-cleared', 'turn-ended'].includes(family) && dataschema === `https://bunny.invalid/events/${family}/2.1`));
     assert.ok(usesBlocks(schema), `${family} uses the blocks`);
     for (const uri of refs(schema)) assert.ok(profile(uri) || coreFamilies.some(other => other.dataschema === uri), `${family}: ${uri}`);

@@ -117,6 +117,19 @@ it('the core runs as bunny/core with zero device modules: hooks\' observations b
   assert.equal(accepted?.trace_id, sent.traceparent.split('-')[1]);
 });
 
+it('an in-process module cannot start a continuation for the local Codex producer', async context => {
+  const core = await coreRun(context);
+  const {key, draft} = lifecycleMessage({
+    identity: {provider: 'codex', client: 'local', hostId: 'host', sourceId: 'hooks', sessionId: 'root'},
+    turn: {status: 'known', id: 'next'}, parent: {status: 'unknown'}, ordering: {status: 'unknown'}, observedAtMs: Date.now(),
+    event: {kind: 'turn-started', continuation: {generation: 1, previousTurnId: 'first'}},
+  });
+  const sent = await core.hook.publish(key, draft);
+  await waitFor(() => core.logs.some(log => log.attributes['bunny.message.id'] === sent.id && log.attributes['bunny.code'] === 'forbidden'),
+    5000, 'the continuation producer refusal');
+  assert.deepEqual(core.sessions(), []);
+});
+
 it('an in-process module cannot raise a Claude card as a different producer', async context => {
   const core = await coreRun(context);
   const {key, draft} = lifecycleMessage({
