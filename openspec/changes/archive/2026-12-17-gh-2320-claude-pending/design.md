@@ -18,4 +18,4 @@ An answered approval can stay visible until the core sees the matching Stop or d
 
 ## Migration Plan
 
-No schema, producer, installation or data migration is required for the rule change. The existing private row carries the wait across restart. The change cannot reconstruct a wait cleared by an earlier release.
+No schema, producer, installation or data migration is required for the rule change. The existing private row carries the wait across restart. Older rows can share a watermark between a literal request ID and an unidentified event of the same name. The core applies the old sequence to both until newer evidence advances one of them. Each then keeps its own sequence. The change cannot reconstruct a wait cleared by an earlier release.

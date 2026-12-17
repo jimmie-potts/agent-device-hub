@@ -29,3 +29,7 @@ An ordinary Claude tool completion SHALL clear only a uniquely identified reques
 #### Scenario: A different turn
 - **WHEN** an ordered tool completion arrives for a different turn while an unidentified approval waits
 - **THEN** the core keeps the selected turn, its ordering and the approval. A genuine newer start can still retire that turn.
+
+#### Scenario: A tool ID spelled like an approval event
+- **WHEN** the core receives an ordered completion for ID `attention-approval` at sequence 4 and an unidentified approval at sequence 2 in either order
+- **THEN** the approval remains visible. Even after restart, an interrupt for the approval's turn at sequence 3 clears it once with cause `turn-ended`. An interrupt that predates the approval leaves it visible.
