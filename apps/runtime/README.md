@@ -192,6 +192,11 @@ and exits 1, and the service manager restarts it whole.
   later of the commit and the observation's own `observedAtMs`, as long as
   the session logic still admits it, so a duplicate after a restart, or from a hook
   whose clock runs ahead, is still dropped. A duplicate is logged at DEBUG.
+- **Claude permissions.** The core keeps an unidentified approval visible when
+  another tool succeeds or fails. A tool-use ID alone cannot identify which
+  permission was answered. The first matching Stop, a turn-ending denial or
+  retirement of the turn can clear the wait. See the
+  [batch hook assessment](../../docs/provider-qualification.md#claude-permission-requests-and-tool-batches).
 - **Claude prompt replay.** The private session row remembers up to 256
   distinct prompts that ended in denial or emitted Stop during another
   prompt's work or wait. Older rows start empty. A delayed start or repeated
@@ -2591,8 +2596,8 @@ The catalog holds:
   degraded, its `device/2.1` record's `held` naming that write (#975), until the
   next mode command;
 - agent hooks through the 2.0 hook script (#926) with an unchanged 1.x producer
-  file. A question is answered while a permission stays pending. The permission
-  then clears and the turn finishes. The producer's credential cannot command
+  file. A question is answered and a parallel tool finishes while a permission
+  stays pending. Stop clears the permission and finishes the turn. The producer's credential cannot command
   or read. A hook sent while the runtime is stopped exits quietly within its
   budget and its observation is lost. The next hook reaches the restarted runtime.
 - the [Codex Desktop module](../../modules/codex-desktop/README.md) (#926) with a

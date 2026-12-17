@@ -200,16 +200,23 @@ it('a Claude AskUserQuestion card and a permission on the same turn stay indepen
   const answered = await until(world, session, record => record.attention.items.length === 1, 'the answer');
   assert.deepEqual(answered.attention.items, [{...ask, kind: 'approval'}]);
   assert.equal(answered.outcome.notices.length, 0);
-  await send('PostToolUse', {tool_name: 'Bash', tool_use_id: 'command'});
-  await until(world, session, record => record.attention.items.length === 0, 'the permission resolved');
+  // Unchanged attention may keep its public revision. Wait for intake of the completion itself.
+  const beforeFailure = received(world.logs).length;
+  await send('PostToolUseFailure', {tool_name: 'Read', tool_use_id: 'parallel', error: CANARY});
+  const failed = await until(world, session, () => received(world.logs).length > beforeFailure, 'the parallel failure');
+  assert.equal(received(world.logs).at(-1)?.attributes['bunny.outcome'], 'accepted');
+  assert.deepEqual(failed.attention.items, answered.attention.items);
+  const intake = received(world.logs).length;
+  await send('PostToolBatch', {tool_calls: [{tool_name: 'Bash', tool_use_id: 'command', tool_input: CANARY, tool_response: CANARY}]});
+  assert.equal(received(world.logs).length, intake, 'an uncorrelated batch publishes nothing');
   await send('PermissionRequest', card);
-  await until(world, session, record => record.attention.items.length === 1, 'the next card');
+  await until(world, session, record => record.attention.items.length === 2, 'the next card');
   await send('PostToolUse', {...card, tool_use_id: 'answer'});
   await send('PostToolUse', {...card, prompt_id: 'other', tool_use_id: 'late'});
   await send('PostToolUse', {tool_name: 'Bash', tool_use_id: 'other'});
   await send('PermissionRequest', {tool_name: 'ExitPlanMode'});
   const pending = await until(world, session, record => record.attention.items.length === 2, 'the card and plan');
-  assert.deepEqual(pending.attention.items, [ask, {...ask, kind: 'approval'}]);
+  assert.deepEqual(pending.attention.items, [{...ask, kind: 'approval'}, ask]);
   await send('Stop');
   const done = await until(world, session, record => record.outcome.notices.length === 1, 'the stop');
   assert.deepEqual(done.attention.items, []);
@@ -284,10 +291,13 @@ it('an unchanged 1.x producer file drives the 2.0 hook at each lifecycle version
     await send('PermissionRequest', {prompt_id: 'prompt-1', tool_name: 'Bash', tool_input: {command: CANARY}});
     const asking = await until(world, sessionId, record => record.attention.items.length === 1, `${version}: the approval prompt`);
     assert.deepEqual(asking.attention.items, [{id: {status: 'unknown'}, kind: 'approval', turn: {status: 'known', id: 'prompt-1'}}], version);
-    await send('PostToolUse', {prompt_id: 'prompt-1', tool_use_id: 'tool-1', tool_response: {output: CANARY}});
-    await until(world, sessionId, record => record.attention.items.length === 0, `${version}: the approval prompt cleared`);
+    const beforeCompletion = received(world.logs).length;
+    await send('PostToolUse', {prompt_id: 'prompt-1', tool_name: 'Bash', tool_use_id: 'tool-1', tool_response: {output: CANARY}});
+    const completed = await until(world, sessionId, () => received(world.logs).length > beforeCompletion, `${version}: tool completion`);
+    assert.deepEqual(completed.attention.items, asking.attention.items, version);
     await send('Stop', {prompt_id: 'prompt-1'});
     const ended = await until(world, sessionId, record => record.work.state === 'idle' && record.outcome.notices.length === 1, `${version}: the finished turn`);
+    assert.deepEqual(ended.attention.items, [], version);
     assert.equal(ended.outcome.notices[0]?.kind, 'turn-ended', version);
     // The hook only reads its producer file and receipt.
     const after = await Promise.all(files.map(file => stat(file)));
