@@ -21,7 +21,8 @@ export type Evidence = {
   identity(): (EvidenceTime & {match: 'recognized' | 'unknown'}) | undefined;
   activity(): (EvidenceTime & {hint: 'sitting' | 'standing' | 'other' | 'preparing' | 'cooking' | 'waiting' | 'cleaning' | 'visiting'}) | undefined;
 };
-const current = (input: Trigger, prior: Context, view: View): boolean => {
+type Admission = Pick<Trigger, 'atMs' | 'eventId' | 'signal' | 'purpose' | 'parent' | 'current'>;
+const current = (input: Admission, prior: Context, view: View): boolean => {
   const next = input.current();
   return !input.signal.aborted && next !== undefined && next.planId === prior.planId && next.floorId === prior.floorId &&
     next.zoneId === prior.zoneId && next.zoneRevision === prior.zoneRevision && next.generation === prior.generation &&
@@ -66,7 +67,9 @@ export class Vision {
   }
 
   async observe(trigger: Trigger): Promise<Evidence | undefined> {
-    const input = {...trigger};
+    const {signal, eventId, atMs, purpose, parent} = trigger;
+    const input: Admission = {signal, eventId, atMs, purpose, current: trigger.current.bind(trigger),
+      ...(parent === undefined ? {} : {parent})};
     const now = this.clock.now(), deadlineAtMs = input.atMs + EVENT_LIMIT_MS;
     if (this.#stopped || input.signal.aborted || !Number.isSafeInteger(input.atMs) ||
       input.atMs < this.#started || input.atMs > now || now >= deadlineAtMs) return;

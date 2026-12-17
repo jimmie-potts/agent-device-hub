@@ -19,7 +19,10 @@ export class VisualEndpoints implements Inputs {
   #closed = false;
   constructor(private readonly context: ModuleContext) {
     this.owner = new Vision(context.clock, context.scheduler, this);
+    if (context.signal.aborted) this.owner.stop();
+    else context.signal.addEventListener('abort', this.#aborted, {once: true});
   }
+  readonly #aborted = () => this.owner.stop();
   async start(): Promise<void> {
     const {sdk} = this.context;
     const onOverflow = () => this.#retireAll();
@@ -71,6 +74,7 @@ export class VisualEndpoints implements Inputs {
   }
   async stop(): Promise<void> {
     this.#closed = true;
+    this.context.signal.removeEventListener('abort', this.#aborted);
     this.owner.stop();
     this.#retireAll();
     await Promise.all(this.#subscriptions.map(subscription => subscription.close()));

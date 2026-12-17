@@ -3,11 +3,11 @@ import {test} from 'node:test';
 import {CREDENTIALS_SCHEMA, parseCredentials} from '../src/credentials.js';
 import {edgePermissions, principalOf} from '../src/gateway/access.js';
 import {createCompanionsModule} from '@jimmie-potts/companions';
-import {connectRemote, type Command} from '@jimmie-potts/sdk';
+import {connectRemote, type Command, type RemoteEndpointOptions, type Reply} from '@jimmie-potts/sdk';
 import {VISUAL_SOURCES, type VisualWork, type VisualInterrupt} from '@jimmie-potts/event-contracts/v2/visual';
 import {createCoreModule} from './fixtures/core.js';
 import {tokenDigest} from '../src/credentials.js';
-import {edgeConfig, it, run, waitFor} from './support.js';
+import {deferred, edgeConfig, it, run, waitFor} from './support.js';
 import {VideoHelper, type CameraPort} from '@jimmie-potts/companions/vision';
 
 const parse = (source: string, role?: string, scopes: string[] = []) =>
@@ -101,7 +101,7 @@ it('a connection-bound visual helper accepts one private observation, refuses an
   assert.doesNotMatch(JSON.stringify(logs), /synthetic-track|private-trigger|private-plan|private-floor/);
 });
 
-for (const mode of ['connection loss', 'owner failure', 'interrupt with positive clock skew'] as const) {
+for (const mode of ['connection loss', 'owner failure', 'interrupt with positive clock skew', 'interrupt before queued work'] as const) {
   const camera: 'reachy' | 'pc' = mode === 'owner failure' ? 'reachy' : 'pc';
   const skew = mode === 'interrupt with positive clock skew' ? 600 : 0;
   it(camera + ' retires the actual helper work on ' + mode, async t => {
@@ -111,9 +111,11 @@ for (const mode of ['connection loss', 'owner failure', 'interrupt with positive
         role: camera === 'pc' ? 'visual-windows' : 'visual-mac', digest: tokenDigest(token), scopes: []}]})});
     const companions = createCompanionsModule();
     let failOwner!: () => void;
+    let heldEvidence: (() => boolean) | undefined, visibleOnAbort: boolean | undefined;
     const module = {...companions, start: async (context: Parameters<typeof companions.start>[0]) => {
       failOwner = () => {context.scheduler.after(0, () => {throw new Error('synthetic module failure');});};
       await companions.start(context);
+      context.signal.addEventListener('abort', () => {visibleOnAbort = heldEvidence?.();}, {once: true});
     }};
     const {runtime, logs} = await run(t, {modules: [createCoreModule(), module], configFile: files.config, edge: {schemas: {}}});
     let opens = 0, closes = 0, held = false;
@@ -130,10 +132,29 @@ for (const mode of ['connection loss', 'owner failure', 'interrupt with positive
           close: () => {closes++; return Promise.resolve(true);}});
       },
     };
+    const delayed = deferred<void>(), interrupted = deferred<void>();
+    const answered = deferred<Reply>();
+    let queued = false;
     const start = async () => {
       const now = () => Date.now() + skew;
       const participant = await connectRemote({url: runtime.url, source, token, now});
-      const helper = new VideoHelper({camera, viewRevision: 3, participant, port,
+      const openEndpoint = <T extends object>(options: RemoteEndpointOptions<T>) => {
+        const interrupt = options.interrupt;
+        if (mode !== 'interrupt before queued work' || !interrupt) return participant.openEndpoint(options);
+        return participant.openEndpoint<T>({...options, respond: async command => {
+          if (!held) return options.respond(command);
+          queued = true;
+          await delayed.promise;
+          const reply = await options.respond(command);
+          answered.resolve(reply);
+          return reply;
+        }, interrupt: {...interrupt, respond: async command => {
+          const reply = await interrupt.respond(command);
+          interrupted.resolve();
+          return reply;
+        }}});
+      };
+      const helper = new VideoHelper({camera, viewRevision: 3, participant: {openEndpoint, close: () => participant.close()}, port,
         clock: () => ({wall: now(), monotonic: performance.now()})});
       t.after(() => helper.stop());
       await helper.start();
@@ -149,12 +170,24 @@ for (const mode of ['connection loss', 'owner failure', 'interrupt with positive
     await waitFor(() => Date.now() - first.atMs > 250);
     const observed = await companions.observeVisual(first);
     assert.equal(observed?.activity()?.hint, 'sitting');
+    heldEvidence = () => observed?.activity() !== undefined;
     assert.equal(closes, 1);
     await companions.observeVisual(first);
     assert.equal(opens, 1);
     held = true;
     const cancel = new AbortController();
     const second = {...make('second'), signal: cancel.signal}, pending = companions.observeVisual(second);
+    if (mode === 'interrupt before queued work') {
+      try {
+        await waitFor(() => queued);
+        cancel.abort();
+        assert.equal(await pending, undefined);
+        await interrupted.promise;
+      } finally {delayed.resolve();}
+      assert.deepEqual(await answered.promise, {error: {code: 'cancelled', retryable: false}});
+      assert.equal(opens, 1);
+      return;
+    }
     await waitFor(() => opens === 2);
     if (skew !== 0) {
       cancel.abort();
@@ -171,6 +204,7 @@ for (const mode of ['connection loss', 'owner failure', 'interrupt with positive
     assert.equal(observed?.activity(), undefined);
     if (camera === 'reachy') {
       assert.match(JSON.stringify(logs), /runtime.module.failed/);
+      assert.equal(visibleOnAbort, false);
       return;
     }
     assert.equal(companions.visualCounts()?.uncertain, 1);

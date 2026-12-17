@@ -101,7 +101,12 @@ export function selectedVideo(selected: SelectedView, permitted: () => boolean, 
   return {
     permitted: work => permitted() && work.camera === camera && work.viewRevision === viewRevision &&
       work.zoneRevision === zoneRevision && zones.some(zone => zone.zoneId === work.zoneId && zone.purposes.includes(work.purpose)),
-    idle: async (signal, work, stopAtMs) => permitted() && (await run(launch, 'check', input(work, stopAtMs), signal).ended).ok,
+    idle: async (signal, work, stopAtMs) => {
+      if (!permitted()) return false;
+      const outcome = await run(launch, 'check', input(work, stopAtMs), signal).ended;
+      if (!outcome.released) throw new Error('unconfirmed release');
+      return outcome.ok;
+    },
     openVideo: (signal, work, stopAtMs) => {
       let active: Run | undefined, closed = false;
       const valid = () => !closed && !signal.aborted && permitted();

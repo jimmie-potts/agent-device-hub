@@ -811,7 +811,7 @@ accepts two dedicated credentials with empty scopes. Pair
 `visual-mac` only with `bunny/parts/visual-mac` and `visual-windows` only
 with `bunny/parts/visual-windows`. Each grants one connection-bound
 `visual-work` responder with a required `visual-interrupt` handler, an
-endpoint registration request and a derived result publication.
+endpoint registration request and a private result command to Companions.
 Neither credential can subscribe, read state or operate a device.
 Endpoint loss retires pending work and invalidates unexpired evidence.
 

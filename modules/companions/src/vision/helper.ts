@@ -1,6 +1,6 @@
 import {coreValidator} from '@jimmie-potts/event-contracts/v2/families';
 import {errorBody, isErrorCode} from '@jimmie-potts/event-contracts/v2/errors';
-import {VISUAL_OWNER, VISUAL_SOURCES, type Camera, type VisualInterrupt, type VisualWork} from '@jimmie-potts/event-contracts/v2/visual';
+import {EVENT_LIMIT_MS, VISUAL_OWNER, VISUAL_SOURCES, type Camera, type VisualInterrupt, type VisualWork} from '@jimmie-potts/event-contracts/v2/visual';
 import {connectRemote, SdkError, type Command, type RemoteEndpoint, type RemoteParticipant, type Reply} from '@jimmie-potts/sdk';
 import {LocalVideo, type CameraPort} from './local.js';
 
@@ -52,6 +52,7 @@ export class VideoHelper {
   #video?: LocalVideo;
   #endpoint?: RemoteEndpoint;
   #active: Attempt | undefined;
+  readonly #interrupted = new Map<string, number>();
   constructor(private readonly options: HelperOptions) {
     this.#read = options.clock ?? wallClock;
     this.closed = new Promise(resolve => {this.#finished = resolve;});
@@ -93,14 +94,23 @@ export class VideoHelper {
     if (!endpoint || command.subject !== endpoint.id || command.source !== VISUAL_OWNER || data.camera !== this.options.camera)
       return errorBody('forbidden');
     if (!video || this.#stopping) return errorBody('unavailable');
-    const checked = coreValidator().validate(command, {nowMs: this.#read().wall});
+    const {wall, monotonic} = this.#read();
+    const checked = coreValidator().validate(command, {nowMs: wall});
     if (!checked.ok) return {error: checked.error};
+    // The interrupt queue can overtake work still waiting behind a preceding reply.
+    for (const [event, until] of this.#interrupted) if (until <= monotonic) this.#interrupted.delete(event);
     if (interrupt) {
       if ('purpose' in data) return errorBody('invalid-request');
       if (this.#active?.eventId === data.eventId) this.#active.controller.abort();
+      if (!this.#interrupted.has(data.eventId) && this.#interrupted.size >= 512) {
+        void this.stop();
+        return errorBody('capacity');
+      }
+      this.#interrupted.set(data.eventId, monotonic + EVENT_LIMIT_MS);
       return {status: 'accepted'};
     }
     if (!('purpose' in data) || data.viewRevision !== this.options.viewRevision) return errorBody('invalid-request');
+    if (this.#interrupted.has(data.eventId)) return errorBody('cancelled');
     if (this.#active) return errorBody('capacity');
     const controller = new AbortController();
     const result = video.capture(data, controller.signal);

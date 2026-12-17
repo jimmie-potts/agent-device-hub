@@ -70,7 +70,12 @@ export class LocalVideo {
     let session: VideoSession | undefined, sample: LocalSample | undefined, reason: Reason = 'unavailable';
     try {
       if (!authorized()) return unknown('cancelled');
-      if (!await bounded(this.port.idle(acquiring, work, deadlineAtMs - margin - 250), acquiring)) return unknown('busy');
+      try {
+        if (!await bounded(this.port.idle(acquiring, work, deadlineAtMs - margin - 250), acquiring)) return unknown('busy');
+      } catch {
+        this.#quarantined = true;
+        return unknown('unavailable');
+      }
       if (!authorized()) return unknown('cancelled');
       const opening = Promise.resolve().then(() => {
         if (!authorized()) throw new Error('cancelled');

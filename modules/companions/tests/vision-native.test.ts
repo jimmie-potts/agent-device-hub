@@ -115,3 +115,14 @@ void test('invalid or overlapping image regions cannot qualify a view', () => {
       zones: [first, {...first, zoneId: 'two', region}]}, () => true, () => {throw new Error('unexpected launch');}));
   }
 });
+
+void test('a failed probe quarantines the host while a clean busy refusal leaves it available', async () => {
+  for (const probe of [2, 3]) {
+    const {work, local, controller, calls} = fixture('pc', undefined, probe);
+    const result = await local.capture(work, controller.signal);
+    assert.equal(result.visibility, 'unknown');
+    assert.equal(result.release, probe === 2 ? 'confirmed' : 'uncertain');
+    await local.capture({...work, eventId: 'different', candidates: ['new-track']}, controller.signal);
+    assert.deepEqual(calls, probe === 2 ? ['check', 'check'] : ['check']);
+  }
+});

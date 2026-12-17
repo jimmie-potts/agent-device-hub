@@ -192,3 +192,23 @@ void test('reusing a trigger cannot repurpose or restore revoked evidence', asyn
   views.views = previous.views;
   assert.equal(evidence?.identity(), undefined);
 });
+
+void test('methods on either an object or its prototype read the current receiver after admission', async () => {
+  for (const prototype of [false, true]) {
+    const {owner, views, input} = setup();
+    class Live {
+      live: Context | undefined = views;
+      readonly signal = input.signal;
+      readonly atMs = input.atMs;
+      readonly eventId = input.eventId;
+      readonly reason = 'new' as const;
+      readonly purpose = 'identity' as const;
+      current() {return this.live;}
+    }
+    const source = prototype ? new Live() : {...new Live(), current() {return this.live;}};
+    const evidence = await owner.observe(source);
+    assert.equal(evidence?.identity()?.match, 'recognized');
+    source.live = {...views, generation: 99, candidates: ['different']};
+    assert.equal(evidence?.identity(), undefined);
+  }
+});
