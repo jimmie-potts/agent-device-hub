@@ -305,3 +305,83 @@ for (const both of [false, true]) for (const action of ['correct', 'delete'] as 
     assert.equal(result.totals.presenceMs, action === 'delete' ? 850 : 5850);
     assert.equal(result.intervals.find(row => row.id === first.id)?.posture, action === 'delete' ? undefined : 'standing');
   });
+
+it('a private manual label records an independent reference even with no sensor coverage', async context => {
+  const {runtime, query, revision, advance, change, start} = await apartment(context);
+  const url = new URL('/modules/companions/content/activity-labels', runtime.url);
+  const read = async () => {
+    const response = await fetch(url, {headers: {authorization: `Bearer ${reader.token}`}});
+    assert.equal(response.status, 200);
+    return await response.json() as {schema: string; selection: {planId: string; floorId: string; zoneRevision: number};
+      zones: {zoneId: string; area: string}[]; revision: number; records: {id: string; revision: number}[]};
+  };
+  const before = await read();
+  assert.equal(before.schema, 'activity-labels/1.0');
+  assert.equal(before.selection.zoneRevision, revision);
+  assert.deepEqual(before.zones.map(zone => zone.zoneId).sort(), ['sofa', 'work']);
+  await advance(4000);
+  const input = {action: 'label', id: 'manual-timing', expectedRevision: 0, selection: before.selection, zoneId: 'work',
+    fromAtMs: start + 100, toAtMs: start + 3100, posture: 'standing', association: 'confirmed-owner',
+    activity: 'stationary', purpose: 'evaluation', uncertaintyMs: 0};
+  assert.equal((await change(reader.token, 'deny-label', input)).status, 403);
+  const result = await change(operator.token, 'save-label', input);
+  assert.equal(result.status, 200, await result.text());
+  assert.ok(!(await change(operator.token, 'save-label', input)).ok);
+  assert.ok(!(await change(operator.token, 'duplicate-label', input)).ok);
+  const saved = await read();
+  assert.ok(saved.revision > before.revision);
+  assert.deepEqual(saved.records.map(record => record.id), [input.id]);
+  const answer = await query();
+  assert.equal(answer.totals.reportedPresenceMs, 0);
+  assert.equal(answer.totals.presenceMs, 3000);
+  assert.equal(answer.totals.sittingMs, 0);
+  assert.equal(answer.intervals[0]?.basis, 'reference');
+  assert.equal(answer.intervals[0]?.evidence.sources.length, 0);
+  const current = saved.records[0]; assert.ok(current);
+  const edit = {...input, expectedRevision: current.revision, posture: 'sitting', fromAtMs: start + 1100};
+  assert.equal((await change(operator.token, 'revise-label', edit)).status, 200);
+  assert.ok(!(await change(operator.token, 'stale-label', edit)).ok);
+  const updated = await query();
+  assert.equal(updated.totals.ownerSittingMs, 2000);
+  assert.equal(updated.corrections?.length, 1);
+  assert.equal((await change(operator.token, 'delete-label', {action: 'delete', id: input.id,
+    expectedRevision: updated.intervals[0]?.revision})).status, 200);
+  assert.ok(!(await change(operator.token, 'restore-label', input)).ok);
+  assert.deepEqual((await read()).records, []);
+  assert.deepEqual((await query()).corrections, []);
+});
+
+it('private label failures roll back the interval and revision, then a lost reply can be reconciled after restart', async context => {
+  const {db, clock, dir, files, logs, runtime, start, advance, change, query} = await apartment(context);
+  const path = '/modules/companions/content/activity-labels', headers = {authorization: 'Bearer ' + reader.token};
+  const read = async (base: string) => {
+    const result = await fetch(new URL(path, base), {headers});
+    assert.equal(result.status, 200);
+    return await result.json() as {selection: object; revision: number; records: {id: string; revision: number}[]};
+  };
+  assert.equal((await fetch(new URL(path, runtime.url))).status, 401);
+  const before = await read(runtime.url);
+  await advance(2000);
+  const input = {action: 'label', id: 'private-rollback-id', zoneId: 'sofa', selection: before.selection, expectedRevision: 0,
+    fromAtMs: start + 50, toAtMs: start + 1000, posture: 'sitting', association: 'confirmed-owner',
+    activity: 'stationary', purpose: 'calibration', uncertaintyMs: 0};
+  db.exec("CREATE TEMP TRIGGER refuse_labels BEFORE UPDATE ON activity_label_meta BEGIN SELECT RAISE(ABORT, 'private-storage-fault'); END");
+  const denied = await change(operator.token, 'label-failure', input);
+  assert.equal(denied.ok, false);
+  assert.doesNotMatch(await denied.text(), /private-storage-fault|private-rollback-id/);
+  assert.equal((await read(runtime.url)).revision, before.revision);
+  assert.deepEqual((await query()).intervals, []);
+  db.exec('DROP TRIGGER refuse_labels');
+  await (await change(operator.token, 'lost-reply-label', input)).arrayBuffer();
+  const approved = await read(runtime.url);
+  assert.equal(approved.records.length, 1);
+  assert.ok(approved.revision > before.revision);
+  assert.doesNotMatch(JSON.stringify(logs), /private-storage-fault|private-rollback-id|confirmed-owner/);
+  await runtime.stop(); clock.advance(3600000);
+  const restarted = await run(context, {stateDir: dir, configFile: files.config, clock, scheduler: clock.scheduler,
+    modules: [createCoreModule(), createPresenceModule({native: new SimulatedPresence().native}), createCompanionsModule()],
+    edge: {schemas: presenceSchemas}});
+  const after = await read(restarted.runtime.url);
+  assert.equal(after.revision, approved.revision);
+  assert.deepEqual(after.records, approved.records);
+});

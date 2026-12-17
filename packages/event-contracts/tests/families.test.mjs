@@ -284,6 +284,16 @@ test('inbox conflict is additive, preserves opposite evidence, and handling inpu
   Object.assign(base.data,{enabled:true,status:'armed',startedAtMs:1000,deadlineMs:14401000});assert.equal(v.validate(base).ok,true);
  });
 
+test('activity sync exposes a revision alone, including on reconnect', () => {
+  const v = validator(), base = fixtures.valid['activity-label-state'];
+  assert.ok(base);
+  assert.equal(v.validate(base).ok, true);
+  assert.equal(v.validate({...base, subject: 'assistant'}).ok, false);
+  for (const key of ['intervals', 'association', 'activity', 'zoneId', 'evidence']) {
+    assert.equal(v.validate({...base, data: {...base.data, [key]: 'synthetic-private'}}).ok, false);
+  }
+});
+
 test('preference sync exposes only its identity and revision, never private library fields', () => {
   const v = validator(), base = fixtures.valid['preference-state'];
   assert.equal(v.validate(base).ok, true);

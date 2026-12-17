@@ -16,7 +16,7 @@ export const hardwareRuntime: RuntimeData = {control: true, catalogFailed: false
   {name: 'art', state: 'running', serves: ['art'], pages: [page('art', 'gallery', 'Art Gallery')]},
   {name: 'companions', state: 'running', serves: ['assistant-state'], pages: [page('companions', 'reachy', 'Reachy'), page('companions', 'microduck', 'MicroDuck'),
     page('companions', 'assistant', 'Conversation'), page('companions', 'preferences', 'Preferences'), page('companions', 'knowledge', 'Companion knowledge'),
-    page('companions', 'duck-conversation', 'Duck conversation')]},
+    page('companions', 'activity', 'Activity'), page('companions', 'duck-conversation', 'Duck conversation')]},
   {name: 'wispr', state: 'failed', serves: [], pages: [page('wispr', 'analytics', 'Wispr')]},
 ], copies: [
   {owner: 'bunny/modules/lifx', family: 'device', synced: true, records: [{id: 'pendant-1', kind: 'lifx'}, {id: 'strip', kind: 'lifx', label: 'Shelf strip'}]},

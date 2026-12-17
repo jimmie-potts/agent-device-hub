@@ -55,7 +55,7 @@ client smoke and desk installation are separate evidence in the owning issues.
 ## Private activity history
 
 Choose existing apartment zone IDs in the private `companions` section.
-This synthetic example maps a calibrated point to any of three areas.
+This synthetic example maps a calibrated point to any of four areas.
 The couch also accepts one stock zone from a selected sensor. Omitting
 `activity` stops collection and leaves committed visits readable.
 
@@ -67,7 +67,8 @@ The couch also accepts one stock zone from a selected sensor. Omitting
     "areas": [
       {"area": "couch", "zoneId": "sofa", "reports": [{"sensorId": "west", "zoneId": "zone-one"}]},
       {"area": "desk", "zoneId": "work"},
-      {"area": "floor", "zoneId": "mat"}
+      {"area": "floor", "zoneId": "mat"},
+      {"area": "kitchen", "zoneId": "counter"}
     ]
   }
 }
@@ -153,6 +154,44 @@ Queries exceeding 4,096 intervals or prior revisions, or a 4 MiB document,
 return `capacity`. Request a smaller period. A storage error returns
 `unavailable` until evidence can be committed again. No retry reconstructs
 lost time. Keep exports and evidence private.
+
+### Record an observation
+
+Open **Companions → Activity** on a phone or desktop. Choose a place,
+activity, posture and person separately. Choose **Independent test** to
+reserve an example for evaluation. **Calibration** observations can
+inform tuning. A saved observation keeps its original purpose. Overlapping
+periods, including their timing margins, cannot cross between these sets.
+
+Start the timer and keep the page open. Stop to review both times and the
+available reports. The timer uses the runtime clock. A lost connection or
+change in authority interrupts it. The draft stays in this tab until you
+leave or reload. You can always use **Add past visit** with explicit
+start and end times in the browser's time zone. Enter a timing margin in
+seconds if unsure. Approximate observations stay out of exact duration
+totals. Ambiguous wall times during a clock change need an unambiguous
+alternative. Cancel discards an unsaved draft.
+
+Check reported presence, vacancy, disagreement and missing evidence for
+the selected place. The latest sensor checkpoint may still be pending.
+A manual label can cover a gap without becoming a sensor reading.
+Only **Save observation** commits the visit. Readers can inspect and
+export saved observations. Operators can edit or delete them. Export uses
+the authenticated history query for that visit. Keep the file private.
+
+The page reads `GET /modules/companions/content/activity-labels` with the
+existing read grant. Use `beforeRevision` to page through up to 50 records
+at a time, or pass `zoneId`, `fromAtMs` and `toAtMs` for coverage.
+The synchronized `activity-label-state/2.0` carries only the fixed subject
+and a revision. The activity upload above accepts `action: "label"` with a
+client ID, expected revision (zero for a new entry), current plan, floor
+and zone revision, zone ID, both times, uncertainty, purpose, activity,
+posture and association. The owner supplies manual provenance and binds
+available sensor and calibration references. Use that same action to edit
+a manual observation. On an uncertain result, wait for the operation and
+current history to agree. Reload never sends the draft again. A correction
+or deletion invalidates example sets and results tied to an older history
+revision. No camera or model is involved.
 
 ## Reusable companion cards
 

@@ -57,6 +57,7 @@ export class ActivityRecorder {
     await Promise.all(this.#pending);
     this.#loss.close({});
   }
+  map(): ApartmentZonesRecord | undefined {return this.#zones.records()?.[0];}
   failed(): boolean {return this.#failed;}
 
   /** Never extend a replaced row or reuse pre-edit coordinates under a new ID. */

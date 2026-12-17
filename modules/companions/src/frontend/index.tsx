@@ -3,6 +3,7 @@ import {CodingPairing} from './pairing.js';
 import {SpeechControls, useSpeechControlsSession, type CompanionSpeechCopy} from './speech.js';
 import {CompanionCard} from './card.js';
 import {CodingSuggestions} from './suggestions.js';
+import {ActivityPage} from './activity.js';
 import {KnowledgePage} from './knowledge.js';
 import {DuckConversation, DuckWidget} from './duck.js';
 export {DuckWidget} from './duck.js';
@@ -137,4 +138,4 @@ function ReachyView({context, advanced = false}: {context: FrontendContext; adva
 export function ReachyWidget({context}: {context: FrontendContext}): React.JSX.Element {return <ReachyView context={context}/>;}
 function ReachyPage({context}: {context: FrontendContext}): React.JSX.Element {return <ReachyView context={context} advanced/>;}
 function MicroDuckPage({context}: {context: FrontendContext}): React.JSX.Element {return <div className="companion-page"><DuckWidget context={context}/></div>;}
-export const frontend: FrontendContribution = {module: 'companions', pages: [{id: 'reachy', Component: ReachyPage}, {id: 'microduck', Component: MicroDuckPage}, {id: 'assistant', Component: AssistantPage}, {id: 'jobs', Component: JobsPage}, {id: 'preferences', Component: PreferencesPage}, {id: 'knowledge', Component: KnowledgePage}, {id: 'duck-conversation', Component: DuckConversation}]};
+export const frontend: FrontendContribution = {module: 'companions', pages: [{id: 'reachy', Component: ReachyPage}, {id: 'microduck', Component: MicroDuckPage}, {id: 'assistant', Component: AssistantPage}, {id: 'jobs', Component: JobsPage}, {id: 'preferences', Component: PreferencesPage}, {id: 'knowledge', Component: KnowledgePage}, {id: 'activity', Component: ActivityPage}, {id: 'duck-conversation', Component: DuckConversation}]};

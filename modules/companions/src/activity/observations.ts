@@ -98,6 +98,7 @@ export function observations(config: ActivityConfig, map: ApartmentZonesRecord, 
     }
   }
   const {revision: zoneRevision, planId, floorId} = map;
+  const kitchen = config.areas.some(entry => entry.area === 'kitchen') ? {kitchenSelected: true as const} : {};
   function at(time: number): Support[] {
     const results: Support[] = [];
     for (const {zoneId, area} of config.areas) {
@@ -113,7 +114,7 @@ export function observations(config: ActivityConfig, map: ApartmentZonesRecord, 
       results.push({location: {area, zoneId}, occupancy: initial.occupied ? 'occupied' : 'vacant', posture: 'unknown', association: 'anonymous',
         basis: sources.length > 1 ? 'combined' : initial.point ? 'point' : 'stock-zone',
         until: Math.min(...values.map(item => item.until)),
-        evidence: {sources, areaZones, ambiguousTargets, zoneRevision, planId, floorId, algorithm: 'zone-v1'}});
+        evidence: {sources, areaZones, ambiguousTargets, ...kitchen, zoneRevision, planId, floorId, algorithm: 'zone-v1'}});
     }
     return results;
   }

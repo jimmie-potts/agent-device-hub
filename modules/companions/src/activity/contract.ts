@@ -1,5 +1,24 @@
 /** Internal input and private document v1. No coordinates, message text, model or device grants. */
-export const AREAS = ['couch', 'desk', 'floor'] as const;
+export const BASE_AREAS = ['couch', 'desk', 'floor'] as const;
+export const AREAS = [...BASE_AREAS, 'kitchen'] as const;
+export const ACTIVITIES = ['stationary', 'passing', 'preparing', 'cooking', 'waiting', 'cleaning', 'visiting'] as const;
+export type Activity = typeof ACTIVITIES[number];
+export type Purpose = 'calibration' | 'evaluation';
+export type MapSelection = {planId: string; floorId: string; zoneRevision: number};
+export type Label = {
+  author: 'operator'; source: 'manual'; activity: Activity; purpose: Purpose; uncertaintyMs: number;
+};
+export type LabelInput = Period & {
+  action: 'label'; id: string; expectedRevision: number; selection: MapSelection; zoneId: string;
+  activity: Activity; purpose: Purpose; uncertaintyMs: number; posture: Posture; association: Exclude<Association, 'assumed-owner'>;
+};
+export type LabelView = {
+  schema: 'activity-labels/1.0'; revision: number; historyRevision: number; nowMs: number; timeZone: string;
+  selection: MapSelection | null; zones: (Location & {name: string})[]; records: LabeledInterval[]; more: boolean;
+};
+export type LabeledInterval = Interval & {label: Label};
+export type Coverage = Period & {schema: 'activity-coverage/1.0'; zoneId: string; selection: MapSelection;
+  reportedMs: number; vacantMs: number; conflictingMs: number; missingMs: number};
 export type Area = typeof AREAS[number];
 export type Period = {fromAtMs: number; toAtMs: number};
 export type Selection = {area: Area; zoneId: string; reports: {sensorId: string; zoneId: string}[]};
@@ -16,10 +35,10 @@ export type Finding = {
   basis: 'point' | 'stock-zone' | 'combined' | 'reference' | 'estimate' | 'correction' | 'conversation';
 };
 export type Evidence = {
-  planId: string; floorId: string; zoneRevision: number; areaZones: string[]; ambiguousTargets: boolean; sources: Reference[]; algorithm: string;
+  planId: string; floorId: string; zoneRevision: number; kitchenSelected?: true; areaZones: string[]; ambiguousTargets: boolean; sources: Reference[]; algorithm: string;
 };
 export type Interval = Period & Finding & {
-  schema: 'activity-interval/1.0'; id: string; continuityId: string; revision: number; evidence: Evidence; recordedAtMs: number;
+  schema: 'activity-interval/1.0'; label?: Label; id: string; continuityId: string; revision: number; evidence: Evidence; recordedAtMs: number;
 };
 export type ActivityEdit = {expectedRevision: number; id: string} & (
   {action: 'delete'} | {action: 'correct'; replacement: Period & Pick<Finding, 'posture' | 'association' | 'occupancy'>}

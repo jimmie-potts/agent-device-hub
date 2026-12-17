@@ -1,14 +1,20 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {errorBody, type ErrorBody} from '@jimmie-potts/event-contracts/v2';
+import type {ActivityLabelState} from '@jimmie-potts/event-contracts/v2/companions';
 import type {AssistantInput} from '@jimmie-potts/event-contracts/v2/assistant';
 import {coreValidator} from '@jimmie-potts/event-contracts/v2/families';
 import {Outcome, fullDisk, type Command, type ModuleContent, type ModuleContentRequest, type ModuleContext,
   type ModuleStagedUpload, type ModuleUploadRequest, type Outbox, type Reply, type Subscription} from '@jimmie-potts/sdk';
-import {PreferenceFault, fail, id} from '../preferences/validation.js';
+import {PreferenceFault, fail, id, object} from '../preferences/validation.js';
 import {StagedInputs} from '../staged-inputs.js';
 import {ActivityRecorder} from './recorder.js';
-import type {ActivityConfig, ActivityEdit} from './contract.js';
+import {labelInput} from './labels.js';
+import type {ActivityConfig, ActivityEdit, LabelInput} from './contract.js';
 import {ActivityStore, editOf} from './store.js';
+
+const inputOf = (value: unknown): ActivityEdit | LabelInput => object(value) && value.action === 'label' ? labelInput(value) : editOf(value);
+export const activityLabelDraft = (data: ActivityLabelState) => ({kind: 'state' as const, type: 'org.bunny.activity-label-state.updated',
+  subject: 'activity', dataschema: 'https://bunny.invalid/events/activity-label-state/2.0', data});
 
 const CONTROL_MS = 5000;
 const digest = (value: object) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -17,7 +23,7 @@ const refusal = (error: unknown) => errorBody(error instanceof PreferenceFault ?
 /** Existing authenticated content and staged operator input. Never used by the model or opportunity planner. */
 export class ActivityHistory {
   readonly store: ActivityStore;
-  readonly #stages: StagedInputs<ActivityEdit>;
+  readonly #stages: StagedInputs<ActivityEdit | LabelInput>;
   readonly #recorder: ActivityRecorder | undefined;
   readonly #validator = coreValidator();
   #subscription: Subscription | undefined;
@@ -27,6 +33,7 @@ export class ActivityHistory {
     if (config && config.areas.length > 0) this.#recorder = new ActivityRecorder(context, outbox, this.store, config);
     this.#stages = new StagedInputs(context.database(), 'activity');
   }
+  inspect(): ActivityLabelState {return {id: 'activity', revision: this.store.labelRevision()};}
   async start(): Promise<void> {
     this.#recorder?.start();
     this.#subscription = await this.context.sdk.respond<AssistantInput>('bunny.cmd.assistant-input.activity', command => this.#edit(command));
@@ -34,10 +41,12 @@ export class ActivityHistory {
   async stop(): Promise<void> {this.#closed = true; await this.#subscription?.close(); await this.#recorder?.stop();}
 
   content(ref: string, request?: ModuleContentRequest): ModuleContent | ErrorBody | undefined {
-    if (ref !== 'activity-history') return undefined;
+    if (ref !== 'activity-history' && ref !== 'activity-labels') return undefined;
     if (this.#closed || this.#recorder?.failed() === true || this.context.signal.aborted || request?.signal.aborted === true) return errorBody('unavailable');
     try {
-      const value = this.store.document(request?.query ?? {}, this.timeZone, this.config?.singleOccupant ?? false);
+      const value = ref === 'activity-labels' ?
+        this.store.labels(request?.query ?? {}, this.context.clock.now(), this.timeZone, this.config, this.#recorder?.map()) :
+        this.store.document(request?.query ?? {}, this.timeZone, this.config?.singleOccupant ?? false);
       const bytes = Buffer.from(JSON.stringify(value));
       if (bytes.length > 4 * 1024 * 1024) fail('capacity');
       return {type: 'application/json', bytes};
@@ -50,7 +59,7 @@ export class ActivityHistory {
     try {
       let value: unknown;
       try {value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(request.bytes));} catch {fail('invalid-request');}
-      const input = editOf(value), now = this.context.clock.now();
+      const input = inputOf(value), now = this.context.clock.now();
       this.#stages.expireStages(now);
       if (this.#stages.receipt(request.requestId) !== undefined) fail('duplicate-conflict');
       const prior = this.#stages.inputFor(request.requestId);
@@ -82,7 +91,14 @@ export class ActivityHistory {
         const staged = this.#stages.input(inputRef) ?? fail('invalid-request');
         if (staged.requestId !== requestId || staged.ref !== inputRef) fail('invalid-request');
         if (staged.expires <= now) fail('expired');
-        this.store.edit(editOf(staged.input), now);
+        const input = inputOf(staged.input);
+        if (input.action === 'label') {
+          const map = this.#recorder?.map();
+          if (!map || !this.config || this.#recorder?.failed() === true) fail('unavailable');
+          this.store.label(input, now, this.config, map);
+        } else this.store.edit(input, now);
+        this.store.changed();
+        add('bunny.state.activity-label-state.activity', activityLabelDraft(this.inspect()), {parent: command});
         this.#stages.discard(inputRef);
         this.#stages.remember(requestId, fingerprint);
         add('bunny.event.assistant-input.activity', {kind: 'outcome', type: 'org.bunny.assistant.input.completed', subject: 'activity',

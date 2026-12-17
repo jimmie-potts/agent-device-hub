@@ -3301,6 +3301,15 @@ scenarios on both transports. Inspect authenticated reads and exports,
 refused writes, clock changes, storage failures and the absence of model
 or device actions using synthetic records.
 
+For manual activity labels, use the same runtime and Companions CI suites.
+Run `npm run test:events:built` to check the revision-only sync contract,
+`node --test apps/runtime/dist/tests/activity-history.test.js` for the
+authenticated timer inputs and `npm run test:runtime-dashboard:built` for
+catalog routes. Run `npm run test:companions:browser` on the synthetic
+dashboard. Check the phone and desktop flows for timing, cancellation,
+retrospective entry, correction, private export and deletion. Interrupt a
+timer and a saved reply and check that neither is silently replayed.
+
 For the Conversation catalog, run the root build and type check, JavaScript lint,
 the Companions suite, and the workflow checks. After building, the catalog
 admission cases can be isolated with

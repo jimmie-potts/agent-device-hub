@@ -1,6 +1,6 @@
 import {localDate, midnight} from '../local-day.js';
 import {fail, id, integer} from '../preferences/validation.js';
-import {AREAS, type ActivityDocument, type Area, type Interval, type Period, type Session, type Totals} from './contract.js';
+import {AREAS, BASE_AREAS, type ActivityDocument, type Area, type Interval, type Period, type Session, type Totals} from './contract.js';
 
 type Query = Readonly<Record<string, string>>;
 export const validInstant = (value: unknown): value is number => integer(value) && value < 253_402_300_800_000;
@@ -53,7 +53,8 @@ function fullyVacant(rows: Interval[], area: Area): boolean {
 /** Other visits may contradict a session. Only the selected intervals contribute time to it. */
 function measure(period: Period, rows: Interval[], areas: readonly Area[], selected?: ReadonlySet<string>): Totals {
   const totals = empty(period);
-  const edges = rows.flatMap(row => [
+  // A rough reference remains useful for review, but cannot prove an exact duration.
+  const edges = rows.filter(row => !row.label || row.label.uncertaintyMs === 0).flatMap(row => [
     {at: Math.max(period.fromAtMs, row.fromAtMs), start: true, row},
     {at: Math.min(period.toAtMs, row.toAtMs), start: false, row},
   ]).sort((a, b) => a.at - b.at);
@@ -153,6 +154,7 @@ export function answer(period: Period, rows: Interval[], revision: number, timeZ
   const intervals = selected ? context.filter(row => selected.has(row.id)) : context;
   const byArea = Object.fromEntries(AREAS.map(area =>
     [area, measure(period, context.filter(row => row.location.area === area), [area], selected)])) as Record<Area, Totals>;
+  const scope = context.some(row => row.location.area === 'kitchen' || row.evidence.kitchenSelected) ? AREAS : BASE_AREAS;
   return {schema: 'activity-history/1.0', revision, timeZone, ...period, singleOccupant, intervals,
-    totals: measure(period, context, AREAS, selected), byArea, sessions: visits(period, intervals, context)};
+    totals: measure(period, context, scope, selected), byArea, sessions: visits(period, intervals, context)};
 }

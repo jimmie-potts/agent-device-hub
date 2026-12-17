@@ -22,6 +22,7 @@ import {companionCardsCheck} from './companion-cards-journey.ts';
 import {speechReadinessJourney} from './speech-readiness.ts';
 import {suggestionsJourney} from './suggestions.browser.ts';
 import {suggestionsReconnectJourney} from './suggestions-reconnect.ts';
+import {activityJourney} from './activity-journey.ts';
 import {knowledgeJourney} from './knowledge.browser.ts';
 import {duckJourney} from './duck.browser.ts';
 import {duckFailureJourney} from './duck-failures.ts';
@@ -36,6 +37,7 @@ import {changes, feed, startWorld} from './harness.ts';
 const world = await startWorld({companions: true});
 const browser = await chromium.launch({headless: true});
 try {
+  await namedBrowserEntry(activityJourney, browser);
   await namedBrowserEntry(supervisorSelectionJourney, browser);
   await namedBrowserEntry(conversationWorkspaceJourney, browser);
   await namedBrowserEntry(conversationRailJourney, browser);

@@ -39,6 +39,7 @@ const SINGLETONS: Readonly<Record<string, string>> = {
   'bunny/modules/companions:coding-state': 'coding',
   'bunny/modules/companions:companion-state': 'reachy',
   'bunny/modules/companions:companion-speech-state': 'reachy',
+  'bunny/modules/companions:activity-label-state': 'activity',
   'bunny/modules/companions:preference-state': 'preferences',
   'bunny/modules/nanoleaf:nanoleaf-reactive-presets': 'reactive-presets',
   'bunny/modules/nanoleaf:nanoleaf-shows': 'shows',

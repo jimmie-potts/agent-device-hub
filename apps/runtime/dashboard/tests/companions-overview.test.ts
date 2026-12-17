@@ -15,6 +15,7 @@ void test('the overview links Habitat, the companion profiles, Preferences and C
     'Companion profiles: Reachy #/module/companions/reachy, MicroDuck #/module/companions/microduck, Duck conversation #/module/companions/duck-conversation',
     'Preferences: Open Preferences #/module/companions/preferences',
     'Companion knowledge: Open Companion knowledge #/module/companions/knowledge',
+    'Activity: Open Activity #/module/companions/activity',
   ]);
   assert.equal(companionsOverview(hardwareRuntime).note, undefined);
   assert.equal(JSON.stringify(hardwareRuntime), before, 'the projection does not change the runtime copies');

@@ -12,7 +12,7 @@ import {preferenceScenarios} from '../preferences.js';
 import type {DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import type {AssistantState} from '@jimmie-potts/event-contracts/v2/assistant';
 import type {ModeState, OperationRecord, PowerLimitRecord} from '@jimmie-potts/event-contracts/v2/families';
-import type {CompanionState} from '@jimmie-potts/event-contracts/v2/companions';
+import type {ActivityLabelState, CompanionState} from '@jimmie-potts/event-contracts/v2/companions';
 import {approvalPrompt, approvalResolved, sessionStarted, turnEnded, turnStarted} from '../../fixtures/agents.js';
 import {StepFailure, act, answers, bodyOf, deviceState, dispatchOnce, expect, holds, publish, recorded, refusedWith, running, waiting, type GatewayAnswer, type Harness, type ModuleRun, type Scenario} from '../framework.js';
 const state = (h: Harness): CompanionState | undefined => h.reader.states<CompanionState>('companion-state', 'bunny/modules/companions')[0]?.data;
@@ -25,7 +25,8 @@ const command = (family: string, data: object) => ({key: `bunny.cmd.${family}.re
 export const scenarios: readonly Scenario[] = [...preferenceScenarios, ...knowledgeScenarios, {
   id: 'activity-history', title: 'private area duration uses civil days and leaves missing evidence unknown after restart',
   seed: {modules: ['core', 'companions'], sections: {companions: {assistant: {historyTimeZone: 'America/New_York'},
-    activity: {areas: [{area: 'floor', zoneId: 'mat'}]}}}, follows: [{owner: 'bunny/modules/companions', families: ['companion-state', 'assistant-state']}]},
+    activity: {areas: [{area: 'floor', zoneId: 'mat'}]}}}, follows: [{owner: 'bunny/modules/companions',
+      families: ['companion-state', 'assistant-state', 'activity-label-state']}]},
   steps: [
     expect('the private history owner is running', h => running(h, ['core', 'companions'])),
     expect('an anonymous request is denied', answers({as: 'anonymous', method: 'GET', path: '/modules/companions/content/activity-history?day=2026-03-08'},
@@ -41,7 +42,19 @@ export const scenarios: readonly Scenario[] = [...preferenceScenarios, ...knowle
     expect('a reader cannot stage a correction', answers({as: 'reader', method: 'POST',
       path: '/api/v2/modules/companions/upload?family=assistant-input&target=activity&requestId=denied-edit&name=activity.json',
       headers: {'content-type': 'application/octet-stream'}, body: {}}, response => refusedWith(response, 403, 'forbidden'))),
+    expect('an unconfigured apartment grants no labeling targets', answers({as: 'reader', method: 'GET',
+      path: '/modules/companions/content/activity-labels'}, response => {
+      const view = bodyOf<{schema: string; selection: unknown; zones: unknown[]; records: unknown[]}>(response);
+      return response.status === 200 && view?.schema === 'activity-labels/1.0' && view.selection === null &&
+        view.zones.length === 0 && view.records.length === 0 || 'fabricated selection';
+    })),
+    expect('the activity copy carries only revision metadata', h => {
+      const data = h.reader.states<ActivityLabelState>('activity-label-state', 'bunny/modules/companions')[0]?.data;
+      return data?.id === 'activity' && data.revision === 0 && Object.keys(data).length === 2 || 'unexpected label state';
+    }),
     act('restart with the same selected area and no producer', h => h.restart()),
+    expect('restart sync cannot manufacture an observation', h =>
+      h.reader.states<ActivityLabelState>('activity-label-state', 'bunny/modules/companions')[0]?.data.revision === 0 || 'unexpected revision'),
     expect('an unobserved 25 hour day is still unknown', answers({as: 'reader', method: 'GET', path: '/modules/companions/content/activity-history?day=2026-11-01&view=export'},
       response => bodyOf<ActivityDocument>(response)?.byArea.floor.unknownMs === 25 * 3_600_000 || 'coverage differs')),
     expect('no cue or assistant task was created', h => state(h)?.presentation === null && assistant(h)?.tasks.length === 0 || 'unrequested action'),

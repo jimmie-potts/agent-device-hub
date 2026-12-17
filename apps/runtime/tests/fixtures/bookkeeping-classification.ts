@@ -24,6 +24,7 @@ export const STATE_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'mode/2.0': [], 'mode/2.1': [],
   'inbox-item/2.0': [], 'inbox-item/2.1': [],
   'operation/2.0': [],
+  'activity-label-state/2.0': [],
   'preference-state/2.0': [],
   'companion-state/2.0': [],
   'companion-speech-state/2.0': [],
