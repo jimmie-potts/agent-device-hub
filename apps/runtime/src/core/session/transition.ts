@@ -216,10 +216,10 @@ function noticeOf(before: StoredSession['notices'], after: StoredSession['notice
 
 /** The occurrences one observation's change publishes: attention raised and cleared, then the turn's end. */
 function occurrencesOf(observation: LifecycleObservation, before: StoredSession | undefined, after: StoredSession): Occurrence[] {
-  // A child work signal announces no user turn, raises no attention and answers no request.
-  if (subagentWork(observation)) return [];
   const base = observed(observation, after);
   const kind = observation.event.kind;
+  // A child work signal announces no user turn, raises no attention and answers no request.
+  if (subagentWork(observation)) return [];
   const occurrences: Occurrence[] = [];
   for (const attention of attentionAdded(before?.attention ?? [], after.attention)) occurrences.push({family: 'attention-raised', data: {...base, attention}});
   for (const attention of attentionAdded(after.attention, before?.attention ?? [])) {
