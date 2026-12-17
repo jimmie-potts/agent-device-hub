@@ -144,6 +144,7 @@ export async function captureMacCodex(t: CaptureContext): Promise<void> {
     await t.expect('number and string IDs establish distinct requests', () =>
       first?.status === 'known' && second?.status === 'known' && first.id !== second.id);
     await approval.waitFor();
+    await t.expect('the dashboard names the routed approval', async () => await approval.innerText() === 'Waiting for approval');
     await show(approval, 'Demo · Approval needed while both requests are open');
     const answer = (requestId: string | number) => frame('server', {method: 'serverRequest/resolved', params: {threadId, requestId}});
     await label('Demo · The second request ends first');
@@ -163,16 +164,15 @@ export async function captureMacCodex(t: CaptureContext): Promise<void> {
     observer.close();
   }
   // A hook-only Codex approval carries no request ID (#1867): it is raised on its turn and forgotten at that turn's Stop.
-  await label('Send synthetic PermissionRequest; observe Waiting for approval');
+  await label('Demo · Send a PermissionRequest without an ID');
   const asked = await invoke(producer, {...raw, hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: {command: 'PRIVATE_CANARY'}});
   await t.expect('PermissionRequest publishes silently', () => asked.quiet && asked.elapsed < 4000);
   await t.expect('real core records an approval without a request ID on the running turn', () => until(async () => (await records()).some(r =>
     r.identity.sessionId === raw.session_id && r.attention.items.length === 1 && r.attention.items[0]?.kind === 'approval' &&
     r.attention.items[0].id.status === 'unknown' && r.attention.items[0].turn.status === 'known' && r.attention.items[0].turn.id === raw.turn_id)));
-  const waiting = card.locator('.chip[data-chip="approval"]');
-  await waiting.waitFor();
-  await show(waiting, 'Synthetic approval requested: observe Waiting for approval');
-  await t.expect('dashboard card renders the approval', async () => await waiting.innerText() === 'Waiting for approval');
+  await approval.waitFor();
+  await show(approval, 'Demo · An unidentified request shows Check approval');
+  await t.expect('the dashboard keeps the unidentified approval visible for checking', async () => await approval.innerText() === 'Check approval');
   // A subagent is its own session under the root, with no turn of its own.
   await label('Send synthetic SubagentStart; observe the child session');
   const agent = {...raw, agent_id: 'portable-agent', agent_type: 'PRIVATE_CANARY', agent_transcript_path: '/DO_NOT_OPEN/agent.jsonl'};
