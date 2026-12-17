@@ -100,6 +100,11 @@ Only the local destination is supported.
 | `?fromAtMs=1000&toAtMs=5000` | UTC milliseconds, including the start and excluding the end |
 | `?session=visit-id` | The continuous visit containing that interval ID |
 
+Add `mode=filtered` to a day, range or export to inspect settled visits,
+including their current references and corrections. An estimate's session
+ID selects this mode automatically. Leave the mode out for the original
+sensor report view. Neither request activates a sensor, camera or companion.
+
 The `activity-history/1.0` document groups intervals by visit and area.
 Overlapping evidence counts once. `presenceMs` includes supported location,
 including explicit labels. `reportedPresenceMs` counts the part supported
@@ -113,6 +118,46 @@ attribution. `assumedOwnerSittingMs` requires the option above, explicit
 one-human evidence and no conflicting occupant. The option defaults off.
 An anonymous target alone never qualifies. These answers cannot trigger
 a greeting, reminder or model call.
+
+### How the filtered answer is calculated
+
+The service follows independent Presence Pro receipts even when no
+dashboard is open. It matches the live owner's qualified projection to the
+reported values, units, times, connection, mapping and calibration. The
+first possibly cached coordinates or stock-zone report cannot start a
+visit. A missing hold flag leaves duration unknown. A stock binding must
+match the configured area. Static radar, aggregate occupancy and PIR
+cannot locate a missing target or vote separately for its position.
+
+For `zone-filter-v1` a visit starts at the first eligible receipt after
+two seconds of sustained support. A point must enter more than 8 cm
+inside the area. It can then approach the edge while it remains strictly
+inside. A change exceeding 25 cm plus 1.25 m per elapsed second breaks
+the track. These are provisional settings from synthetic traces.
+
+Two sources can support one interval. Their positions must be within
+65 cm, with no more than 1.2 seconds between the earliest and latest
+axis receipts. The same receipt limit applies to a single pair of axes.
+The zone's preferred sensor supplies the point when available. Each
+fresh reading must arrive less than 2.5 seconds after the previous one.
+A gap, changed revision, conflicting target or disconnect ends support.
+The last eligible reading ends the estimate. No silence or device
+off-delay adds time. A held or unsupported interval stays unknown.
+
+Inspect `evidence.sources` for the map revision and receipt bounds and
+`evidence.filter` for the parameters, primary sensor, end reason and
+links to independent sequence ranges. A continued visit is checkpointed
+every five seconds of support. Corrections and deletion apply to the
+current row by ID and revision. Editing the visit retires its unreviewed
+posture hints. Manual references remain separate.
+
+The track owner can pass the current `activityCandidate(zoneId)` to a
+qualified observer. Only a current posture observation for that same
+candidate can reach `acceptPosture(zoneId, evidence)`. A matching follow-up
+position must arrive before the evidence expires. Only the supported part
+of those two seconds or less can be estimated as sitting or standing.
+A pet, guest, motionless point or track number supplies no personal label.
+
 
 The owner accepts internally versioned `activity-interval/1.0` records.
 Each carries a unique ID, continuity ID, UTC bounds, revision, source

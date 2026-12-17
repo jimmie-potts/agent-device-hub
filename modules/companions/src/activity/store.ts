@@ -4,7 +4,8 @@ import {advanceRevision, initializeRevision} from '../revision.js';
 import {choices, coverage, reference, validLabel} from './labels.js';
 import type {ActivityConfig, Coverage, LabeledInterval, LabelInput, LabelView, Purpose} from './contract.js';
 import {exact, fail, id, integer, object} from '../preferences/validation.js';
-import {AREAS, type ActivityEdit, type ActivityDocument, type Interval, type Period, type Reference} from './contract.js';
+import {AREAS, endings, type ActivityEdit, type ActivityDocument, type Interval, type Period, type Reference} from './contract.js';
+import {algorithm, variants} from './filter.js';
 import {answer, clipped, compatible, queryOf, validInstant, validPeriod, visits} from './query.js';
 
 const oneOf = (value: unknown, options: readonly string[]): boolean => typeof value === 'string' && options.includes(value);
@@ -20,6 +21,30 @@ function validConclusion(value: Record<string, unknown>): boolean {
     && oneOf(value.association, ['one-human', 'anonymous', 'confirmed-owner', 'assumed-owner', 'other'])
     && (value.occupancy === 'occupied' || value.posture === 'unknown' && value.association === 'anonymous');
 }
+function validFilter(evidence: Record<string, unknown>): boolean {
+  const {filter, visual, sources} = evidence;
+  if (filter === undefined) return visual === undefined && evidence.algorithm !== algorithm;
+  if (evidence.algorithm !== algorithm || !object(filter) || !exact(filter, ['primary', 'links', 'parameters', 'reason']) ||
+    !id(filter.primary) || !oneOf(filter.reason, endings) || !Array.isArray(sources) || !Array.isArray(filter.links) ||
+    filter.links.length !== sources.length || filter.links.length === 0 || !filter.links.some((item: unknown) => object(item) && item.sensorId === filter.primary)) return false;
+  const options = filter.parameters;
+  if (!object(options) || !exact(options, Object.keys(variants.robust)) ||
+      Object.entries(variants.robust).some(([key, expected]) => options[key] !== expected)) return false;
+  if (filter.reason === 'posture') {
+    if (!object(visual) || !exact(visual, ['camera', 'sampledAtMs', 'receivedAtMs', 'expiresAtMs']) ||
+      !oneOf(visual.camera, ['reachy', 'pc']) || !validInstant(visual.sampledAtMs) || !validInstant(visual.receivedAtMs) ||
+      !validInstant(visual.expiresAtMs) || visual.sampledAtMs > visual.receivedAtMs || visual.receivedAtMs >= visual.expiresAtMs ||
+      visual.expiresAtMs - visual.sampledAtMs > 2000) return false;
+  } else if (visual !== undefined) return false;
+  return filter.links.every((item: unknown, index) => {
+    const source: unknown = sources[index];
+    return object(source) && object(item) && exact(item, ['sensorId', 'channel', 'runId', 'connection', 'firstSequence', 'sequence']) &&
+      item.sensorId === source.sensorId && item.channel === source.channel && typeof item.runId === 'string' &&
+      /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(item.runId) && integer(item.connection) &&
+      integer(item.firstSequence) && integer(item.sequence) && item.firstSequence <= item.sequence;
+  });
+}
+
 function interval(value: unknown): value is Interval {
   if (!object(value) || value.schema !== 'activity-interval/1.0' || !exact(value, ['schema', 'id', 'continuityId', 'revision', 'fromAtMs', 'toAtMs', 'recordedAtMs', 'location', 'occupancy', 'posture',
     'association', 'basis', 'evidence', ...('label' in value ? ['label'] : [])]) || !id(value.id) || !id(value.continuityId) || !integer(value.revision) || !validInstant(value.recordedAtMs)
@@ -32,7 +57,9 @@ function interval(value: unknown): value is Interval {
     !object(evidence) || !Array.isArray(evidence.sources) || evidence.sources.length === 0)) return false;
   return object(location) && exact(location, ['area', 'zoneId']) && oneOf(location.area, AREAS) && id(location.zoneId)
     && object(evidence) && exact(evidence, ['planId', 'floorId', 'zoneRevision', 'algorithm', 'sources', 'areaZones', 'ambiguousTargets',
+      ...('filter' in evidence ? ['filter'] : []), ...('visual' in evidence ? ['visual'] : []),
       ...('kitchenSelected' in evidence ? ['kitchenSelected'] : [])])
+    && validFilter(evidence) && (!('filter' in evidence) || value.basis === 'estimate' || value.basis === 'correction')
     && (!('kitchenSelected' in evidence) || evidence.kitchenSelected === true)
     && typeof evidence.ambiguousTargets === 'boolean' && Array.isArray(evidence.areaZones) && evidence.areaZones.length <= 32
     && evidence.areaZones.every(id) && evidence.areaZones.includes(location.zoneId)
@@ -156,23 +183,34 @@ export class ActivityStore {
     const row = this.db.prepare('SELECT * FROM activity_intervals WHERE id=?').get(id);
     return row === undefined ? undefined : decode(row);
   }
-  #overlapping(period: Period): Interval[] {
+  #overlapping(period: Period, filtered = false): Interval[] {
     const rows = this.db.prepare(`SELECT * FROM activity_intervals
-      WHERE end_ms>? AND start_ms<? ORDER BY end_ms, start_ms LIMIT 4097`).all(period.fromAtMs, period.toAtMs);
+      WHERE end_ms>? AND start_ms<? AND (json_type(record, '$.evidence.filter') IS NOT NULL = ?
+        OR (? AND json_extract(record, '$.basis') IN ('reference','correction','conversation')))
+      ORDER BY end_ms, start_ms LIMIT 4097`).all(period.fromAtMs, period.toAtMs, Number(filtered), Number(filtered));
     if (rows.length > 4096) fail('capacity');
     return rows.map(decode);
   }
   /** Only current, internally measured records can be extended by the recorder. */
   save(item: Interval): boolean {
     if (!interval(item) || item.revision !== 0 || item.basis === 'correction' || item.toAtMs > item.recordedAtMs) fail('invalid-message');
-    const recorded = oneOf(item.basis, ['point', 'stock-zone', 'combined']);
+    const recorded = oneOf(item.basis, ['point', 'stock-zone', 'combined']) ||
+      item.basis === 'estimate' && item.evidence.filter !== undefined && !item.evidence.visual;
     if (this.db.prepare('SELECT id FROM activity_removed WHERE id=?').get(item.id)) {
       if (!recorded) fail('revision-conflict');
       return false;
     }
+    if (item.evidence.visual) {
+      const parent = this.#read(item.continuityId);
+      if (!parent || parent.basis !== 'estimate' || parent.evidence.visual || !parent.evidence.filter ||
+        parent.location.zoneId !== item.location.zoneId || parent.fromAtMs > item.fromAtMs || parent.toAtMs < item.toAtMs ||
+        !compatible(parent.evidence, item.evidence)) return false;
+    }
     const prior = this.#read(item.id);
     if (prior && !recorded) fail('duplicate-conflict');
-    if (prior && (prior.basis !== item.basis || prior.toAtMs >= item.toAtMs || prior.fromAtMs !== item.fromAtMs ||
+    if (prior && (prior.basis !== item.basis || prior.toAtMs > item.toAtMs ||
+      prior.toAtMs === item.toAtMs && !(prior.evidence.filter?.reason === 'continued' && item.evidence.filter && item.evidence.filter.reason !== 'continued') ||
+      prior.fromAtMs !== item.fromAtMs ||
       prior.continuityId !== item.continuityId || prior.location.zoneId !== item.location.zoneId ||
       prior.location.area !== item.location.area || prior.occupancy !== item.occupancy || !compatible(prior.evidence, item.evidence) ||
       prior.evidence.sources.length !== item.evidence.sources.length || prior.evidence.sources.some((source, index) => {
@@ -191,6 +229,13 @@ export class ActivityStore {
   edit(edit: ActivityEdit, now: number): void {
     const current = this.#read(edit.id) ?? fail('not-found');
     if (current.revision !== edit.expectedRevision) fail('revision-conflict');
+    if (edit.action !== 'delete' && (current.label || edit.replacement.toAtMs > now)) fail('invalid-request');
+    if (current.evidence.filter && !current.evidence.visual) {
+      // Only unreviewed hints depend on this visit. Preserve separate operator corrections.
+      this.db.prepare(`DELETE FROM activity_intervals WHERE continuity=? AND id<>?
+        AND json_extract(record, '$.basis')='estimate' AND json_type(record, '$.evidence.visual') IS NOT NULL`)
+        .run(current.continuityId, current.id);
+    }
     if (edit.action === 'delete') {
       this.db.prepare('DELETE FROM activity_prior WHERE id=?').run(edit.id);
       this.db.prepare('DELETE FROM activity_intervals WHERE id=?').run(edit.id);
@@ -198,12 +243,14 @@ export class ActivityStore {
       this.#advance();
       return;
     }
-    if (current.label || edit.replacement.toAtMs > now) fail('invalid-request');
     this.#replace({...current, ...edit.replacement, basis: 'correction', recordedAtMs: now});
   }
   document(params: Readonly<Record<string, string>>, timeZone: string, singleOccupant: boolean): ActivityDocument {
-    const q = queryOf(params, timeZone);
+    const {mode, ...fields} = params;
+    if (mode !== undefined && mode !== 'filtered') fail('invalid-request');
+    const q = queryOf(fields, timeZone);
     const focus = q.session === undefined ? undefined : this.#read(q.session) ?? fail('not-found');
+    const filtered = mode === 'filtered' || focus?.evidence.filter !== undefined;
     let bounds = q.period;
     let selected: Set<string> | undefined;
     if (focus) {
@@ -216,7 +263,7 @@ export class ActivityStore {
     }
     if (!bounds) fail('invalid-request');
     const period = {fromAtMs: bounds.fromAtMs, toAtMs: bounds.toAtMs};
-    let rows = this.#overlapping(period);
+    let rows = this.#overlapping(period, filtered);
     if (singleOccupant) {
       // Assess the whole label even when the requested day cuts through it.
       const evidenceWindow = {...period};
@@ -224,14 +271,16 @@ export class ActivityStore {
         evidenceWindow.fromAtMs = Math.min(evidenceWindow.fromAtMs, row.fromAtMs);
         evidenceWindow.toAtMs = Math.max(evidenceWindow.toAtMs, row.toAtMs);
       }
-      if (evidenceWindow.fromAtMs !== period.fromAtMs || evidenceWindow.toAtMs !== period.toAtMs) rows = this.#overlapping(evidenceWindow);
+      if (evidenceWindow.fromAtMs !== period.fromAtMs || evidenceWindow.toAtMs !== period.toAtMs) rows = this.#overlapping(evidenceWindow, filtered);
     }
     const result = answer(period, rows, this.revision(), timeZone, singleOccupant, selected);
+    if (filtered) result.mode = 'filtered';
     if (q.view !== 'summary') {
       const prior = this.db.prepare(`SELECT p.* FROM activity_prior p JOIN activity_intervals i ON p.id=i.id
         WHERE i.end_ms>? AND i.start_ms<? ORDER BY p.revision LIMIT 4097`).all(period.fromAtMs, period.toAtMs);
       if (prior.length > 4096) fail('capacity');
-      const originals = prior.map(decode).filter(item => !selected || selected.has(item.id));
+      const included = new Set(rows.map(row => row.id));
+      const originals = prior.map(decode).filter(item => included.has(item.id) && (!selected || selected.has(item.id)));
       result.corrections = q.view === 'inspect' && focus ? originals : originals
         .filter(item => item.toAtMs > period.fromAtMs && item.fromAtMs < period.toAtMs).map(item => clipped(item, period));
     }

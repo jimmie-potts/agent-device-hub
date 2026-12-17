@@ -37,7 +37,13 @@ export type Finding = {
   location: Location; occupancy: 'occupied' | 'vacant'; posture: Posture; association: Association;
   basis: 'point' | 'stock-zone' | 'combined' | 'reference' | 'estimate' | 'correction' | 'conversation';
 };
+export type Parameters = {settleMs: number; maxGapMs: number; insetMeters: number; jumpMeters: number; speedMps: number; median: boolean};
+export const endings = ['departure', 'jump', 'expiry', 'clock', 'loss', 'revision', 'conflict', 'source', 'continued', 'posture'] as const;
+export type Ending = typeof endings[number];
+export type Link = {sensorId: string; channel: string; runId: string; connection: number; firstSequence: number; sequence: number};
 export type Evidence = {
+  filter?: {primary: string; parameters: Parameters; reason: Ending; links: Link[]};
+  visual?: {camera: 'reachy' | 'pc'; sampledAtMs: number; receivedAtMs: number; expiresAtMs: number};
   planId: string; floorId: string; zoneRevision: number; kitchenSelected?: true; areaZones: string[]; ambiguousTargets: boolean; sources: Reference[]; algorithm: string;
 };
 export type Interval = Period & Finding & {
@@ -52,7 +58,7 @@ export type Totals = {
 };
 export type Session = Period & {id: string; ids: string[]; location: Location; totals: Totals};
 export type ActivityDocument = Period & {
-  schema: 'activity-history/1.0'; revision: number; timeZone: string; singleOccupant: boolean;
+  schema: 'activity-history/1.0'; mode?: 'filtered'; revision: number; timeZone: string; singleOccupant: boolean;
   totals: Totals; byArea: Record<Area, Totals>; sessions: Session[];
   intervals: Interval[]; corrections?: Interval[];
 };

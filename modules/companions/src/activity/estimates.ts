@@ -1,0 +1,158 @@
+import {randomUUID} from 'node:crypto';
+import type {ApartmentZonesRecord, NamedFloorZone} from '@jimmie-potts/event-contracts/v2/families';
+import {PAIR_DISTANCE_M, PAIR_SPREAD_MS, type PresenceObservation, type SignalBatch} from '@jimmie-potts/event-contracts/v2/presence-data';
+import type {Ending, Interval, Link} from './contract.js';
+import {algorithm, variants, ZoneFilter, type Transition} from './filter.js';
+import type {Support} from './observations.js';
+import {SignalIndex, type Match} from './signals.js';
+
+type Point = {x: number; z: number};
+type Frame = {id: string; key: string; support: Support; links: Link[]; primary: string; point?: Point};
+type Gate = ZoneFilter<Frame>;
+type Cue = {camera: 'pc' | 'reachy'; candidate: string; sampledAtMs: number; receivedAtMs: number; expiresAtMs: number; hint: string};
+export type PostureEvidence = {activity(): Cue | undefined};
+
+function primary(zone: NamedFloorZone, matches: Match[]): Match | undefined {
+  const points = matches.filter(item => item.point);
+  if (points.length > 2) return;
+  const [a, b] = points;
+  if (a?.point && b?.point && (a.link.sensorId === b.link.sensorId ||
+    Math.hypot(a.point.x - b.point.x, a.point.z - b.point.z) > PAIR_DISTANCE_M)) return;
+  const pool = points.length > 0 ? points : matches;
+  return pool.find(item => item.link.sensorId === zone.preferredSensorId) ?? pool[0];
+}
+
+function record(span: Transition<Frame>, now: number): Interval {
+  const {first, last, fromAtMs, toAtMs, reason} = span;
+  const {location, evidence} = last.support;
+  const sources = evidence.sources.map((source, index) => {
+    const initial = first.support.evidence.sources[index];
+    return {...source, firstRevision: initial?.revision ?? source.revision,
+      firstReceivedAtMs: initial?.receivedAtMs ?? source.receivedAtMs};
+  });
+  const links = last.links.map((link, index) => ({...link, firstSequence: first.links[index]?.firstSequence ?? link.firstSequence}));
+  return {id: first.id, continuityId: first.id, revision: 0, schema: 'activity-interval/1.0', fromAtMs, toAtMs, recordedAtMs: now,
+    location, occupancy: 'occupied', posture: 'unknown', association: 'anonymous', basis: 'estimate',
+    evidence: {...evidence, algorithm, sources, filter: {primary: last.primary, links, parameters: variants.robust, reason}}};
+}
+
+/** Bounded live state only. Raw state and individual receipts must agree before a location can advance. */
+export class ZoneEstimates {
+  readonly #signals = new SignalIndex();
+  readonly #gates = new Map<string, Gate>();
+  readonly #cues = new Map<string, {evidence: PostureEvidence; admitted: Cue}>();
+  readonly #editedAt = new Map<string, number>();
+  constructor(private readonly save: (row: Interval) => void) {}
+  receive(batch: SignalBatch, now: number): boolean {
+    const change = this.#signals.receive(batch, now);
+    if (change === 'boundary') {
+      for (const gate of this.#gates.values()) {
+        if (gate.pending?.last.links.some(link => link.sensorId === batch.sensorId) === true) this.#close(gate, 'source', now);
+      }
+    }
+    return change !== 'ignored';
+  }
+  candidate(zoneId: string): string | undefined {
+    const visit = this.#gates.get(zoneId)?.pending;
+    if (visit?.last.point && !visit.last.support.evidence.ambiguousTargets &&
+      visit.toAtMs - visit.fromAtMs >= variants.robust.settleMs) return visit.first.id;
+    return;
+  }
+  posture(zoneId: string, evidence: PostureEvidence, now: number): boolean {
+    const cue = evidence.activity();
+    const gate = this.#gates.get(zoneId);
+    if (!cue || !gate?.pending || now >= (gate.expiry ?? 0) || cue.sampledAtMs < gate.pending.fromAtMs ||
+      cue.candidate !== this.candidate(zoneId) || (cue.hint !== 'sitting' && cue.hint !== 'standing') ||
+      ![cue.sampledAtMs, cue.receivedAtMs, cue.expiresAtMs].every(Number.isSafeInteger) ||
+      cue.sampledAtMs > cue.receivedAtMs || cue.receivedAtMs > now || cue.expiresAtMs <= now ||
+      cue.expiresAtMs - cue.sampledAtMs > 2000 || this.#cues.has(zoneId)) return false;
+    this.#cues.set(zoneId, {evidence, admitted: {...cue}});
+    return true;
+  }
+  #hint(gate: Gate, now: number): void {
+    const zone = gate.zone.id, pending = this.#cues.get(zone), visit = gate.pending;
+    if (!pending || !visit) return;
+    const {admitted: cue, evidence} = pending;
+    const current = evidence.activity();
+    if (!current || current.camera !== cue.camera || current.candidate !== cue.candidate || current.hint !== cue.hint ||
+      current.sampledAtMs !== cue.sampledAtMs || current.receivedAtMs !== cue.receivedAtMs || current.expiresAtMs !== cue.expiresAtMs ||
+      cue.candidate !== this.candidate(zone) || now < cue.receivedAtMs || now >= cue.expiresAtMs ||
+      (cue.hint !== 'sitting' && cue.hint !== 'standing')) {this.#cues.delete(zone); return;}
+    if (visit.toAtMs <= cue.sampledAtMs) return;
+    this.#cues.delete(zone);
+    // Anchor the shorter hint to a reviewable visit even before the next regular checkpoint.
+    this.save(record({...visit, reason: 'continued'}, now));
+    const row = record({...visit, reason: 'posture'}, now);
+    this.save({...row, id: randomUUID(), fromAtMs: Math.max(row.fromAtMs, cue.sampledAtMs),
+      posture: cue.hint, association: 'one-human', evidence: {...row.evidence, visual: {camera: cue.camera,
+        sampledAtMs: cue.sampledAtMs, receivedAtMs: cue.receivedAtMs, expiresAtMs: cue.expiresAtMs}}});
+  }
+  #drain(gate: Gate, now: number): void {
+    for (const span of gate.take()) if (span.toAtMs <= now) this.save(record(span, now));
+  }
+  #close(gate: Gate, reason: Ending, now: number): void {
+    gate.end(reason);
+    this.#cues.delete(gate.zone.id);
+    this.#drain(gate, now);
+  }
+  end(reason: Ending, now: number): void {
+    for (const gate of this.#gates.values()) this.#close(gate, reason, now);
+    this.#gates.clear();
+  }
+  lost(now: number): void {this.end('loss', now); this.#signals.clear();}
+  discard(): void {this.#gates.clear(); this.#cues.clear(); this.#signals.clear();}
+  edited(id: string, at: number): boolean {
+    for (const [zone, gate] of this.#gates) if (gate.pending?.first.id === id) {
+      this.#gates.delete(zone);
+      this.#cues.delete(zone);
+      this.#editedAt.set(zone, at);
+      return true;
+    }
+    return false;
+  }
+  get deadline(): number {return Math.min(...Array.from(this.#gates.values(), gate => gate.expiry ?? Infinity));}
+  update(map: ApartmentZonesRecord, sensors: readonly PresenceObservation[], supports: Support[], now: number): void {
+    const active = new Set<string>();
+    for (const support of supports) {
+      if (support.occupancy !== 'occupied') continue;
+      const {zoneId} = support.location;
+      const zone = map.zones.find(item => item.id === zoneId);
+      if (!zone) continue;
+      active.add(zoneId);
+      const gate = this.#gates.get(zoneId) ?? new ZoneFilter<Frame>(zone);
+      this.#gates.set(zoneId, gate);
+      if (gate.expiry !== undefined && gate.expiry <= now) this.#close(gate, 'expiry', now);
+      const {sources, ambiguousTargets} = support.evidence;
+      const matches: Match[] = [];
+      for (const source of sources) {
+        const sensor = sensors.find(item => item.sensorId === source.sensorId);
+        const match = sensor && this.#signals.match(source, sensor, now);
+        if (match) matches.push(match);
+      }
+      // The stream and the coalesced projection arrive separately. Never count an unaligned pair.
+      if (matches.length === 0 || matches.length !== sources.length) continue;
+      const preferred = primary(zone, matches);
+      const at = Math.min(...sources.map(source => source.receivedAtMs));
+      if (at <= (this.#editedAt.get(zoneId) ?? -1)) continue;
+      if (!preferred || Math.max(...matches.map(item => item.latest)) - at > PAIR_SPREAD_MS ||
+        (ambiguousTargets && matches.some(item => item.point))) {
+        this.#close(gate, 'conflict', now);
+        continue;
+      }
+      const links = matches.map(match => match.link);
+      const key = JSON.stringify([map.planId, map.floorId, map.revision, ambiguousTargets,
+        links.map(({sensorId, channel, runId, connection}) => [sensorId, channel, runId, connection]),
+        sources.map(source => [source.mappingRevision, source.calibrationRevision])]);
+      if (gate.pending && gate.pending.last.key !== key) this.#close(gate, 'revision', now);
+      const frame = {key, id: gate.pending?.first.id ?? randomUUID(), support, links, primary: preferred.link.sensorId,
+        ...(preferred.point ? {point: preferred.point} : {})};
+      gate.observe(at, preferred.point, frame);
+      this.#drain(gate, now);
+      this.#hint(gate, now);
+    }
+    for (const [zone, gate] of this.#gates) if (!active.has(zone)) {
+      this.#close(gate, 'departure', now);
+      this.#gates.delete(zone);
+    }
+  }
+}

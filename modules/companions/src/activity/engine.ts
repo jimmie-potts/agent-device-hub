@@ -7,6 +7,7 @@ import {Outcome, fullDisk, type Command, type ModuleContent, type ModuleContentR
   type ModuleStagedUpload, type ModuleUploadRequest, type Outbox, type Reply, type Subscription} from '@jimmie-potts/sdk';
 import {PreferenceFault, fail, id, object} from '../preferences/validation.js';
 import {StagedInputs} from '../staged-inputs.js';
+import type {PostureEvidence} from './estimates.js';
 import {ActivityRecorder} from './recorder.js';
 import {labelInput} from './labels.js';
 import type {ActivityConfig, ActivityEdit, LabelInput} from './contract.js';
@@ -33,9 +34,17 @@ export class ActivityHistory {
     if (config && config.areas.length > 0) this.#recorder = new ActivityRecorder(context, outbox, this.store, config);
     this.#stages = new StagedInputs(context.database(), 'activity');
   }
+  candidate(zoneId: string): string | undefined {
+    if (this.#closed || this.context.signal.aborted) return;
+    return this.#recorder?.estimates.candidate(zoneId);
+  }
+  posture(zoneId: string, evidence: PostureEvidence): boolean {
+    if (this.#closed || this.context.signal.aborted) return false;
+    return this.#recorder?.estimates.posture(zoneId, evidence, this.context.clock.now()) ?? false;
+  }
   inspect(): ActivityLabelState {return {id: 'activity', revision: this.store.labelRevision()};}
   async start(): Promise<void> {
-    this.#recorder?.start();
+    await this.#recorder?.start();
     this.#subscription = await this.context.sdk.respond<AssistantInput>('bunny.cmd.assistant-input.activity', command => this.#edit(command));
   }
   async stop(): Promise<void> {this.#closed = true; await this.#subscription?.close(); await this.#recorder?.stop();}

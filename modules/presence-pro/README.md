@@ -137,7 +137,9 @@ with existing read access. Follow [history pagination](../../apps/runtime/README
 and select `record.dataschema` ending in `/presence-signals/2.0`.
 The SDK publishes `org.bunny.presence-signals.observed` on
 `bunny.event.presence-signals.<sensorId>`. Import `SignalBatch` from the
-contracts entry point. State sync continues to return the current map only.
+contracts entry point. Modules use the same types from
+`@jimmie-potts/event-contracts/v2/presence-data`. State sync continues to
+return the current map only.
 
 - Group by `sensorId` and `runId` (a fresh epoch per unit on module start).
   Read batches by `sequence` starting at one, then use array order. Equal

@@ -1,7 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import type {ApartmentZonesRecord} from '@jimmie-potts/event-contracts/v2/families';
-import {POSITION_LIFETIME_MS, type PresenceObservation} from '@jimmie-potts/event-contracts/v2/presence-data';
-import {DiagnosticEpisodes, fullDisk, recordLog, Outcome, type Cancel, type ModuleContext, type Outbox} from '@jimmie-potts/sdk';
+import {POSITION_LIFETIME_MS, SIGNAL_SCHEMA, SIGNAL_TYPE, PRESENCE_SOURCE, type PresenceObservation, type SignalBatch} from '@jimmie-potts/event-contracts/v2/presence-data';
+import {DiagnosticEpisodes, fullDisk, recordLog, Outcome, type Cancel, type ModuleContext, type Outbox, type Subscription} from '@jimmie-potts/sdk';
+import {ZoneEstimates} from './estimates.js';
 import {OwnerCopy} from '../owner-copy.js';
 import type {ActivityConfig, Interval} from './contract.js';
 import {compatible} from './query.js';
@@ -23,6 +24,8 @@ export class ActivityRecorder {
   readonly #zones: OwnerCopy<ApartmentZonesRecord>;
   readonly #presence: OwnerCopy<PresenceObservation>;
   readonly #loss: DiagnosticEpisodes;
+  readonly estimates = new ZoneEstimates(row => this.#write(row));
+  #signals: Subscription | undefined;
   readonly #open = new Map<string, Open>();
   #window: ObservationWindow | undefined;
   #timer: Cancel | undefined;
@@ -38,14 +41,22 @@ export class ActivityRecorder {
     private readonly store: ActivityStore, private readonly config: ActivityConfig) {
     this.#since = this.#last = context.clock.now();
     this.#zones = new OwnerCopy(context, 'bunny/core', 'apartment-zones', () => this.#update());
-    this.#presence = new OwnerCopy(context, 'bunny/modules/presence-pro', 'presence-observation', () => this.#update());
+    this.#presence = new OwnerCopy(context, PRESENCE_SOURCE, 'presence-observation', () => this.#update());
     this.#loss = new DiagnosticEpisodes((delay, callback) => context.scheduler.after(delay, callback), (kind, fields) => {
       if (kind === 'loss' || kind === 'summary') recordLog(context.log, 'operation.failed',
         {'bunny.operation': 'storage', 'bunny.outcome': Outcome.failed, ...fields});
       if (kind === 'recovery') recordLog(context.log, 'operation.completed', {'bunny.operation': 'storage', 'bunny.outcome': Outcome.succeeded});
     });
   }
-  start(): void {this.#zones.start(); this.#presence.start();}
+  async start(): Promise<void> {
+    this.#signals = await this.context.sdk.subscribe<SignalBatch>('bunny.event.presence-signals.*', message => {
+      if (this.#closed || message.source !== PRESENCE_SOURCE || message.type !== SIGNAL_TYPE ||
+        message.dataschema !== SIGNAL_SCHEMA || message.subject !== message.data.sensorId) return;
+      if (this.estimates.receive(message.data, this.context.clock.now())) this.#update();
+    }, {onOverflow: () => {this.estimates.lost(this.context.clock.now());}});
+    this.#zones.start();
+    this.#presence.start();
+  }
   async stop(): Promise<void> {
     this.#closed = true;
     this.#timer?.();
@@ -53,7 +64,8 @@ export class ActivityRecorder {
     this.#expireBefore(now);
     for (const entry of this.#open.values()) this.#save(entry, now);
     this.#open.clear();
-    await Promise.all([this.#zones.close(), this.#presence.close()]);
+    this.estimates.end('loss', now);
+    await Promise.all([this.#zones.close(), this.#presence.close(), this.#signals?.close()]);
     await Promise.all(this.#pending);
     this.#loss.close({});
   }
@@ -62,6 +74,7 @@ export class ActivityRecorder {
 
   /** Never extend a replaced row or reuse pre-edit coordinates under a new ID. */
   edited(id: string, at: number): void {
+    if (this.estimates.edited(id, at)) return;
     for (const [zone, entry] of this.#open) {
       if (entry.id !== id) continue;
       this.#open.delete(zone);
@@ -88,19 +101,23 @@ export class ActivityRecorder {
     const now = this.context.clock.now(), map = this.#zones.records()?.[0], sensors = this.#presence.records();
     const floor = map && sensors ? JSON.stringify([map.planId, map.floorId, map.revision]) : undefined;
     if (now < this.#last) {
+      this.estimates.end('clock', now);
       this.#open.clear();
       this.#since = this.#last + 1;
     }
     this.#expireBefore(now, retiredZone);
     this.#last = now;
     if (floor !== this.#floor) {
+      this.estimates.end(floor === undefined ? 'loss' : 'revision', now);
       if (this.#floor !== undefined) this.#since = Math.max(this.#since, now + 1);
       this.#floor = floor;
     }
     this.#window = map && sensors ? observations(this.config, map, sensors, now, this.#since, this.#editedAt) : undefined;
-    this.#apply(this.#window?.at(now) ?? [], now);
+    const available = this.#window?.at(now) ?? [];
+    if (map && sensors) this.estimates.update(map, sensors, available, now);
+    this.#apply(available, now);
     // A contradiction can expire even while the zone has no open interval.
-    const deadline = Math.min(this.#window?.deadlines[0] ?? Infinity, ...Array.from(this.#open.values(), item => item.checkpoint));
+    const deadline = Math.min(this.estimates.deadline, this.#window?.deadlines[0] ?? Infinity, ...Array.from(this.#open.values(), item => item.checkpoint));
     if (Number.isFinite(deadline)) this.#timer = this.context.scheduler.after(Math.max(0, deadline - now), () => this.#update());
   }
 
@@ -144,6 +161,10 @@ export class ActivityRecorder {
     const end = Math.min(until, now);
     if (entry.from >= end) return;
     const item: Interval = {schema: 'activity-interval/1.0', ...evidence, id: entry.id, continuityId: entry.continuityId, fromAtMs: entry.from, toAtMs: end, revision: 0, recordedAtMs: this.context.clock.now()};
+    this.#write(item);
+  }
+
+  #write(item: Interval): void {
     if (this.#pending.size >= 32) {this.#lost('capacity'); return;}
     // A commit can finish publishing after a later transaction has already failed.
     const generation = this.#lossGeneration;
@@ -155,6 +176,7 @@ export class ActivityRecorder {
     this.#pending.add(write);
   }
   #lost(code: 'capacity' | 'unavailable'): void {
+    this.estimates.discard();
     this.#lossGeneration++;
     this.#failed = true;
     this.#window = undefined;

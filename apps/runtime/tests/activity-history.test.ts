@@ -64,7 +64,9 @@ async function apartment(context: Parameters<Parameters<typeof it>[1]>[0], stock
     }}});
   };
   const {runtime, logs} = await run(context, {stateDir: dir, configFile: files.config, clock, scheduler: clock.scheduler,
-    modules: [core, watcher, createPresenceModule({native: device.native}), companions], edge: {schemas: presenceSchemas}});
+    modules: [core, watcher, createPresenceModule({native: (sensor, secrets, callbacks) =>
+      device.native(sensor, secrets, {...callbacks, report: reading => callbacks.report(
+        reading.key === 2 || reading.key === 3 ? {...reading, unit: 'mm'} : reading)})}), companions], edge: {schemas: presenceSchemas}});
   const advance = async (ms: number) => { clock.advance(ms); for (let i = 0; i < 8; i++) await flush(); };
   await advance(0);
   const result = await contextOf(watcher).sdk.sync<ApartmentZonesRecord>(['apartment-zones'], () => {}, {owner: 'bunny/core', timeoutMs: 2000});
@@ -384,4 +386,35 @@ it('private label failures roll back the interval and revision, then a lost repl
   const after = await read(restarted.runtime.url);
   assert.equal(after.revision, approved.revision);
   assert.deepEqual(after.records, approved.records);
+});
+
+it('a filtered client sees independent evidence and can review a correction after a map edit', async context => {
+  const {report, advance, route, query, select, revision, change, logs} = await apartment(context);
+  route.searchParams.set('mode', 'filtered');
+  assert.equal((await fetch(route)).status, 401);
+  assert.deepEqual((await query()).intervals, []);
+  for (let second = 0; second < 4; second++) {
+    await report();
+    await report('presence-b');
+    await advance(1000);
+  }
+  await select(revision, 'Revised couch');
+  await advance(30);
+  const document = await query();
+  assert.equal(document.totals.estimatedPresenceMs, 3000);
+  assert.equal(document.totals.sittingMs, 0);
+  const [row] = document.intervals;
+  assert.ok(row);
+  assert.equal(row.evidence.zoneRevision, revision);
+  assert.equal(row.evidence.filter?.links.length, 2);
+  assert.deepEqual(await query(), document);
+  const input = {id: row.id, expectedRevision: row.revision, action: 'correct', replacement: {
+    fromAtMs: row.fromAtMs, toAtMs: row.toAtMs, posture: 'standing', occupancy: 'occupied', association: 'other'}};
+  assert.equal((await change(reader.token, 'filtered-denied', input)).status, 403);
+  assert.equal((await change(operator.token, 'filtered-accepted', input)).status, 200);
+  const edited = await query();
+  assert.equal(edited.totals.estimatedPresenceMs, 0);
+  assert.equal(edited.totals.presenceMs, 3000);
+  assert.equal(edited.corrections?.[0]?.evidence.algorithm, 'zone-filter-v1');
+  assert.doesNotMatch(JSON.stringify(logs), /Revised couch|zone-filter-v1|apartmentMeters/);
 });

@@ -3301,6 +3301,28 @@ scenarios on both transports. Inspect authenticated reads and exports,
 refused writes, clock changes, storage failures and the absence of model
 or device actions using synthetic records.
 
+For filtered visits, also run `npm run test:runtime-dashboard:built` and
+`node --test modules/companions/dist/tests/activity-*.test.js`. The runtime
+test uses two simulated sources, an authenticated query, a map revision
+and a correction. The shared dashboard pair limits and existing sensor
+answers must still pass. All comparisons use synthetic data.
+
+The six labeled traces in `activity-filter.test.ts` cover a short pass,
+edge noise, a settled visit near an edge, a jump, a steady target and a
+gap. The score adds each trace's absolute duration error. It counts
+each checkpointed visit once.
+
+| Filter | Total absolute error |
+| --- | ---: |
+| Raw in-zone samples between receipts | 6,200 ms |
+| Two-second settling | 4,000 ms |
+| Settling with separate boundaries and a jump limit | 0 ms |
+| The same checks with a three-point median | 0 ms |
+
+Use the simpler of the two tied filters. The traces exercise known failure
+cases. They do not measure apartment accuracy, establish sitting or set
+acceptance tolerances. Keep held-out examples separate from tuning.
+
 For manual activity labels, use the same runtime and Companions CI suites.
 Run `npm run test:events:built` to check the revision-only sync contract,
 `node --test apps/runtime/dist/tests/activity-history.test.js` for the
