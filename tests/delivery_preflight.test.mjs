@@ -93,10 +93,11 @@ test('a fully evidenced source candidate reports every applicable gate satisfied
 });
 
 // The runtime dashboard browser suite's matrix jobs, one per journey group (#2015).
+const VISION_JOBS = ['Mac video compile and synthetic checks', 'Windows video compile and synthetic checks'];
 const BROWSER_SUITE_JOBS = ['1', '2', '3'].map(group => `Runtime dashboard browser suite (group ${group}) on ubuntu-latest`);
 
 test('the real GitHub Actions configuration enumerates the expected jobs and routes Markdown-only changes', () => {
-  assert.deepEqual(Object.keys(WORKFLOW_FILES).sort(), ['checks.yml', 'codeql.yml', 'integration.yml', 'music-native.yml', 'release-qualification.yml', 'runtime-dashboard-browser.yml', 'workflow.yml']);
+  assert.deepEqual(Object.keys(WORKFLOW_FILES).sort(), ['checks.yml', 'codeql.yml', 'integration.yml', 'music-native.yml', 'release-qualification.yml', 'runtime-dashboard-browser.yml', 'vision-native.yml', 'workflow.yml']);
   assert.equal(fs.existsSync(path.join(root, DEPOT.directory)), false, 'Depot workflows are retired (#870)');
   const workflows = Object.entries(WORKFLOW_FILES).map(([file, text]) => parseWorkflow(file, text));
   const source = expectedJobs(workflows, { event: 'pull_request', branch: 'main', files: ['scripts/a.mjs'], filesComplete: true }, ACTIONS);
@@ -145,8 +146,8 @@ test('the real GitHub Actions configuration enumerates the expected jobs and rou
   assert.equal(mixed.jobs.length, 13, 'one non-Markdown path keeps every job expected');
   assert.ok(mixed.jobs.every(item => item.selected), 'an old-system path selects every job');
   const incomplete = expectedJobs(workflows, { event: 'pull_request', branch: 'main', files: ['docs/work-guide/a.md'], filesComplete: false }, ACTIONS);
-  // Path filters are not applied: Music native and the runtime dashboard browser suite's four jobs stay expected.
-  assert.equal(incomplete.jobs.length, 18, 'an incomplete file list keeps every job expected');
+  // Path filters are not applied: Both native workflows and the runtime browser jobs stay expected.
+  assert.equal(incomplete.jobs.length, 20, 'an incomplete file list keeps every job expected');
   assert.ok(incomplete.jobs.every(item => item.selected), 'an incomplete file list selects every job');
   // Hub #1080: a narrow change still expects every job, but the jobs it leaves out are expected to be skipped.
   const narrow = expectedJobs(workflows, { event: 'pull_request', branch: 'main', files: ['apps/runtime/src/main.ts'], filesComplete: true }, ACTIONS);
@@ -268,8 +269,8 @@ test('CI: a candidate that edits its workflows cannot drop an expected job unnot
 const depotEra = { 'ci.yml': WORKFLOW_FILES['checks.yml'], 'workflow.yml': WORKFLOW_FILES['workflow.yml'] };
 const moveWorld = () => {
   const world = cleanWorld();
-  // Adding every workflow file matches the path filters of Music native and the runtime dashboard browser suite (#1942).
-  for (const name of ['Music native compile and synthetic tests', ...BROWSER_SUITE_JOBS, 'Report runtime dashboard browser failures']) {
+  // Adding every workflow file matches the path filters of both native workflows and the runtime browser suite (#1942).
+  for (const name of ['Music native compile and synthetic tests', ...VISION_JOBS, ...BROWSER_SUITE_JOBS, 'Report runtime dashboard browser failures']) {
     world.checkRuns[HEAD].push(checkRun(name, HEAD, world.checkRuns[HEAD][0].check_suite.id));
   }
   // A Depot-era base also holds disabled copies under .github/workflows; Depot's directory decides.
@@ -1714,4 +1715,17 @@ test('music native source checks are required when the selected PR changes its p
   const workflows = Object.entries(WORKFLOW_FILES).map(([file, text]) => parseWorkflow(file, text));
   const expected = expectedJobs(workflows, {event: 'pull_request', branch: 'main', files: ['apps/music-producer/native/main.m'], filesComplete: true}, ACTIONS);
   assert.ok(expected.jobs.some(item => item.name === 'Music native compile and synthetic tests'));
+});
+
+test('vision checks apply to native and host changes on ready PRs and main', () => {
+  const workflows = Object.entries(WORKFLOW_FILES).map(([file, text]) => parseWorkflow(file, text));
+  for (const event of ['pull_request', 'push']) {
+    for (const path of ['modules/companions/native/vision/mac.mm', 'modules/companions/src/vision/helper.ts',
+      '.github/workflows/vision-native.yml', 'modules/companions/src/rules.ts']) {
+      const expected = expectedJobs(workflows, {event, branch: 'main', files: [path], filesComplete: true}, ACTIONS);
+      assert.deepEqual(expected.uncertain, []);
+      assert.deepEqual(expected.jobs.map(job => job.name).filter(name => VISION_JOBS.includes(name)).sort(),
+        path.endsWith('rules.ts') ? [] : VISION_JOBS);
+    }
+  }
 });

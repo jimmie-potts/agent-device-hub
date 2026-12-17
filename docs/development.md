@@ -44,6 +44,11 @@ Run `node --test modules/companions/dist/tests/vision*.test.js` and the
 [synthetic native checks](../modules/companions/native/vision/README.md#host-checks).
 Each host script compiles its adapter and runs only the shared test
 executable. The Linux check covers the portable logic alone.
+[Local vision source](../.github/workflows/vision-native.yml) runs the
+macOS and Windows checks on changes to the native directory, the
+Companions vision source or that workflow in a ready PR or on main.
+Neither job runs the camera adapter. A passing build supplies no evidence
+of device availability, coverage or recognition accuracy.
 
 ## Presence Pro source checks
 
@@ -666,7 +671,7 @@ minutes for the hook step. The wrapper requires `GITHUB_ACTIONS=true` because
 it changes apt configuration and stops apt-get processes.
 
 Active workflow files are `checks.yml`, `workflow.yml`, `integration.yml`,
-`release-qualification.yml`, `codeql.yml`, `music-native.yml` and
+`release-qualification.yml`, `codeql.yml`, `music-native.yml`, `vision-native.yml` and
 `runtime-dashboard-browser.yml`. The Work Guide
 workflow and its path exceptions are removed. The existing Workflow workflow
 owns both Workflow checks and Retained documentation checks.

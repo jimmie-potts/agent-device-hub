@@ -1,0 +1,43 @@
+name: Local vision source
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'modules/companions/native/vision/**'
+      - 'modules/companions/src/vision/**'
+      - '.github/workflows/vision-native.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'modules/companions/native/vision/**'
+      - 'modules/companions/src/vision/**'
+      - '.github/workflows/vision-native.yml'
+permissions:
+  contents: read
+concurrency:
+  group: vision-native-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    name: Mac video compile and synthetic checks
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sh modules/companions/native/vision/check.sh "$RUNNER_TEMP/vision"
+  windows:
+    name: Windows video compile and synthetic checks
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 || exit /b 1
+          call modules\companions\native\vision\check.cmd "%RUNNER_TEMP%\vision"

@@ -12,4 +12,4 @@
 ## 3. Verify integration
 
 - [x] 3.1 Check real SDK connection loss, denial, re-registration, trace continuity and no replay across restart with simulated sources. Inspect both consumer results.
-- [ ] 3.2 Document configuration and limits. Run the affected build, type, lint, contract, module, runtime and workflow checks. Validate and synchronize both specifications before archiving.
+- [x] 3.2 Document configuration and limits. Run the affected build, type, lint, contract, module, runtime and workflow checks. Validate and synchronize both specifications before archiving.
