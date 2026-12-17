@@ -223,3 +223,68 @@ void test('another observed connection sharing goal and turn notifications canno
   assert.deepEqual(owner.facts.map(value => value.event.kind), ['turn-started', 'turn-interrupted']);
   assert.deepEqual(peer.facts, []);
 });
+
+void test('a prompt outstanding before activation keeps both its start and terminal with native hooks', () => {
+  for (const timing of ['outstanding', 'before-load', 'already-answered', 'before-copy-gap', 'oversized']) {
+    const f = fixture();
+    const early = timing === 'before-load' || timing === 'before-copy-gap' || timing === 'oversized';
+    const reply = {id: early ? 2 : 3, result: {turn: {id: 'prompt', status: 'inProgress'}}};
+    if (early) f.request('turn/start', {input: [timing === 'oversized' ? 'x'.repeat(1024 * 1024) : secret]});
+    if (timing === 'before-copy-gap') f.observer.reset();
+    f.request('thread/resume');
+    f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'paused'}});
+    f.frame('server', {id: early ? 3 : 2, result: {thread: {id: 'thread', source: 'vscode', parentThreadId: null, status: {type: 'idle'}}}});
+    if (!early) f.request('turn/start', {input: [secret]});
+    if (timing === 'already-answered') {
+      f.frame('server', reply);
+      f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'paused'}});
+    }
+    f.request('thread/goal/set', {status: 'active'});
+    f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'active'}});
+    f.notice('thread/status/changed', {status: {type: 'active'}});
+    f.frame('server', {...accepted, id: 4});
+    f.turn('prompt');
+    f.hook('prompt', 'userPromptSubmit');
+    if (timing !== 'already-answered') f.frame('server', reply);
+    f.turn('prompt', 'interrupted');
+    assert.deepEqual(f.facts, [], timing);
+  }
+});
+
+void test('turns already present in a root load cannot become fresh work before or after its reply', () => {
+  for (const late of [false, true]) {
+    const f = fixture([], null);
+    const loaded = {id: 2, result: {thread: {id: 'thread', source: 'vscode', parentThreadId: null, status: {type: 'idle'},
+      turns: [{id: 'prior', status: 'completed', items: [secret]}, {id: 'other', status: 'completed'}]}}};
+    f.request('thread/resume');
+    f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'paused'}});
+    if (!late) f.frame('server', loaded);
+    f.request('thread/goal/set', {status: 'active'});
+    f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'active'}});
+    f.notice('thread/status/changed', {status: {type: 'active'}});
+    f.frame('server', accepted);
+    f.turn('prior');
+    if (late) f.frame('server', loaded);
+    f.turn('prior', 'failed');
+    assert.deepEqual(f.facts, [], late ? 'load after start' : 'load before start');
+  }
+});
+
+void test('other threads and already identified prompt turns do not suppress a distinct fresh root', () => {
+  for (const pending of [false, true]) {
+    const f = fixture();
+    f.request('turn/start', {threadId: pending ? 'peer' : 'thread'});
+    if (!pending) f.frame('server', {id: 2, result: {turn: {id: 'before'}}});
+    f.request('thread/resume');
+    f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'blocked'}});
+    f.frame('server', {id: 3, result: {thread: {id: 'thread', source: 'vscode', parentThreadId: null,
+      status: {type: 'idle'}, turns: [{id: 'before', status: 'completed', items: [secret]}]}}});
+    f.request('thread/goal/set', {status: 'active'});
+    f.notice('thread/goal/updated', {turnId: null, goal: {threadId: 'thread', status: 'active'}});
+    f.notice('thread/status/changed', {status: {type: 'active'}});
+    f.turn('resumed');
+    f.frame('server', {...accepted, id: 4});
+    assert.deepEqual(f.facts.map(item => item.event.kind), ['turn-started']);
+    assert.equal(JSON.stringify(f.facts).includes(secret), false);
+  }
+});

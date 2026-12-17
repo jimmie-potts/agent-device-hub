@@ -171,6 +171,7 @@ function selectTurn(session: StoredSession, turn: KnownId, consumers: readonly C
     retire(session, oldTurn);
     delete session.codexInterruptedStarts;
     delete session.codexResumeAtMs;
+    delete session.codexEarlyRequest;
   }
   for (const notice of session.notices) {
     if (notice.turn.status === 'unknown' || sameTurn(notice.turn, turn) || (!recover && !sameTurn(notice.turn, oldTurn))) continue;
@@ -456,6 +457,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       else if (previous === undefined) session.activity = 'idle';
       break;
     case 'turn-started':
+      delete session.codexEarlyRequest;
       if ('resume' in event) session.codexResumeAtMs = event.resume.startedAtMs;
       session.activity = 'active';
       break;

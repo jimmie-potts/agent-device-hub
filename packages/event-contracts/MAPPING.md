@@ -151,12 +151,20 @@ finish.
 
 For an explicit goal resume without a completed predecessor, `lifecycle/2.7`
 uses the same source and root restrictions. The core accepts the start only
-for an absent or unselected idle root with no attention, conflict or notices.
-It rejects evidence before restart, through the latest retirement or outside
-the observer's 30-second delivery window. A terminal that beats the start
-under an existing retirement guard blocks that turn's resume. The guard
-holds up to 256 such turns, then refuses fresh resumes until the guard changes.
-A fallback requires the same active turn and original start instant.
+for an absent or unselected idle root or for work awaiting confirmation
+after an identified request on the same turn. A routed request with a
+known unretired turn and request ID can establish attention before the
+activation reply, even after retirement. The matching start preserves it.
+A conflict, prior notice or different wait prevents selection.
+
+The core rejects fresh starts from before restart, through retirement or
+outside the observer's 30-second delivery window. An overtaking SessionEnd
+blocks older starts. A matching terminal can also prevent a delayed start.
+The owner retains these markers privately for the delivery window under
+separate keys in the existing guard table. At 128 roots or 256 closed turns
+on one root, the owner refuses fresh starts in the affected scope. Ordinary
+retirements keep their own capacity and expiry. A fallback can end work
+only on the same active turn and original start instant.
 The 1.x mappings below remain unchanged.
 
 | 1.x field | 2.0 home | Notes |

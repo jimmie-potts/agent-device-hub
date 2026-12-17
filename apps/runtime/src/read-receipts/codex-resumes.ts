@@ -15,6 +15,9 @@ const held = (status: unknown) => status === 'paused' || status === 'blocked';
 /** A goal can be activated before the client loads its thread. Neither success alone means work. */
 export class CodexResumes {
   readonly #pending = new Map<string, Pending>();
+  // A prompt may predate activation and even a synced-copy reset. Keep only its request key
+  // and thread until the matching response. An oversized request has no trustworthy thread.
+  readonly #starts = new Map<string, string | undefined>();
   readonly #roots = new Set<string>();
   readonly #held = new Set<string>();
   readonly #armed = new Map<string, Activation>();
@@ -44,6 +47,21 @@ export class CodexResumes {
     }
   }
 
+  #remember(thread: string | undefined, turn: unknown): boolean {
+    if (!fields(turn) || !id(turn.id) || this.#seen.size >= 65_536) return false;
+    this.#seen.add(turn.id);
+    if (thread !== undefined && this.#armed.get(thread)?.start?.id === turn.id) this.#armed.delete(thread);
+    return true;
+  }
+
+  // These requests can return an in-progress turn before its start notification. Request
+  // keys are unique and bounded by the observer, including across a copy gap.
+  trackStart(key: string, method: string, thread?: unknown): void {
+    if (method !== 'turn/start' && method !== 'review/start') return;
+    if (!id(thread)) this.#armed.clear();
+    this.#starts.set(key, id(thread) ? thread : undefined);
+  }
+
   request(key: string, method: string, params: Fields, now: number): void {
     if (!['thread/start', 'thread/resume', 'thread/goal/set', 'thread/goal/get'].includes(method)) return;
     for (const [k, p] of this.#pending) if (!current(p.at, now)) this.#pending.delete(k);
@@ -62,6 +80,7 @@ export class CodexResumes {
     }
     if (method === 'thread/goal/set') {
       if (!this.#held.delete(thread) || params.status !== 'active' || params.objective != null || params.tokenBudget != null ||
+        [...this.#starts.values()].some(other => other === undefined || other === thread) ||
         this.#armed.size >= 128) return;
       this.#armed.set(thread, {key, at: now, confirmed: false, active: false, goal: false});
     }
@@ -69,6 +88,11 @@ export class CodexResumes {
   }
 
   reply(key: string, result: unknown, now: number): void {
+    if (this.#starts.has(key)) {
+      // A malformed success cannot release the prompt fence.
+      if (result === undefined || fields(result) && this.#remember(this.#starts.get(key), result.turn)) this.#starts.delete(key);
+      return;
+    }
     const pending = this.#pending.get(key);
     if (!pending) return;
     this.#pending.delete(key);
@@ -79,6 +103,13 @@ export class CodexResumes {
       if (!fields(root) || !id(root.id) || (thread !== undefined && root.id !== thread) || root.source !== 'vscode' ||
         root.parentThreadId !== null || !fields(root.status) || root.status.type !== 'idle' || this.#roots.size >= 128) {
         if (thread !== undefined) this.#armed.delete(thread);
+        return;
+      }
+      // The load may race a buffered start. Reject a replay in either order without
+      // keeping any goal, message or tool data from the loaded thread.
+      const rootId = root.id;
+      if (root.turns !== undefined && (!Array.isArray(root.turns) || !root.turns.every((turn: unknown) => this.#remember(rootId, turn)))) {
+        this.#armed.delete(root.id);
         return;
       }
       this.#roots.add(root.id);

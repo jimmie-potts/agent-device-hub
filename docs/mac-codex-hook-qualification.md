@@ -115,7 +115,11 @@ alone also succeeds for an unloaded thread and establishes no work.
 The observer binds the synced finish when available. For an absent or
 unselected idle root, the [fresh resume](../packages/event-contracts/MAPPING.md#lifecycle-observation)
 identifies the start separately. A delayed SessionStart keeps current work.
-A conflicting selection, pending attention, unsupported thread, incomplete
+Outstanding prompt requests and turn IDs from prompt replies or loaded
+history exclude competing starts. The observer forwards a routed wait
+immediately. A matching start preserves the wait, even if the activation
+reply arrived later.
+A conflicting selection or wait, unsupported thread, incomplete
 sequence or lost copy prevents admission. The ordinary Stop and Interrupt
 hooks still own the terminal. Only a matching failed or interrupted native
 completion without its terminal hook supplies a fallback.

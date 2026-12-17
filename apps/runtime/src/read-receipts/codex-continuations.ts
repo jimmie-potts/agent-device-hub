@@ -56,8 +56,9 @@ export class CodexContinuations {
     return omitted == null || (Array.isArray(omitted) && omitted.every(method => typeof method === 'string' && !required.has(method)));
   }
 
-  request(key: string, method: string, params: Record<string, unknown>, now: number): void {
-    this.#resumes?.request(key, method, params, now);
+  request(key: string, method: string, params: Record<string, unknown> | undefined, now: number): void {
+    this.#resumes?.trackStart(key, method, params?.threadId);
+    if (params) this.#resumes?.request(key, method, params, now);
   }
 
   reply(key: string, result: unknown, now: number): void {this.#resumes?.reply(key, result, now);}

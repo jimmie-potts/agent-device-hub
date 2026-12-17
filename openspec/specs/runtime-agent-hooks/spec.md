@@ -473,3 +473,8 @@ The enrolled Desktop observer SHALL match an explicit activation to a loaded roo
 
 - **WHEN** activation alone succeeds, another prompt starts, the thread is a child or the connection loses evidence
 - **THEN** the observer assigns no new work from that activation
+
+#### Scenario: A prompt or prior turn could explain the notification
+
+- **WHEN** a prompt still awaits its response, its response identified the turn, or the root load already contains that turn
+- **THEN** the observer emits neither a resume nor its terminal fallback for that turn

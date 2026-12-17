@@ -163,7 +163,10 @@ export class CodexReadObserver {
 
   #accountIgnored(raw: unknown): void {
     if (!fields(raw) || raw.method === 'initialize') {this.close(); return;}
-    if (typeof raw.method === 'string' && 'id' in raw) this.#reserve(raw.id);
+    if (typeof raw.method === 'string' && 'id' in raw) {
+      const key = this.#reserve(raw.id);
+      if (key !== undefined) this.#continuations?.request(key, raw.method, undefined, this.#now());
+    }
   }
 
   #message(direction: 'client' | 'server', raw: unknown): void {
