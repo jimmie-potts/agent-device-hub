@@ -126,7 +126,10 @@ dashboard is open. It matches the live owner's qualified projection to the
 reported values, units, times, connection, mapping and calibration. The
 first possibly cached coordinates or stock-zone report cannot start a
 visit. A missing hold flag leaves duration unknown. A stock binding must
-match the configured area. Static radar, aggregate occupancy and PIR
+match the configured area. On a late subscription the connected owner
+can supply earlier, unchanged binary flags. The position still needs
+fresh independent receipts. After a known disconnect the next connection
+marker is required. Static radar, aggregate occupancy and PIR
 cannot locate a missing target or vote separately for its position.
 
 For `zone-filter-v1` a visit starts at the first eligible receipt after
@@ -138,11 +141,16 @@ the track. These are provisional settings from synthetic traces.
 Two sources can support one interval. Their positions must be within
 65 cm, with no more than 1.2 seconds between the earliest and latest
 axis receipts. The same receipt limit applies to a single pair of axes.
-The zone's preferred sensor supplies the point when available. Each
+The preferred sensor supplies the point and its motion clock. Duration
+only advances to the earliest supporting receipt across the pair. Each
 fresh reading must arrive less than 2.5 seconds after the previous one.
 A gap, changed revision, conflicting target or disconnect ends support.
 The last eligible reading ends the estimate. No silence or device
-off-delay adds time. A held or unsupported interval stays unknown.
+off-delay adds time. An overwritten movement before a map update also
+breaks continuity. After a hold, vacancy or slot loss, the location
+needs fresh support. A held or unsupported interval stays unknown.
+Conflicting raw reports can still rule out attribution in the filtered
+view even when they contribute no time to it.
 
 Inspect `evidence.sources` for the map revision and receipt bounds and
 `evidence.filter` for the parameters, primary sensor, end reason and

@@ -126,6 +126,10 @@ export class ZoneEstimates {
       const matches: Match[] = [];
       for (const source of sources) {
         const sensor = sensors.find(item => item.sensorId === source.sensorId);
+        if (sensor && this.#signals.incompatible(source, sensor)) {
+          this.#close(gate, 'conflict', now);
+          break;
+        }
         const match = sensor && this.#signals.match(source, sensor, now);
         if (match) matches.push(match);
       }
@@ -146,7 +150,7 @@ export class ZoneEstimates {
       if (gate.pending && gate.pending.last.key !== key) this.#close(gate, 'revision', now);
       const frame = {key, id: gate.pending?.first.id ?? randomUUID(), support, links, primary: preferred.link.sensorId,
         ...(preferred.point ? {point: preferred.point} : {})};
-      gate.observe(at, preferred.point, frame);
+      gate.observe(at, preferred.point, frame, preferred.latest);
       this.#drain(gate, now);
       this.#hint(gate, now);
     }

@@ -15,7 +15,7 @@ const middle = (a: number, b: number, c: number) => [a, b, c].sort((x, y) => x -
 /** Deterministic replay and live estimation share this state. A timer can close a visit but never add seconds. */
 export class ZoneFilter<T = undefined> {
   #visit: Visit<T> | undefined;
-  #points: Position[] = [];
+  #points: (Position & {at: number})[] = [];
   #written = 0;
   readonly #ready: Transition<T>[] = [];
   constructor(readonly zone: NamedFloorZone, readonly options: Parameters = variants.robust) {}
@@ -39,7 +39,7 @@ export class ZoneFilter<T = undefined> {
     this.#points = [];
   }
   /** A stock-zone receipt has no point. It must already refer to an explicit mapping. */
-  observe(at: number, position: Position | undefined, evidence: T): void {
+  observe(at: number, position: Position | undefined, evidence: T, pointAt = at): void {
     if (!Number.isSafeInteger(at) || at < 0) {this.end('clock'); return;}
     if (this.#visit && at < this.#visit.toAtMs) {this.end('clock'); return;}
     if (this.expiry !== undefined && at >= this.expiry) this.end('expiry');
@@ -48,11 +48,12 @@ export class ZoneFilter<T = undefined> {
       const {jumpMeters, speedMps, insetMeters, median} = this.options;
       const [previous, older] = this.#points;
       if (speedMps > 0 && previous && this.#visit &&
-        Math.hypot(previous.x - position.x, previous.z - position.z) > jumpMeters + speedMps * (at - this.#visit.toAtMs) / 1000) {
+        Math.hypot(previous.x - position.x, previous.z - position.z) > jumpMeters + speedMps * (pointAt - previous.at) / 1000) {
         this.end('jump'); return;
       }
       const filtered = median && previous && older ? {x: middle(previous.x, older.x, position.x), z: middle(previous.z, older.z, position.z)} : position;
-      this.#points = previous ? [position, previous] : [position];
+      const sample = {...position, at: pointAt};
+      this.#points = previous ? [sample, previous] : [sample];
       if (!this.#visit && !this.#within(filtered, insetMeters)) return;
     }
     if (!this.#visit) {

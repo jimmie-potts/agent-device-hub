@@ -14,11 +14,14 @@ const plan: ApartmentZonesRecord = {id: 'apartment', planId: 'model', floorId: '
 const config: ActivityConfig = {areas: [{area: 'couch', zoneId: 'sofa', reports: []}], singleOccupant: true};
 const known = <T>(value: T) => ({status: 'known' as const, value});
 const read = {mode: 'filtered', day: '1970-01-01'};
-function setup(areas = config) {
+function setup(areas = config, options: {
+  adjust?: (batch: SignalBatch, sensor: PresenceObservation) => void; first?: number; late?: boolean;
+} = {}) {
   const db = new DatabaseSync(':memory:');
   const store = new ActivityStore(db), saved: Interval[] = [];
   const estimates = new ZoneEstimates(row => {saved.push(row); store.save(row);});
   let sequence = 0;
+  let previous: PresenceObservation[] = [];
   const frame = (at: number, xs = [.6], calibration = 3, map = plan) => {
     const receivedAtMs = known(at);
     sequence++;
@@ -31,13 +34,20 @@ function setup(areas = config) {
       const batch: SignalBatch = {sensorId, runId: '10000000-0000-0000-0000-00000000000' + String(index),
         connection: 1, sequence: sequence + 1, mappingRevision: 1, calibrationRevision: known(calibration),
         configured: readings.map(item => item.channel), event: 'readings', receivedAtMs: at, dropped: 0, readings};
-      if (sequence === 1) estimates.receive({...batch, event: 'connected', sequence: 1, readings: []}, at);
-      estimates.receive(batch, at);
-      return {id: sensorId, sensorId, roomId: 'studio', revision: sequence, mappingRevision: 1, connection: 'connected', reason: 'none',
+      if (sequence === 1 && options.late !== true) estimates.receive({...batch, event: 'connected', sequence: 1, readings: []}, at);
+      const sensor: PresenceObservation = {id: sensorId, sensorId, roomId: 'studio', revision: sequence, mappingRevision: 1, connection: 'connected', reason: 'none',
         occupancy: {value: 'occupied', receivedAtMs}, held: {value: known(false), receivedAtMs}, zones: [],
         targets: [{slot: 1, active: {value: known(true), receivedAtMs}, rawMm: {x: known(x * 1000), y: known(500),
           xReceivedAtMs: receivedAtMs, yReceivedAtMs: receivedAtMs}, calibrationRevision: known(calibration), apartmentMeters: known({x, z: .5})}]};
+      options.adjust?.(batch, sensor);
+      estimates.receive(batch, at);
+      if (previous.length > 0 && options.first === index) {
+        const interim = [...previous]; interim[index] = sensor;
+        estimates.update(map, interim, observations(areas, map, interim, at, 0, new Map()).at(at), at);
+      }
+      return sensor;
     });
+    previous = sensors;
     estimates.update(map, sensors, observations(areas, map, sensors, at, 0, new Map()).at(at), at);
   };
   return {store, estimates, frame, saved, db};
@@ -184,4 +194,81 @@ void test('explicit adjacent desk and floor visits retain separate totals for an
   assert.equal(result.totals.assumedOwnerSittingMs, 0);
   assert.ok(result.intervals.every(row => row.association === 'anonymous' && row.posture === 'unknown'));
   db.close();
+});
+
+void test('a mixed-age pair or an overwritten excursion interrupts support before the next good pair', () => {
+  for (const kind of ['mixed', 'excursion', 'competing', 'cached', 'bad-unit']) {
+    const {frame, estimates, db, store} = setup(config, {adjust(batch, sensor) {
+      if (batch.receivedAtMs !== 4300) return;
+      const target = sensor.targets[0], x = batch.readings[3], y = batch.readings[4];
+      assert.ok(target && x?.status === 'reported' && y);
+      if (kind === 'mixed') {
+        batch.readings.pop();
+        target.rawMm.yReceivedAtMs = known(3000);
+      }
+      if (kind === 'cached') x.possiblyCached = true;
+      if (kind === 'bad-unit') x.unit = 'cm';
+      if (kind === 'excursion' || kind === 'competing') {
+        batch.receivedAtMs = 3500;
+        const observation = {channel: 'target-2-active', unit: 'binary' as const, status: 'reported' as const,
+          possiblyCached: false, receivedAtMs: 3500, value: true};
+        if (kind === 'competing') batch.readings.unshift(observation, {...observation, receivedAtMs: 4200, value: false});
+        else batch.readings.unshift({...x, value: 4100, receivedAtMs: 3500}, {...y, receivedAtMs: 3500});
+      }
+    }});
+    for (const at of [1000, 2000, 3000, 4300, 5000, 6000]) frame(at);
+    estimates.end('departure', 7000);
+    assert.deepEqual(store.document(read, 'UTC', true).sessions.map(row => [row.fromAtMs, row.toAtMs]), [[1000, 3000]], kind);
+    db.close();
+  }
+});
+
+void test('moving within the zone gives the same duration with either sensor first and on a late subscription', () => {
+  for (const options of [{}, {first: 0}, {first: 1}, {late: true}]) {
+    const {frame, estimates, db, store} = setup(config, options);
+    for (const [i, x] of [.5, .8, 1.1, 1.4, 1.7, 1.4, 1.1, .8, .5].entries()) frame(1000 * (i + 1), [x, x]);
+    estimates.end('departure', 10000);
+    assert.equal(store.document(read, 'UTC', true).totals.estimatedPresenceMs, 8000, JSON.stringify(options));
+    db.close();
+  }
+});
+
+void test('new calibration starts a new visit without rewriting or bridging the earlier estimate', () => {
+  const {frame, estimates, db, store} = setup();
+  for (const at of [1000, 2000, 3000]) frame(at);
+  for (const at of [4000, 5000, 6000, 7000]) frame(at, [.7], 4);
+  estimates.end('departure', 8000);
+  const day = store.document(read, 'UTC', false);
+  assert.deepEqual(day.intervals.map(row => [row.evidence.sources[0]?.calibrationRevision, row.fromAtMs, row.toAtMs]),
+    [[3, 1000, 3000], [4, 5000, 7000]]);
+  assert.equal(day.totals.estimatedPresenceMs, 4000);
+  db.close();
+});
+
+void test('stored sensor-only visits cannot supply posture or a human association', t => {
+  const {frame, estimates, db, store} = setup();
+  t.after(() => db.close());
+  for (const at of [1000, 2000, 3000]) frame(at);
+  estimates.end('departure', 4000);
+  const [row] = store.document(read, 'UTC', true).intervals; assert.ok(row);
+  db.prepare('UPDATE activity_intervals SET record=?').run(JSON.stringify({...row, posture: 'sitting', association: 'one-human'}));
+  assert.throws(() => store.document(read, 'UTC', true), /unavailable/);
+});
+
+void test('visual estimates enforce the observation window while a manual correction remains independent', t => {
+  const {frame, estimates, db, store} = setup();
+  t.after(() => db.close());
+  for (const at of [1000, 2000, 3000]) frame(at);
+  const candidate = estimates.candidate('sofa'); assert.ok(candidate !== undefined);
+  const cue = {candidate, camera: 'pc' as const, sampledAtMs: 3100, receivedAtMs: 3200, expiresAtMs: 4800, hint: 'standing'};
+  assert.ok(estimates.posture('sofa', {activity: () => cue}, 3200));
+  frame(4000);
+  const visual = store.document(read, 'UTC', true).intervals.find(row => row.evidence.visual);
+  assert.ok(visual);
+  for (const change of [{fromAtMs: 3000}, {toAtMs: 4900}, {recordedAtMs: 4800}, {association: 'anonymous'}, {posture: 'unknown'}]) {
+    assert.throws(() => store.save({...visual, revision: 0, ...change} as Interval), /invalid-message/);
+  }
+  store.edit({action: 'correct', id: visual.id, expectedRevision: visual.revision, replacement: {
+    fromAtMs: 3000, toAtMs: 4800, occupancy: 'occupied', posture: 'sitting', association: 'confirmed-owner'}}, 5000);
+  assert.equal(store.document(read, 'UTC', false).totals.ownerSittingMs, 1800);
 });

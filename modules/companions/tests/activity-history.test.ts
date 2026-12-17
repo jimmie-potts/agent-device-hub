@@ -255,3 +255,22 @@ void test('a later kitchen selection or approximate label cannot change earlier 
   assert.equal(unknown([...earlier, ...later]), 1000);
   assert.equal(unknown([...earlier, ...later, {...kitchen, occupancy: 'vacant'}]), 0);
 });
+
+void test('filtered sessions and days consult raw contradictions without including them in totals', t => {
+  for (const elsewhere of [true, false]) {
+    const db = new DatabaseSync(':memory:');
+    t.after(() => db.close());
+    const store = new ActivityStore(db), midnight = 86400000;
+    store.save(item('label', midnight - 1000, midnight + 1000, {basis: 'reference', posture: 'sitting', association: 'one-human'}));
+    const conflict = item('raw', midnight - 800, midnight - 200, {continuityId: 'second',
+      location: elsewhere ? {area: 'floor', zoneId: 'mat'} : {area: 'couch', zoneId: 'sofa'}});
+    conflict.evidence.ambiguousTargets = !elsewhere;
+    store.save(conflict);
+    for (const query of [{day: '1970-01-02'}, {session: 'label'}]) {
+      const result = store.document({...query, mode: 'filtered'}, 'UTC', true);
+      assert.equal(result.totals.assumedOwnerSittingMs, 0);
+      assert.deepEqual(result.intervals.map(row => row.id), ['label']);
+      assert.equal(result.byArea.floor.presenceMs, 0);
+    }
+  }
+});

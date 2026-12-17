@@ -21,7 +21,7 @@ function validConclusion(value: Record<string, unknown>): boolean {
     && oneOf(value.association, ['one-human', 'anonymous', 'confirmed-owner', 'assumed-owner', 'other'])
     && (value.occupancy === 'occupied' || value.posture === 'unknown' && value.association === 'anonymous');
 }
-function validFilter(evidence: Record<string, unknown>): boolean {
+function validFilter(evidence: Record<string, unknown>, row: Record<string, unknown>): boolean {
   const {filter, visual, sources} = evidence;
   if (filter === undefined) return visual === undefined && evidence.algorithm !== algorithm;
   if (evidence.algorithm !== algorithm || !object(filter) || !exact(filter, ['primary', 'links', 'parameters', 'reason']) ||
@@ -30,12 +30,18 @@ function validFilter(evidence: Record<string, unknown>): boolean {
   const options = filter.parameters;
   if (!object(options) || !exact(options, Object.keys(variants.robust)) ||
       Object.entries(variants.robust).some(([key, expected]) => options[key] !== expected)) return false;
+  if (row.basis === 'estimate' && row.occupancy !== 'occupied') return false;
   if (filter.reason === 'posture') {
     if (!object(visual) || !exact(visual, ['camera', 'sampledAtMs', 'receivedAtMs', 'expiresAtMs']) ||
       !oneOf(visual.camera, ['reachy', 'pc']) || !validInstant(visual.sampledAtMs) || !validInstant(visual.receivedAtMs) ||
       !validInstant(visual.expiresAtMs) || visual.sampledAtMs > visual.receivedAtMs || visual.receivedAtMs >= visual.expiresAtMs ||
       visual.expiresAtMs - visual.sampledAtMs > 2000) return false;
-  } else if (visual !== undefined) return false;
+    if (row.basis === 'estimate' && (row.association !== 'one-human' || !oneOf(row.posture, ['sitting', 'standing']) ||
+      evidence.ambiguousTargets !== false || row.id === row.continuityId || row.fromAtMs !== visual.sampledAtMs ||
+      !validInstant(row.toAtMs) || !validInstant(row.recordedAtMs) || row.toAtMs > row.recordedAtMs ||
+      row.recordedAtMs < visual.receivedAtMs || row.recordedAtMs >= visual.expiresAtMs)) return false;
+  } else if (visual !== undefined || row.basis === 'estimate' && (row.posture !== 'unknown' ||
+    row.association !== 'anonymous' || row.id !== row.continuityId)) return false;
   return filter.links.every((item: unknown, index) => {
     const source: unknown = sources[index];
     return object(source) && object(item) && exact(item, ['sensorId', 'channel', 'runId', 'connection', 'firstSequence', 'sequence']) &&
@@ -59,7 +65,7 @@ function interval(value: unknown): value is Interval {
     && object(evidence) && exact(evidence, ['planId', 'floorId', 'zoneRevision', 'algorithm', 'sources', 'areaZones', 'ambiguousTargets',
       ...('filter' in evidence ? ['filter'] : []), ...('visual' in evidence ? ['visual'] : []),
       ...('kitchenSelected' in evidence ? ['kitchenSelected'] : [])])
-    && validFilter(evidence) && (!('filter' in evidence) || value.basis === 'estimate' || value.basis === 'correction')
+    && validFilter(evidence, value) && (!('filter' in evidence) || value.basis === 'estimate' || value.basis === 'correction')
     && (!('kitchenSelected' in evidence) || evidence.kitchenSelected === true)
     && typeof evidence.ambiguousTargets === 'boolean' && Array.isArray(evidence.areaZones) && evidence.areaZones.length <= 32
     && evidence.areaZones.every(id) && evidence.areaZones.includes(location.zoneId)
@@ -264,6 +270,7 @@ export class ActivityStore {
     if (!bounds) fail('invalid-request');
     const period = {fromAtMs: bounds.fromAtMs, toAtMs: bounds.toAtMs};
     let rows = this.#overlapping(period, filtered);
+    let attribution: Interval[] | undefined;
     if (singleOccupant) {
       // Assess the whole label even when the requested day cuts through it.
       const evidenceWindow = {...period};
@@ -272,8 +279,13 @@ export class ActivityStore {
         evidenceWindow.toAtMs = Math.max(evidenceWindow.toAtMs, row.toAtMs);
       }
       if (evidenceWindow.fromAtMs !== period.fromAtMs || evidenceWindow.toAtMs !== period.toAtMs) rows = this.#overlapping(evidenceWindow, filtered);
+      // Raw contradictions still disqualify attribution. They never add time to the filtered view.
+      if (filtered && rows.some(row => row.association === 'one-human')) {
+        attribution = rows.concat(this.#overlapping(evidenceWindow).filter(row =>
+          row.basis === 'point' || row.basis === 'combined' || row.basis === 'stock-zone'));
+      }
     }
-    const result = answer(period, rows, this.revision(), timeZone, singleOccupant, selected);
+    const result = answer(period, rows, this.revision(), timeZone, singleOccupant, selected, attribution);
     if (filtered) result.mode = 'filtered';
     if (q.view !== 'summary') {
       const prior = this.db.prepare(`SELECT p.* FROM activity_prior p JOIN activity_intervals i ON p.id=i.id

@@ -147,12 +147,13 @@ function ambiguous(row: Interval, rows: Interval[]): boolean {
   return false;
 }
 
-export function answer(period: Period, rows: Interval[], revision: number, timeZone: string, singleOccupant: boolean, selected?: ReadonlySet<string>): ActivityDocument {
+export function answer(period: Period, rows: Interval[], revision: number, timeZone: string, singleOccupant: boolean,
+  selected?: ReadonlySet<string>, attribution = rows): ActivityDocument {
   const context = rows.filter(row => row.toAtMs > period.fromAtMs && row.fromAtMs < period.toAtMs)
     .map(row => {
       const item = clipped(row, period);
       if (row.association === 'one-human' || row.association === 'assumed-owner') {
-        item.association = singleOccupant && !ambiguous(row, rows) ? 'assumed-owner' : 'one-human';
+        item.association = singleOccupant && !ambiguous(row, attribution) ? 'assumed-owner' : 'one-human';
       }
       return item;
     })

@@ -90,3 +90,54 @@ void test('inactive spare slots and vacant unrelated zones do not interrupt the 
   assert.equal(index.receive({...batch, sequence: 4, readings: side}, at), 'updated');
   assert.ok(index.match(reference, state, at));
 });
+
+void test('held, vacant and inactive reports cannot preload coordinates for release or reactivation', () => {
+  for (const [channel, flag] of [['held', true], ['occupancy', false], ['target-1-active', false]] as const) {
+    const index = setup();
+    const during = readings.map(item => item.channel === channel ? {...item, value: flag} : item);
+    index.receive({...batch, sequence: 3, readings: during}, at);
+    index.receive({...batch, sequence: 4, readings: [receipt(channel, !flag)]}, at);
+    assert.equal(index.match(reference, state, at), undefined, channel);
+    if (channel !== 'target-1-active') assert.equal(index.match({...reference, channel: 'zone-stock'}, state, at), undefined);
+    index.receive({...batch, sequence: 5}, at);
+    assert.ok(index.match(reference, state, at));
+  }
+});
+
+void test('a first subscription can join fresh coordinates but an observed disconnect requires a connection marker', () => {
+  const index = new SignalIndex();
+  index.receive({...batch, sequence: 20}, at);
+  assert.ok(index.match(reference, state, at));
+  index.receive({...batch, event: 'disconnected', sequence: 21, readings: []}, at);
+  index.receive({...batch, sequence: 22, connection: 2}, at);
+  assert.equal(index.match(reference, state, at), undefined);
+  index.receive({...connected, sequence: 23, connection: 2, receivedAtMs: at}, at);
+  index.receive({...batch, sequence: 24, connection: 2}, at);
+  assert.ok(index.match(reference, state, at));
+});
+
+void test('only a late first subscription may use unchanged binary state before its first fresh pair', () => {
+  const index = new SignalIndex();
+  const axes = readings.slice(3, 5);
+  const initial = structuredClone(state);
+  initial.occupancy.receivedAtMs = initial.held.receivedAtMs = known(at - 10);
+  const target = initial.targets[0]; assert.ok(target);
+  target.active.receivedAtMs = known(at - 10);
+  index.receive({...batch, sequence: 9, readings: axes}, at);
+  assert.ok(index.match(reference, initial, at));
+  assert.equal(index.match(reference, state, at), undefined);
+  index.receive({...batch, sequence: 11, readings: axes}, at);
+  index.receive({...batch, sequence: 12, readings: axes}, at);
+  assert.equal(index.match(reference, initial, at), undefined);
+});
+
+void test('an unprojected change across batches interrupts support while repeated scalars are harmless', () => {
+  for (const displaced of [true, false]) {
+    const index = setup();
+    assert.ok(index.match(reference, state, at));
+    index.receive({...batch, sequence: 3, readings: [receipt('target-1-x', displaced ? 4100 : 0)]}, at);
+    const change = index.receive({...batch, sequence: 4, readings: [receipt('target-1-x', 0)]}, at);
+    assert.equal(change, displaced ? 'boundary' : 'updated');
+    assert.equal(index.match(reference, state, at) === undefined, displaced);
+  }
+});

@@ -11,4 +11,4 @@
 ## 3. Verify source
 
 - [x] 3.1 Exercise the authenticated consumer with synthetic inputs, inspect the evidence and test failure and replay boundaries.
-- [ ] 3.2 Document the selected parameters and comparison. Verify the affected packages, workflow and combined consumers. Validate, synchronize and archive the change.
+- [x] 3.2 Document the selected parameters and comparison. Verify the affected packages, workflow and combined consumers. Validate, synchronize and archive the change.
