@@ -33,6 +33,7 @@ const original = child.spawnSync;
 const [, launcher, mode, bundle, producer, lifecycle] = process.argv;
 const selected = process.env.EXPECT_OBSERVER === 'yes';
 const native = join(bundle, 'Contents/Resources/codex-cli/bin/codex');
+const paired = process.env.TEST_PAIRED_LAYOUT === 'yes';
 let activations = 0;
 child.spawnSync = (file, args, options) => {
   if (file === '/usr/libexec/PlistBuddy') return original(file, args, options);
@@ -53,20 +54,26 @@ child.spawnSync = (file, args, options) => {
     return {status: 0};
   }
   if (file === '/Library/Developer/CommandLineTools/usr/bin/python3') {
-    assert.deepEqual(args, ['-I', '-B', '-S', join(launcher, '../codex-execution-argc.py'), '14']);
+    assert.deepEqual(args, ['-I', '-B', '-S', join(launcher, '../codex-execution-argc.py'), '14', paired ? '12' : '10']);
     assert.equal(options.stdio, 'ignore');
     assert.deepEqual(options.env, {});
     assert.ok(options.timeout > 0 && options.timeout <= 1000);
     return process.env.COUNT_UNAVAILABLE ? {status: null, error: new Error('unavailable')} : {status: 0};
   }
   if (file === '/usr/bin/pgrep') {
-    assert.deepEqual(args.slice(0, -1), ['-P', '11', '-f', '-x']);
+    assert.deepEqual(args.slice(0, -1), ['-P', paired ? '20' : '11', '-f', '-x']);
     assert.ok(args.at(-1).includes(' exec-server '));
     return {status: 0, stdout: '14'};
   }
   assert.equal(file, '/bin/ps');
   assert.equal(args.at(-1), 'pid=,ppid=,state=,comm=');
   assert.equal(activations, mode === '--dock' ? 1 : 0);
+  if (paired) {
+    const helper = join(bundle, 'Contents/Frameworks/Codex Framework.framework/Versions/159.0.1.2/Helpers',
+      'Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)');
+    return {status: 0, stdout: ['11 1 S ' + join(bundle, 'Contents/MacOS/Synthetic'), '20 11 S node', '14 20 S ' + native,
+      '15 11 S ' + helper, '16 15 S BunnyObserving', '17 16 S ' + native, '18 15 S BunnyPublished', '19 18 S ' + native].join('\\n')};
+  }
   return {status: 0, stdout: ['11 1 S ' + join(bundle, 'Contents/MacOS/Synthetic'),
     '12 11 S BunnyPublished', '13 12 S ' + native, '14 11 S ' + native].join('\\n')};
 };
@@ -105,6 +112,12 @@ syncBuiltinESMExports();
           assert.deepEqual(JSON.parse(result.stdout), {launch: 'accepted', coverage: selected ? 'published' : 'degraded'});
           assert.equal(result.stderr, '');
           if (selected && extra.length > 0) {
+            const pair = spawnSync(process.execPath, ['--import', stub, LAUNCHER, '--status', bundle, producer, ...extra], {
+              env: {...env, TEST_PAIRED_LAYOUT: 'yes'}, encoding: 'utf8', timeout: 5000,
+            });
+            assert.equal(pair.status, 0, pair.stderr);
+            assert.deepEqual(JSON.parse(pair.stdout), {launch: 'not-requested', coverage: 'observing'});
+            assert.equal(pair.stderr, '');
             const failed = spawnSync(process.execPath, ['--import', stub, LAUNCHER, '--status', bundle, producer, ...extra], {
               env: {...env, COUNT_UNAVAILABLE: '1'}, encoding: 'utf8', timeout: 5000,
             });
