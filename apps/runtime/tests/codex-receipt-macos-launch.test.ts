@@ -52,11 +52,23 @@ child.spawnSync = (file, args, options) => {
     } else assert.equal(args.length, 2);
     return {status: 0};
   }
+  if (file === '/Library/Developer/CommandLineTools/usr/bin/python3') {
+    assert.deepEqual(args, ['-I', '-B', '-S', join(launcher, '../codex-execution-argc.py'), '14']);
+    assert.equal(options.stdio, 'ignore');
+    assert.deepEqual(options.env, {});
+    assert.ok(options.timeout > 0 && options.timeout <= 1000);
+    return process.env.COUNT_UNAVAILABLE ? {status: null, error: new Error('unavailable')} : {status: 0};
+  }
+  if (file === '/usr/bin/pgrep') {
+    assert.deepEqual(args.slice(0, -1), ['-P', '11', '-f', '-x']);
+    assert.ok(args.at(-1).includes(' exec-server '));
+    return {status: 0, stdout: '14'};
+  }
   assert.equal(file, '/bin/ps');
   assert.equal(args.at(-1), 'pid=,ppid=,state=,comm=');
   assert.equal(activations, mode === '--dock' ? 1 : 0);
   return {status: 0, stdout: ['11 1 S ' + join(bundle, 'Contents/MacOS/Synthetic'),
-    '12 11 S BunnyPublished', '13 12 S ' + native].join('\\n')};
+    '12 11 S BunnyPublished', '13 12 S ' + native, '14 11 S ' + native].join('\\n')};
 };
 syncBuiltinESMExports();
 `);
@@ -91,6 +103,15 @@ syncBuiltinESMExports();
           });
           assert.equal(result.status, 0, result.stderr);
           assert.deepEqual(JSON.parse(result.stdout), {launch: 'accepted', coverage: selected ? 'published' : 'degraded'});
+          assert.equal(result.stderr, '');
+          if (selected && extra.length > 0) {
+            const failed = spawnSync(process.execPath, ['--import', stub, LAUNCHER, '--status', bundle, producer, ...extra], {
+              env: {...env, COUNT_UNAVAILABLE: '1'}, encoding: 'utf8', timeout: 5000,
+            });
+            assert.equal(failed.status, 0);
+            assert.deepEqual(JSON.parse(failed.stdout), {launch: 'not-requested', coverage: 'degraded'});
+            assert.equal(failed.stderr, '');
+          }
         }
         const launched = spawnSync(process.execPath, [LAUNCHER, bundle, producer, ...extra], {env, encoding: 'utf8', timeout: 5000});
         assert.equal(launched.status, 0);

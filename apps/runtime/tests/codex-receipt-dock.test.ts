@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {existsSync} from 'node:fs';
 import {test} from 'node:test';
-import {checkDesktop, desktopCoverage, type DesktopLaunch} from '../src/read-receipts/codex-dock.js';
+import {checkDesktop, desktopCoverage, isDesktopExecutionHelper, type DesktopLaunch} from '../src/read-receipts/codex-dock.js';
 
 const bundle = '/Applications/Test with spaces.app';
 const application = bundle + '/Contents/MacOS/Test';
@@ -84,4 +87,52 @@ void test('launch failure and unsupported normal starts remain distinguishable w
   assert.deepEqual(await checkDesktop(target, true, host), {launch: 'unavailable', coverage: 'degraded'});
   assert.deepEqual(await checkDesktop({application, bundle, native}, true, {...host, activate: () => true}),
     {launch: 'accepted', coverage: 'degraded'});
+});
+
+void test('only a positively recognized direct execution helper may accompany the observed server', () => {
+  const helper = '184 181 S ' + binary;
+  const check = (probe: () => boolean, ...rows: string[]) =>
+    desktopCoverage(rows.join('\n'), application, native, probe);
+  const never = (): never => assert.fail('unexpected process lookup');
+  const known = () => true;
+  assert.equal(check(known, app, observed, child, helper), 'observing');
+  assert.equal(check(known, app, '182 181 S BunnyPublished', helper, child), 'published');
+  assert.equal(check(() => false, app, observed, child, helper), 'degraded');
+  assert.equal(check(never, app, observed, child), 'observing');
+  assert.equal(check(never, app, observed, helper), 'degraded');
+  assert.equal(check(never, app, observed, child, helper, '185 181 S ' + native), 'degraded');
+  assert.equal(check(never, app, observed, child, '184 181 S node', '185 184 S ' + binary), 'degraded');
+  assert.equal(check(never, app, observed, child, '184 182 S ' + binary), 'degraded');
+  assert.equal(check(never, app, observed, child, '184 181 Z ' + binary), 'degraded');
+  assert.equal(check(never, app, observed, child, '184 181 T ' + binary), 'degraded');
+});
+
+void test('the Mac role filter returns only a unique execution helper under the exact parent', {skip: process.platform !== 'darwin'}, async () => {
+  const executable = binary.replace('Test with spaces', 'Test [1]+ with spaces');
+  const parent = String(process.pid);
+  const flags = ['--concurrent-requests', '4', '--remote', 'example://local', '--environment-id', 'test-environment-123'];
+  // A shell waiting on stdin gives pgrep a disposable process with controlled
+  // arguments. No app launch, real environment ID or server is needed.
+  const run = async (args: string[], verify: (pid: string) => void | Promise<void>) => {
+    const child = spawn('/bin/sh', ['-c', 'fixture=yes;cat;:', ...args], {argv0: executable, timeout: 10000});
+    const exit = once(child, 'exit');
+    try {
+      await once(child, 'spawn');
+      await verify(String(child.pid));
+    } finally {
+      child.stdin.end();
+      await exit;
+    }
+  };
+  const valid = ['exec-server', ...flags];
+  await run(valid, async pid => {
+    assert.equal(isDesktopExecutionHelper(parent, pid, executable), existsSync('/Library/Developer/CommandLineTools/usr/bin/python3'));
+    assert.equal(isDesktopExecutionHelper(parent, parent, executable), false);
+    assert.equal(isDesktopExecutionHelper(pid, pid, executable), false);
+    assert.equal(isDesktopExecutionHelper(parent, pid, executable.replace('[1]+', '1')), false);
+    await run(valid, () => assert.equal(isDesktopExecutionHelper(parent, pid, executable), false));
+  });
+  for (const args of [[valid.join(' ')], ['app-server', ...flags], ['app-server', ...valid], [...valid, 'extra'], [...valid.slice(0, -1), 'app-server']]) {
+    await run(args, pid => assert.equal(isDesktopExecutionHelper(parent, pid, executable), false));
+  }
 });
