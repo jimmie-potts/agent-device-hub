@@ -600,6 +600,18 @@ The core SHALL clear only the Claude question dialog on a known turn when a late
 - **WHEN** two cards overlap, a generic question shares the marker, another tool finishes or a delayed completion arrives from another turn or session
 - **THEN** the uncertain card stays visible. Ending the known turn removes its card but keeps a generic question.
 
+#### Scenario: Identical cards and retries
+- **WHEN** two distinct messages report an identical card on the same turn and at the same instant
+- **THEN** one answer leaves attention visible even after a restart. Repeating the same message ID and source adds no card.
+
+#### Scenario: Continued work after a blocked Stop
+- **WHEN** Claude asks a question on the same prompt after a Stop, including after a restart
+- **THEN** the question appears. A repeated Stop leaves it visible. A matching answer or a turn-ending denial clears it without another finish notice.
+
+#### Scenario: Delayed card after interruption
+- **WHEN** a delayed Claude question card arrives for a prompt whose interruption the owner retained
+- **THEN** the card cannot reopen the closed prompt, even after restart. A generic question and requests on another prompt are unaffected.
+
 ### Requirement: Core store transactions and failures
 
 The core store SHALL keep each session as a row of its own tables, with its retirement guards, in the core module's database `modules/core.sqlite`. It SHALL open inside the core's start, before the core serves a sync or republishes: it SHALL borrow the runtime's ownership of the lease on `core.sqlite-owner`, or take that lease when the runtime passed none, then create every core part's tables, run the one-time session reset when it applies, and load its revision, commit count and records. A second runtime SHALL be refused at the runtime's ownership, or when it opens the core's database, which the first keeps to itself with SQLite exclusive locking; no stored owner ID SHALL be needed. Each change SHALL commit the transition's sessions and removals, the profile 2.0 messages it publishes, the published records, the history rows of everything it publishes, each state as a compact change event and every removal and occurrence whole (see "Core history"), and the `(source, id)` of the intake it took, kept for 24 hours past the later of the commit and the observation's own instant, in one SQLite transaction through the SDK's outbox, and its messages SHALL go out only after the commit, in order. Each change SHALL take that one commit, and what it published one more after the sends, both at the connection's level; after a crash between the sends and that commit, the next start SHALL send the change's messages again with their stored `id`s. A change that does not commit, a failed rollback included, SHALL change nothing, publish nothing and never be reported committed. On a full disk the core SHALL refuse the change before anything reports it accepted and log the intake `rejected` with `capacity`, so the next observation is taken once there is room. A full disk SHALL never fail the core: a store that cannot open, a full disk at the start, whether a first start, where the store cannot create its tables, or a start after a clean stop, and a due transition the store refuses SHALL leave it running, refusing durable work with `capacity` or `unavailable` and syncs with `unavailable`, and trying again after a backoff that doubles from 1 s to 60 s. While the store refuses durable work, the core SHALL record the transition once, then a summary at most once a minute, then the recovery, with each attempt at DEBUG. A publication refused after a commit SHALL leave the change standing, be recorded once per run of refusals as `outbox.deferred`, and go out at the next commit or start with the message's stored `id`, `time` and trace context. After a crash between a commit and its publication, the next start SHALL send each stored message once.
@@ -2357,3 +2369,24 @@ The runtime SHALL restrict the Reachy Mac role to the designated source with no 
 #### Scenario: Passive profile
 - **WHEN** a simulator configuration carries a physical helper credential
 - **THEN** container admission refuses it
+
+### Requirement: Explicit preparation of history read indexes
+
+The core SHALL prepare the five history read indexes on existing populated history only during explicit stopped maintenance. It SHALL hold exclusive ownership through verification, preserve committed facts, sequences and open spans, and apply missing definitions atomically.
+
+#### Scenario: A prior store needs preparation
+
+- **WHEN** ordinary startup encounters missing or incompatible definitions on retained history
+- **THEN** the core refuses access and no request or recovery retry builds indexes or dispatches retained commands
+
+#### Scenario: A prepared store reopens
+
+- **WHEN** a fresh store initializes or an already prepared store restarts
+- **THEN** the core creates indexes on empty history or checks existing definitions without rebuilding them
+- **AND** ordinary capacity failures still follow storage recovery
+
+#### Scenario: Maintenance loses its result
+
+- **WHEN** preparation is interrupted before or after commit
+- **THEN** a new explicit attempt checks the latest store and WAL under exclusive ownership and completes only missing work
+- **AND** a conflicting writer, insufficient resources or a failed verification prevents a successful result

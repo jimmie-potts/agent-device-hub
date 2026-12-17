@@ -27,7 +27,7 @@
 .sky-lite-breathing { margin-block: var(--space-l); }
 .sky-lite-breathing h3 { font-size: 1.15rem; margin: 0; }
 .sky-lite-breathing p { margin-block: var(--space-s); color: var(--muted-dense); }
-.sky-lite-power, .sky-lite-motor .sky-lite-actions { align-items: center; }
+.sky-lite-motor .sky-lite-actions { align-items: center; }
 .sky-lite-motor label { display: flex; align-items: center; gap: var(--space-s); }
 .sky-lite-motor input { width: 5rem; min-height: 44px; font-variant-numeric: tabular-nums; }
 .sky-lite-motor p { margin-block: var(--space-s); font-size: var(--type-small); color: var(--muted-dense); }
@@ -49,3 +49,17 @@
 .sky-save { align-items: end; flex-wrap: wrap; }
 .sky-save label { flex: 1 1 10rem; min-width: 0; }
 .sky-comparison { margin-block: var(--space-s); }
+
+.sky-timers { margin-block: var(--space-l); padding: var(--space-m); border: 1px solid var(--border); border-radius: .8rem; background: var(--panel); }
+.sky-timers p, .sky-timer-note { color: var(--muted-dense); font-size: var(--type-small); line-height: 1.5; margin-block: var(--space-s); }
+.sky-timers [role=tablist] { display: flex; gap: .3rem; border-bottom: 1px solid var(--border); margin-block: var(--space-m); }
+.sky-timers button { min-height: 44px; border-radius: .55rem; padding: .6rem .95rem; }
+.sky-timers [role=tab] { flex: 1; background: transparent; border: 0; border-radius: 0; border-bottom: 3px solid transparent; color: var(--text-primary); }
+.sky-timers [role=tab][aria-selected=true], .sky-timers [role=tab]:hover { border-bottom-color: var(--accent); background: var(--panel); color: var(--text-primary); }
+.sky-timers fieldset { display: flex; align-items: center; gap: var(--space-s); flex-wrap: wrap; min-width: 0; border: 0; padding: 0; margin: 0; }
+.sky-timers fieldset p, .sky-timers label { flex-basis: 100%; margin: 0; }
+.sky-timers label { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-s); }
+.sky-timers .sky-toggle { min-height: 44px; font-weight: 600; }
+.sky-timers input[type=checkbox] { width: 1.2rem; height: 1.2rem; accent-color: var(--accent); }
+.sky-timers input[type=number] { width: 6rem; min-height: 44px; }
+.sky-timers button + fieldset { margin-top: var(--space-m); }

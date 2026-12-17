@@ -29,8 +29,9 @@ import {
   fullDisk, Outbox, recordLog, SdkError, type AddMessage, type Clock, type Draft, type LogFields, type Logger, type OutboxOptions, type Sdk, type SpanRecorder,
 } from '@jimmie-potts/sdk';
 import {errorFields} from '../log.js';
-import {takeLock, type Lock} from './lock.js';
-import type {PendingHistory} from './history-migration.js';
+import {LEASE_WAIT_MS, takeLock, type Lock} from './lock.js';
+import {HistoryPreparationRequired} from './history-indexes.js';
+import {hostedCoreLocation} from '../host.js';
 import {borrowRuntimeOwnership, type CoreOwnership} from '../runtime-ownership.js';
 import {History, type HistoryEntry, type HistoryRules, type WrittenChange, type OperationStep} from './history.js';
 import {HistoryAlarm, type HistoryDevice} from './history-alarm.js';
@@ -88,7 +89,9 @@ export type Completion = (change: CoreChange, tx: CoreTransaction) => void;
 export type StoreOptions = {
   /** Internal early-runtime ownership; only the bound core can consume it, once. */
   ownership?: CoreOwnership;
-  pendingHistory?: PendingHistory;
+  /** Hosted stores know the private path before opening. Standalone test
+   * stores can supply an already open database, including in-memory SQLite. */
+  hostSignal?: AbortSignal;
   /** The core module's own database. */
   database: DatabaseSync;
   /** The core's participant: the outbox publishes with `publishMessage`, so a message keeps its stored `id` and `time`. */
@@ -166,14 +169,13 @@ export const SAVE_COST: SaveCost = Object.freeze({saveMs: 100});
 /** A record's durations are bounded to one day, as the diagnostic contract bounds them. */
 const MAX_DURATION_MS = 86_400_000;
 /** How long the core's start waits for the lease that another holder, in this process or another, has. */
-export const LEASE_WAIT_MS = 3000;
+export {LEASE_WAIT_MS} from './lock.js';
 const occurrenceKey = (family: string, entity: string): string => `bunny.event.${family}.${entity}`;
 const sessionKey = (entity: string): string => `bunny.state.session.${entity}`;
 /** The routing-key prefixes of the session family's messages, whose pending copies the one-time reset deletes. */
 const SESSION_ROUTING = ['bunny.state.session.', 'bunny.event.attention-raised.', 'bunny.event.attention-cleared.', 'bunny.event.turn-ended.', 'bunny.event.session-ended.'];
 
 export class CoreStore {
-  #pendingHistory: PendingHistory | undefined;
   #connection: DatabaseSync | undefined;
   get #db(): DatabaseSync {
     return this.#connection ??= this.#options.database;
@@ -223,8 +225,6 @@ export class CoreStore {
   #slow = false;
 
   constructor(options: StoreOptions) {
-    this.#pendingHistory = options.pendingHistory;
-    if (this.#pendingHistory === undefined) this.#connection = options.database;
     this.#options = options;
     this.#consumers = options.consumers ?? DEFAULT_CONSUMERS;
     this.#timer = options.timer ?? (() => performance.now());
@@ -285,15 +285,11 @@ export class CoreStore {
     if (this.#opened !== undefined) return;
     this.#failure = undefined;
     try {
-      // Following a full disk during upgrade, keep the lease across attempts.
-      // Only open the host's exclusive connection after the worker has exited.
-      const location = this.#pendingHistory?.file ?? this.#db.location();
-      this.#lock ??= this.#options.ownership === undefined
-        ? await takeLock(location, signal) : borrowRuntimeOwnership(this.#options.ownership, location);
-      if (this.#pendingHistory !== undefined) {
-        await this.#pendingHistory.prepare();
-        this.#pendingHistory = undefined;
-      }
+      const hosted = this.#options.hostSignal && hostedCoreLocation(this.#options.hostSignal);
+      const location = hosted ?? this.#db.location();
+      if (this.#options.ownership !== undefined) this.#lock ??= borrowRuntimeOwnership(this.#options.ownership, location);
+      else if (hosted === undefined) this.#lock ??= await takeLock(location, signal);
+      if (this.#db.location() !== location) throw new Error('unexpected core database location');
       const tables = this.#tables ??= this.#openTables();
       this.#reset();
       this.#loadCaches(tables.statements);
@@ -303,6 +299,7 @@ export class CoreStore {
       this.#options.opened?.(this.records());
     } catch (error) {
       // A store that cannot create its tables or run its reset on a full disk, as at a first start, is full, not broken (Hub #972).
+      if (error instanceof HistoryPreparationRequired) throw error;
       if (fullDisk(error)) this.#failure = 'full';
       throw new Error('storage-unavailable', {cause: error});
     }

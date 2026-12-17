@@ -12,7 +12,7 @@ Use the existing SDK and an additive lifecycle/2.5 discriminator for the two que
 
 Record the question's observation instant privately on its attention item in the core. A second distinct card makes completion ambiguous. A generic question sharing the same unknown-ID marker takes precedence and survives. The marker survives a restart, carries no content and never leaves the owner. Existing records without the optional field continue to mean a generic question. No database conversion or startup rewrite is required.
 
-A valid later completion clears one unambiguous marker. Keep tool completion identity stable for replay. Turn retirement, end and interruption can remove card markers independently of a post-tool event. Same-turn completion never answers a permission.
+A valid later completion clears one unambiguous marker. Keep tool completion identity stable for replay. The first Stop, turn retirement and interruption can remove existing card markers independently of a post-tool event. Claude can continue on the same prompt after a blocked Stop. Accept a new card, ignore a repeated Stop and use the core’s retained denial evidence to reject delayed cards. Same-turn completion never answers a permission.
 
 ## Risks / Trade-offs
 

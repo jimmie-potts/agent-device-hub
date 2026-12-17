@@ -1,3 +1,4 @@
+import {changedPower, deadline, elapsed, isTimer, samePower, validPower} from './timers.js';
 import {changeLibrary, type Look} from './effects.js';
 import {shippedProjector, simulation, simulatedProjector} from './simulation.js';
 export {simulatedProjector};
@@ -7,7 +8,7 @@ import {errorBody, type ErrorCode} from '@jimmie-potts/event-contracts/v2';
 import type {CompletedOutcome, DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import {Outbox, fullDisk, Outcome, recordLog, type BunnyModule, type Cancel, type Command, type Keyed, type ModuleContext,
   type ModuleRegistration, type Reply, type StateDraft} from '@jimmie-potts/sdk';
-import {controlKey, effectControl, effectWork, intended, freshMs, helper, layerState, libraryControl, libraryState, levelControl, levelWork, lightingControl, lightingWork, owner, remember,
+import {timerControl, timerResult, timerState, timerWork, controlKey, effectControl, effectWork, intended, freshMs, helper, layerState, libraryControl, libraryState, levelControl, levelWork, lightingControl, lightingWork, owner, remember,
   resultKey, rotationOf, sameEffect, schema, settingsResult, settingsState, simulatedResult, simulatedState, target, workKey,
   type Control, type Edit, type Reading, type Report, type State, type Work} from './contract.js';
 import {registerFamilies, schemas, validatorForModule} from './families.js';
@@ -32,7 +33,7 @@ function drafts({state, last}: Snapshot): StateDraft<Keyed>[] {
     lastOutcome: last ? {status: 'known', outcome: last} : unknown, lastTransmission: unknown};
   return [
     {type: 'org.bunny.device.updated', subject: id, dataschema: 'https://bunny.invalid/events/device/2.1', data: device},
-    {type: 'org.bunny.blisslights-state.updated', subject: id, dataschema: state.effects ? libraryState : state.reading?.powered !== undefined ? simulatedState : state.previous ? layerState : state.reading?.settings ? settingsState : schema('blisslights-state'), data: state},
+    {type: 'org.bunny.blisslights-state.updated', subject: id, dataschema: state.reading?.timers ? timerState : state.effects ? libraryState : state.reading?.powered !== undefined ? simulatedState : state.previous ? layerState : state.reading?.settings ? settingsState : schema('blisslights-state'), data: state},
   ];
 }
 
@@ -49,7 +50,7 @@ class Owner {
   private readonly simulation: Projector | undefined;
   constructor(private readonly context: ModuleContext<Config>, simulation?: Projector | 'shipped') {
     const db = this.#db = context.database();
-    this.simulation = simulation === 'shipped' ? shippedProjector(db) : simulation;
+    this.simulation = simulation === 'shipped' ? shippedProjector(db, () => context.clock.now()) : simulation;
     db.exec(`CREATE TABLE IF NOT EXISTS current_rotation(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS lighting_library(simulated INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY) STRICT`);
@@ -112,7 +113,7 @@ class Owner {
     }
     await sdk.subscribe<Report>(resultKey, message => {
       if (message.source !== (this.#snapshot.state.simulated ? owner : helper) ||
-          (message.dataschema !== schema('blisslights-result') && message.dataschema !== settingsResult && !(this.simulation && message.dataschema === simulatedResult)) ||
+          (message.dataschema !== schema('blisslights-result') && message.dataschema !== settingsResult && !(this.simulation && (message.dataschema === simulatedResult || message.dataschema === timerResult))) ||
           !this.#validator.validate(message).ok) return;
       const job = this.#snapshot.job;
       if (!job || job.traceparent.slice(3, 35) !== message.traceparent.slice(3, 35)) return;
@@ -127,7 +128,7 @@ class Owner {
 
   async #accept(command: Command<Control>): Promise<Reply> {
     if (command.source !== 'bunny/core') return errorBody('forbidden');
-    if ((command.dataschema !== schema('blisslights-control') && command.dataschema !== lightingControl && command.dataschema !== effectControl && command.dataschema !== levelControl && command.dataschema !== libraryControl) || !this.#validator.validate(command).ok) return errorBody('invalid-message');
+    if ((command.dataschema !== schema('blisslights-control') && command.dataschema !== lightingControl && command.dataschema !== effectControl && command.dataschema !== levelControl && command.dataschema !== libraryControl && command.dataschema !== timerControl) || !this.#validator.validate(command).ok) return errorBody('invalid-message');
     const {action, requestId, expectedGeneration, expectedConfigurationRevision} = command.data;
     const {state, job} = this.#snapshot;
     const now = this.context.clock.now();
@@ -158,21 +159,31 @@ class Owner {
     if (action !== 'refresh') {
       const {reading} = state;
       if (!state.available || !reading || state.uncertain || now < reading.observedAtMs ||
-          now - reading.observedAtMs >= freshMs) return errorBody('unavailable');
-      if (action === 'set-power') {
+          now - reading.observedAtMs >= freshMs ||
+          (reading.timers && (deadline(reading.timers) ?? Infinity) <= now)) return errorBody('unavailable');
+      if (isTimer(command.data)) {
+        if (!this.simulation?.simulatedPower || !reading.settings || !validPower(reading) ||
+            !changedPower(reading, command.data, now)) return errorBody('invalid-state');
+        const {powered, timers} = reading;
+        const edit = command.data.action === 'set-limit' ? {action: command.data.action, enabled: command.data.enabled, minutes: command.data.minutes} :
+          command.data.action === 'delay-on' ? {action: command.data.action, minutes: command.data.minutes} : {action: command.data.action};
+        work = {...edit, expected: reading.settings, observedAtMs: reading.observedAtMs, expectedPower: {powered, timers}, effectiveAtMs: now};
+      } else if (action === 'set-power') {
         if (!this.simulation || reading.powered === undefined || reading.powered === command.data.enabled)
           return errorBody('invalid-state');
+        if (!reading.settings) return errorBody('invalid-state');
+        work = {action, enabled: command.data.enabled, expected: reading.settings, observedAtMs: reading.observedAtMs};
       } else if (reading.powered === false) return errorBody('invalid-state');
-      if (action === 'set-power' || action === 'apply' || action === 'set-breathing' || action === 'set-motor') {
+      else if (action === 'apply' || action === 'set-breathing' || action === 'set-motor') {
         const edit: Edit = action === 'apply' ? {action, lighting: command.data.lighting} :
           action === 'set-motor' ? {action, motor: command.data.motor} : {action, enabled: command.data.enabled};
         if (!reading.settings || !intended(reading.settings, edit)) return errorBody('invalid-state');
         work = {...edit, expected: reading.settings, observedAtMs: reading.observedAtMs};
-      } else {
+      } else if (action === 'pause' || action === 'resume') {
         if (action === 'pause' ? reading.rotation !== 'rotating' : reading.rotation !== 'paused' || !reading.resumable)
           return errorBody('invalid-state');
         work = {action};
-      }
+      } else return errorBody('invalid-request');
     } else work = {action};
     const next = structuredClone(this.#snapshot);
     const current = next.job = {...work, requestId, started: now, traceparent: command.traceparent};
@@ -194,7 +205,7 @@ class Owner {
     this.#deadline = scheduler.after(timeoutMs, () => {void this.#finish(requestId, {code: 'uncertain-result'});});
     try {
       const reply = await sdk.request(workKey, {subject: target, type: 'org.bunny.blisslights.work.requested',
-        dataschema: work.action === 'set-motor' || work.action === 'set-power' ? levelWork : work.action === 'set-breathing' ? effectWork : work.action === 'apply' ? lightingWork : schema('blisslights-work'), data: work}, {requestId, timeoutMs, parent: job});
+        dataschema: isTimer(work) ? timerWork : work.action === 'set-motor' || work.action === 'set-power' ? levelWork : work.action === 'set-breathing' ? effectWork : work.action === 'apply' ? lightingWork : schema('blisslights-work'), data: work}, {requestId, timeoutMs, parent: job});
       if (reply.status !== 'accepted') await this.#finish(requestId, {code: reply.status === 'uncertain' ? 'uncertain-result' : reply.error.error.code});
     } catch {await this.#finish(requestId, {code: 'uncertain-result'});}
   }
@@ -211,7 +222,9 @@ class Owner {
             !expected || !result.settings || !sameEffect(result.settings, expected)) result = {code: 'uncertain-result'};
       }
       if (this.simulation?.simulatedPower && !('code' in result) &&
-          (result.powered === undefined || (job.action !== 'refresh' && job.action !== 'set-power' && !result.powered)))
+          (!validPower(result) || elapsed(result, now) !== result ||
+           ('expectedPower' in job ? !samePower(result, changedPower(job.expectedPower, job, job.effectiveAtMs)) :
+             job.action !== 'refresh' && job.action !== 'set-power' && !result.powered)))
         result = {code: 'uncertain-result'};
       if (now >= job.started + workMs || (!('code' in result) && (result.observedAtMs < job.started ||
           result.observedAtMs > now || (job.action === 'pause' && (result.rotation !== 'paused' || !result.resumable)) ||
@@ -244,7 +257,9 @@ class Owner {
       await this.#save(next, job, outcome);
       recordLog(this.context.log, 'command.completed', {'bunny.device.id': target, 'bunny.request.id': requestId, 'bunny.outcome': outcome.result}, job);
       if (next.state.available && next.state.reading) {
-        const remaining = next.state.reading.observedAtMs + freshMs - this.context.clock.now();
+        const {timers, observedAtMs} = next.state.reading;
+        const due = timers && deadline(timers);
+        const remaining = Math.min(observedAtMs + freshMs, due ?? Infinity) - this.context.clock.now();
         this.#age = this.context.scheduler.after(Math.max(0, remaining), () => {
           void this.#exclusive(async () => {
             const snapshot = this.#snapshot;

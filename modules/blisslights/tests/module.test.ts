@@ -203,10 +203,11 @@ void test('breathing targets bind the current generation and trace and require t
   assert.equal((await send('read')).status, 'accepted');
   await settled(1);
   const prior = state?.generation;
-  for (const data of [{action: 'set-power', enabled: false}, {action: 'set-power', enabled: true},
+  for (const data of [{action: 'delay-on', minutes: 1}, {action: 'cancel-on'}, {action: 'set-limit', enabled: true, minutes: 10},
+    {action: 'set-power', enabled: false}, {action: 'set-power', enabled: true},
     {action: 'set-motor', motor: 0}, {action: 'set-motor', motor: 256}, {action: 'set-motor', motor: 8}]) {
     const refused = await core.request(controlKey, {type: 'org.bunny.blisslights.control.requested', subject: target,
-      dataschema: 'https://bunny.invalid/events/blisslights-control/2.3',
+      dataschema: 'https://bunny.invalid/events/blisslights-control/' + (['delay-on', 'cancel-on', 'set-limit'].includes(data.action) ? '2.5' : '2.3'),
       data: {...data, expectedGeneration: prior, expectedConfigurationRevision: 1}}, {requestId: 'refused', timeoutMs: 2000});
     assert.equal(refused.status, 'rejected');
   }
@@ -373,4 +374,62 @@ void test('an effect save preserves observation expiry and stays in its simulato
   host = start(true);
   await host.start();
   assert.deepEqual((await observe(s => s.simulated)).effects, [look]);
+});
+
+void test('tracked simulated timers expire readings, survive restart and preserve the saved lighting', async t => {
+  const clock = manualClock(Date.now());
+  const stateDir = await mkdtemp(join(tmpdir(), 'sky-timer-'));
+  const bus = new InProcessBus({now: () => clock.now()}), core = bus.connect('bunny/core');
+  const start = () => new ModuleHarness(createModule('shipped'), {stateDir, bus, section: {configurationRevision: 1},
+    clock, scheduler: clock.scheduler});
+  let host = start(), state: State | undefined;
+  t.after(async () => {await host.stop(); await core.close(); await rm(stateDir, {recursive: true, force: true});});
+  await core.subscribe<State>('bunny.state.blisslights-state.*', message => {state = message.data;});
+  async function settled(previous = -1) {
+    for (let i = 0; i < 300 && (!state || state.pending || state.revision <= previous); i++) await wait(10);
+    assert.ok(state && !state.pending && state.revision > previous);
+    return state;
+  }
+  const send = (requestId: string, data: {action: string; enabled?: boolean; minutes?: number}, generation = state?.generation) =>
+    core.request(controlKey, {type: 'org.bunny.blisslights.control.requested', subject: target,
+      dataschema: schema('blisslights-control').replace('2.0', data.action === 'refresh' ? '2.0' : '2.5'),
+      data: {...data, expectedGeneration: generation, expectedConfigurationRevision: 1}}, {requestId, timeoutMs: 2000});
+  async function apply(id: string, data: Parameters<typeof send>[1] = {action: 'refresh'}) {
+    const previous = state?.revision;
+    assert.equal((await send(id, data)).status, 'accepted');
+    const current = await settled(previous);
+    assert.ok(current.available && current.reading);
+    return current.reading;
+  }
+  await host.start();
+  await settled();
+  const initial = await apply('read');
+  const old = state?.generation;
+  const armed = await apply('arm', {action: 'set-limit', enabled: true, minutes: 1});
+  assert.equal(armed.timers?.startedAtMs, clock.now());
+  assert.equal(armed.timers?.minutes, 1);
+  assert.equal((await send('stale', {action: 'set-limit', enabled: false, minutes: 10}, old)).status, 'rejected');
+  assert.equal((await send('invalid', {action: 'delay-on', minutes: 1})).status, 'rejected');
+  const revision = state?.revision;
+  clock.advance(60_000);
+  assert.equal((await settled(revision)).available, false);
+  assert.equal((await send('late', {action: 'delay-on', minutes: 1})).status, 'rejected');
+  assert.equal((await apply('off')).powered, false);
+  await apply('wake', {action: 'delay-on', minutes: 1});
+  const wake = clock.now() + 60_000;
+  await host.stop();
+  clock.advance(61_000);
+  state = undefined;
+  host = start();
+  await host.start();
+  await settled();
+  const on = await apply('observe');
+  assert.equal(on.powered, true);
+  assert.equal(on.timers?.startedAtMs, wake);
+  assert.equal(on.timers?.wakeAtMs, null);
+  assert.deepEqual(on.settings, initial.settings);
+  const observed = (await settled()).revision;
+  clock.advance(59_000);
+  assert.equal((await settled(observed)).available, false);
+  assert.equal((await apply('ended')).powered, false);
 });

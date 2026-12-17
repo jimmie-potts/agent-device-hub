@@ -72,6 +72,32 @@ For a fresh, steady, moving effect with brightness 1–3, type a whole number fr
 
 Only a disposable simulator shows **Turn off** and **Turn on** after Refresh. Standby retains all seven settings and blocks effect edits. After a simulator restart, choose **Refresh** to check the retained state. A dark effect may still be on. No hardware power state, wake command or effect retention is implied.
 
+### Simulator timers
+
+Choose **Refresh**, then **Auto-off**. Select **Maximum on time**, enter
+1 to 10,080 whole minutes and choose **Save limit**. The limit starts
+disabled with a four-hour duration. It applies on every run. Saving the
+duration alone leaves the checkbox unchanged. Clearing the checkbox and
+saving keeps the current power state.
+
+Time counts from power-on. Refresh, lighting changes and restarts keep
+the original start. If you enable a limit with an unknown start, or
+shorten it below elapsed time, the simulator turns off immediately.
+
+In standby, open **Power** and enter a delay of 1 to 10,080 whole minutes.
+Choose **Schedule On**. You can replace or cancel this one-time start.
+**Turn on** cancels it and starts a new run immediately. The recurring
+limit still applies.
+
+A deadline makes the last reading stale. Choose **Refresh** to see the
+result. The simulator honors both deadlines across downtime. If the entire
+run elapsed, the next reading shows standby. All seven settings survive.
+After a lost reply, refresh before deciding whether to edit again.
+
+The simulator uses version 2.5 timer commands and observations. The Mac
+panel has no power timers. Hardware shutoff and wake remain unverified.
+No projector storage or weekly automation is involved.
+
 ## Rotation
 
 Different motor levels may produce the same physical speed.

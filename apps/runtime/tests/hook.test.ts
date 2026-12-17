@@ -216,6 +216,32 @@ it('a Claude AskUserQuestion card and a permission on the same turn stay indepen
   assert.equal(JSON.stringify({logs: world.logs, sessions: await sessions(world)}).includes(CANARY), false);
 });
 
+it('the Claude card gateway distinguishes exact message retries from separate same-time requests', async context => {
+  const world = await hookRuntime(context);
+  const source = producerSource(SOURCE);
+  const options = {url: world.url, source, token: world.producer, timeoutMs: 2000};
+  const now = Date.now();
+  for (const retry of [true, false]) {
+    const session = retry ? 'retry' : 'distinct';
+    const payload = {session_id: session, prompt_id: 'p', tool_name: 'AskUserQuestion'};
+    const request = normalizeHook(payload, SOURCE, 'PermissionRequest', now);
+    assert.ok(request);
+    const {key, draft} = lifecycleMessage(request);
+    const first = prepareMessage(source, draft);
+    const second = retry ? first : prepareMessage(source, draft);
+    assert.equal(first.id === second.id, retry);
+    for (const message of [first, second]) assert.equal((await publishOnce(options, key, message)).status, 'published');
+    const finish = normalizeHook({...payload, tool_use_id: 'answer'}, SOURCE, 'PostToolUse', now + 1);
+    const approval = normalizeHook({...payload, tool_name: 'Bash'}, SOURCE, 'PermissionRequest', now + 2);
+    for (const observation of [finish, approval]) {
+      assert.ok(observation);
+      assert.equal((await publishOnce(options, key, prepareMessage(source, lifecycleMessage(observation).draft))).status, 'published');
+    }
+    const after = await until(world, session, record => record.attention.items.some(item => item.kind === 'approval'), 'the later permission');
+    assert.deepEqual(after.attention.items.map(item => item.kind).sort(), retry ? ['approval'] : ['approval', 'question']);
+  }
+});
+
 it('Claude classifies only the exact own AskUserQuestion tool name and reads no tool content', () => {
   const base = {session_id: 'card', prompt_id: 'p1'};
   for (const tool_name of ['Bash', 'ExitPlanMode', 'other', undefined, null, {}, ['AskUserQuestion'], 'askuserquestion', 'AskUserQuestion ']) {
@@ -274,6 +300,21 @@ it('an unchanged 1.x producer file drives the 2.0 hook at each lifecycle version
   // What the allowlist drops never reached the runtime, and no token reached a record or a session.
   const evidence = JSON.stringify({logs: world.logs, sessions: await sessions(world)});
   for (const secret of [CANARY, world.producer, world.reader, MARKER]) assert.equal(evidence.includes(secret), false, 'a dropped field or a token reached the runtime');
+});
+
+it('a Claude denial clears its prompt on the session feed without another prompt or finished notice', async context => {
+  const world = await hookRuntime(context);
+  const producer = await producerFile(context, world.producer, world.port, {lifecycleVersion: '1.2'});
+  const send = async (name: string, extra: Record<string, unknown> = {}): Promise<void> => {
+    quiet(await hook([producer], payload(name, 'denied', {prompt_id: 'first', ...extra})), name);
+  };
+  await send('UserPromptSubmit');
+  await send('PermissionRequest', {tool_name: 'Bash', tool_input: {command: CANARY}});
+  await until(world, 'denied', row => row.attention.items.length === 1, 'the pending approval');
+  await send('Interrupt', {source: 'user', reason: 'permission_denied', via: CANARY});
+  const after = await until(world, 'denied', row => row.attention.items.length === 0, 'Claude denial');
+  assert.deepEqual(after.outcome.notices, []);
+  assert.equal(JSON.stringify([world.logs, after]).includes(CANARY), false);
 });
 
 it('a subagent\'s start and stop reach the core as a child of its session, and a parent in another source is refused', async context => {

@@ -4,9 +4,10 @@
 // time on another, sends each an observation, frees the disk and sends each another. It prints one JSON line per step:
 // the core's state in health, how the core took each observation, and how it answered a sync.
 // For a prior store, also cover an accepted action, a retained capture marker
-// and a newly configured synthetic display across deferred index creation.
+// and a newly configured synthetic display across explicit stopped preparation and a second capacity loss.
 //   node full-disk.js <tmpfs mount> [current|prior]
 import assert from 'node:assert/strict';
+import {prepareHistoryIndexes, PreparationCapacity} from '../../src/core/history-migration.js';
 import {takeExistingLock} from '../../src/core/lock.js';
 import {closeSync, writeFileSync, mkdirSync, openSync, rmSync, writeSync} from 'node:fs';
 import {join} from 'node:path';
@@ -105,6 +106,22 @@ if (prior) {
 }
 mkdirSync(fresh, {mode: 0o700});
 fill();
+if (prior) {
+  await assert.rejects(prepareHistoryIndexes(kept), PreparationCapacity);
+  rmSync(join(mount, 'filler'));
+  const refused = await host(kept, true);
+  try {
+    assert.equal(coreState(refused), 'refused');
+    assert.equal(await synced(refused), 'unavailable');
+    const page = await refused.core.history.page({});
+    assert.ok('error' in page && page.error.code === 'unavailable');
+    assert.equal(commands, 1);
+  } finally {await refused.runtime.stop();}
+  const result = await prepareHistoryIndexes(kept);
+  assert.equal(result.built, 5);
+  print({step: 'maintenance', built: result.built, commands});
+  fill();
+}
 const restarted = await host(kept, prior);
 if (prior) {
   await assert.rejects(takeExistingLock(join(kept, 'modules', 'core.sqlite')), {name: 'AbortError'});

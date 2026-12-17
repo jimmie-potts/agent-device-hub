@@ -1,7 +1,7 @@
 import {settingChannels, type Binding, type Calibration, type ExclusionBinding, type LocalCorrection, type SensorConfig} from './configuration.js';
 import {known, unknown, type PresenceObservation, type Target} from './contracts.js';
 
-export type ScalarReport = {key: number; value: unknown; missing?: boolean};
+export type ScalarReport = {key: number; value: unknown; missing?: boolean; unit?: string};
 type Point = {x: number; y: number};
 type Exclusion = {status: 'pending' | 'invalid'} | {status: 'known'; vertices: Point[]};
 const emptyTarget = (slot: number): Target => ({slot, active: {value: unknown(), receivedAtMs: unknown()}, rawMm: {x: unknown(), y: unknown(), xReceivedAtMs: unknown(), yReceivedAtMs: unknown()}, apartmentMeters: unknown(), calibrationRevision: unknown()});

@@ -1,3 +1,5 @@
+import {deadline, isTimer} from '../timers.js';
+import {SimulatorPower, timerSummary} from './power.js';
 import React, {useEffect, useState} from 'react';
 import type {FrontendCommand, FrontendContext, FrontendContribution} from '@jimmie-potts/sdk/frontend';
 import {followCopy} from '@jimmie-potts/sdk/remote';
@@ -78,7 +80,9 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
   // One unresolved change fences every write based on this observation, including after reload.
   const changeKey = 'module:blisslights:rotation:' + state?.generation.epoch + ':' + state?.observationRevision;
   const age = reading ? now - reading.observedAtMs : 0;
-  const stale = age >= freshMs || age < 0;
+  const timers = state?.simulated === true ? reading?.timers : undefined;
+  const due = timers && deadline(timers);
+  const stale = age >= freshMs || age < 0 || (due ?? Infinity) <= now;
   const ready = Boolean(state && context.control && context.operationsLive && !state.pending);
   const current = !stale && state?.available === true && !state.uncertain;
   const standby = state?.simulated === true && reading?.powered === false;
@@ -89,7 +93,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
   function send(command: FrontendCommand, request: Action | Edit | LibraryEdit) {
     const action = typeof request === 'string' ? request : request.action;
     if (!ready || !state || command.locked) return;
-    if (action === 'set-power' ? !canPower : action === 'set-breathing' ? !canBreathe : action !== 'refresh' && !fresh) return;
+    if (action === 'set-power' || isTimer({action}) ? !canPower : action === 'set-breathing' ? !canBreathe : action !== 'refresh' && !fresh) return;
     setLastChange(action === 'refresh' ? undefined : changeKey);
     const attempt = command.run({family: 'blisslights-control', target, requestId: crypto.randomUUID(),
       data: {...(typeof request === 'string' ? {action} : request), expectedConfigurationRevision: state.configurationRevision, expectedGeneration: state.generation}});
@@ -127,13 +131,14 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
         {command.requestId !== undefined && <span role="status">{command.text}</span>}
       </>}</Command>
     </div>
-    {canPower && <div className="sky-lite-actions sky-lite-power">
-      <strong>Simulator power · {standby ? 'Off' : 'On'}</strong>
+    {state?.simulated === false && <p className="sky-timer-note">Power timers are unavailable until projector shutoff and wake can be verified.</p>}
+    {state && timers && (canPower ?
       <Command context={context} target={target} attemptKey={changeKey}>{command =>
-        <button disabled={!ready || command.locked}
-          onClick={() => send(command, {action: 'set-power', enabled: standby})}>{standby ? 'Turn on' : 'Turn off'}</button>
-      }</Command>
-    </div>}
+        <SimulatorPower timers={timers} standby={standby} now={now} disabled={!ready || command.locked}
+          revision={state.observationRevision} send={edit => send(command, edit)}/>
+      }</Command> :
+      <p className="sky-timer-note">{(due ?? Infinity) <= now ? timerSummary(timers, now) :
+        'Refresh to check simulator power and timers.'}</p>)}
     {current && !standby && settings && editable(settings) && settings.motor > 0 &&
       <Command context={context} target={target} attemptKey={changeKey}>{command =>
         <MotorLevel key={changeKey} current={settings.motor} disabled={!fresh || command.locked}
@@ -162,7 +167,7 @@ function Page({context}: {context: FrontendContext}): React.JSX.Element {
     }</Command>}
     {current && reading?.settings && reading.rotation !== 'unknown' && !editable(reading.settings) &&
       <p>Lighting changes require a verified brightness level from 1 to 3.</p>}
-    <p>{state?.pending === true ? 'Checking the projector…' : 'Refresh to check the current effect. Close the BlissLights app if the projector is busy.'}</p>
+    <p>{state?.pending === true ? 'Checking the projector…' : state?.simulated === true ? 'Refresh to check the current effect and timers.' : 'Refresh to check the current effect. Close the BlissLights app if the projector is busy.'}</p>
   </section>;
 }
 export const frontend: FrontendContribution = {module: 'blisslights', pages: [{id: 'controls', Component: Page}]};

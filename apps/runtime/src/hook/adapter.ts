@@ -129,6 +129,12 @@ export function normalizeHook(raw: unknown, configuration: unknown, hook: string
         event = {kind: 'turn-ended'};
         break;
       case 'Interrupt':
+        if (source.provider === 'claude') {
+          // Claude can start another prompt while this hook runs. Never infer the interrupted prompt from the latest.
+          const origin = string(record, 'source');
+          if (turn.status !== 'known' || string(record, 'reason') !== 'permission_denied' ||
+            (origin !== 'user' && origin !== 'session' && origin !== 'system')) return null;
+        }
         event = {kind: 'turn-interrupted'};
         break;
       case 'SessionEnd':
@@ -184,6 +190,8 @@ export async function enrichHook(raw: unknown, configuration: unknown, hook: str
   const observation = normalizeHook(raw, configuration, hook, observedAtMs);
   // A hook never names the native assistant source (Hub #505): its definition maps no hook.
   if (observation === null || observation.parent.status === 'known' || observation.identity.provider === 'bunny') return observation;
+  // A Claude denial needs only the prompt and session identity, even on producers configured to look up titles.
+  if (observation.identity.provider === 'claude' && observation.event.kind === 'turn-interrupted') return observation;
   const record = plain(raw);
   if (!record) return observation;
   const hostSessionId = options.lifecycleVersion === '1.2' && observation.identity.provider === 'claude'

@@ -4,6 +4,9 @@
 // failures: under policy A, a module turns them into outcomes and an `unavailable` device state. Only an error that
 // escapes a module, thrown, rejected or a start that outlasts its deadline, stops that module, through its
 // participant's close, and health shows it unhealthy; the others keep working.
+import {join} from 'node:path';
+import {mkdirSync} from 'node:fs';
+import {LEASE_WAIT_MS, takeLock, type Lock} from './core/lock.js';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {Ajv2020} from 'ajv/dist/2020.js';
 import type {DatabaseSync} from 'node:sqlite';
@@ -14,11 +17,12 @@ import {recordLog, InProcessBus, SdkError, WorkerCalls, checkApiVersion, checkCo
   type Scheduler, type Sdk, type SendOptions, type SpanRecorder, type SubscribeOptions, type SyncHandler, type SyncOptions, type SyncProvider,
   type WorkerCallOptions,
 } from '@jimmie-potts/sdk';
+import {HistoryPreparationRequired} from './core/history-indexes.js';
 import {diagnosticWriter} from './diagnostics.js';
 import {faultFields, type LogLevel, type LogWriter, type Redactions, type RuntimeLogger} from './log.js';
 import {MODULE_SCOPE, RUNTIME_SCOPE} from './record.js';
 import {
-  MAX_SECRET_BYTES, PrivateFileError, openModuleDatabase, openModuleFolder, readPrivateFile, sectionOf, type FileProblem, type RuntimeConfig,
+  MAX_SECRET_BYTES, PrivateFileError, freshModule, openModuleDatabase, openModuleFolder, readPrivateFile, sectionOf, type FileProblem, type RuntimeConfig,
 } from './state.js';
 import type {RuntimeTracing} from './tracing.js';
 
@@ -243,11 +247,19 @@ const stopped = (): SdkError => new SdkError(errorBody('invalid-state', {detail:
 
 /** The module the runtime hosts as the core (Hub #831), with the source `bunny/core`; every other module is `bunny/modules/<name>`. */
 export const CORE_MODULE = 'core';
+
+// A hosted core borrows the host's lease for this exact database. Keep the
+// association out of the SDK context and scoped to one admitted start.
+const coreLocations = new WeakMap<AbortSignal, string>();
+export function hostedCoreLocation(signal: AbortSignal): string | undefined {
+  return coreLocations.get(signal);
+}
 /** A module's source on the bus. */
 export const sourceOf = (name: string): string => name === CORE_MODULE ? 'bunny/core' : `bunny/modules/${name}`;
 
 export class ModuleHost {
   readonly #slots: Slot[] = [];
+  #lease: Lock | undefined;
   readonly #bySource = new Map<string, Slot>();
   readonly #bus: InProcessBus;
   readonly #options: HostOptions;
@@ -298,18 +310,30 @@ export class ModuleHost {
    * Admits each module whose manifest was accepted, in list order, so that the first module to name a device keeps it.
    * Then starts every admitted module at once, and resolves when each start has finished, failed or timed out.
    */
-  async start(admitted?: (modules: readonly HostedModule[]) => void, prepareCore?: (module: BunnyModule) => Promise<void>): Promise<void> {
+  async start(admitted?: (modules: readonly HostedModule[]) => void, boundCores?: ReadonlySet<BunnyModule>): Promise<void> {
     const devices = new Set<string>();
     for (const slot of this.#slots) if (slot.state === 'starting') await this.#admit(slot, devices);
+    admitted?.(this.modules());
     const core = this.#slots.find(slot => slot.name === CORE_MODULE && slot.state === 'starting');
-    if (core && prepareCore) {
+    if (core) {
+      // Offline tools may be working on any module's files. Reserve the
+      // directory before peers start and keep it until all have stopped.
+      const root = this.#options.stateDir;
+      const location = join(root, 'modules', 'core.sqlite');
       try {
-        await prepareCore(core.module);
+        if (boundCores?.has(core.module) !== true) {
+          await freshModule(root, CORE_MODULE);
+          mkdirSync(join(root, 'modules'), {recursive: true, mode: 0o700});
+          this.#lease = await takeLock(location, AbortSignal.timeout(LEASE_WAIT_MS));
+        }
+        coreLocations.set(core.controller.signal, location);
       } catch (error) {
-        this.#refuse(core, {code: 'unavailable', detail: 'core history migration failed'}, error, 'start');
+        for (const slot of this.#slots) if (slot.state === 'starting') {
+          this.#refuse(slot, {code: 'unavailable', detail: 'runtime data ownership is unavailable'}, error, 'start');
+        }
+        return;
       }
     }
-    admitted?.(this.modules());
     await Promise.all(this.#slots.filter(slot => slot.state === 'starting').map(slot => this.#start(slot)));
   }
 
@@ -324,6 +348,9 @@ export class ModuleHost {
       this.#logDrops(drops);
     }
     this.#drops.clear();
+    for (const slot of this.#slots) coreLocations.delete(slot.controller.signal);
+    this.#lease?.release();
+    this.#lease = undefined;
   }
 
   /** Every hosted module, in list order, as the gateway serves its pages, tools and settings (Hub #835). */
@@ -431,6 +458,11 @@ export class ModuleHost {
         recordLog(this.#log, 'runtime.module.started', {'bunny.module': slot.name});
         return;
       case 'failed':
+        if (slot.name === CORE_MODULE && outcome.error instanceof HistoryPreparationRequired) {
+          this.#refuse(slot, {code: 'unavailable', detail: outcome.error.message}, outcome.error, 'start');
+          await this.#teardown(slot);
+          return;
+        }
         this.#fail(slot, {code: 'internal', detail: 'start failed', phase: 'start'}, outcome.error);
         return;
       case 'timed-out':

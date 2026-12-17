@@ -122,9 +122,13 @@ A `question-continuing` event with `dialog: "question"` raises a question
 without a request ID. The corresponding `attention-resolved` is specific to
 that dialog. Its tool-use ID deduplicates completions on that session and turn.
 It never resolves a permission or generic question. A later completion clears
-one unambiguous card on its known turn with cause `resolved`. Overlapping
-cards remain until Stop, Interrupt or turn retirement. Those terminal events
-clear only this turn's card markers alongside their usual approval handling.
+one unambiguous card on its known turn with cause `resolved`. Distinct
+messages can carry identical card data, so only a matching source and
+message ID prove a retry, even after an answer. A first Stop, a qualified
+denial or turn retirement clears this turn's card markers alongside the
+usual approval handling. A blocked Stop can lead to a new card on the
+same prompt. A repeated Stop leaves that card visible. A retained denial
+blocks delayed cards for its prompt.
 The core retains card provenance privately across restart and publishes only
 the existing attention fields. The 1.x mappings below remain unchanged.
 

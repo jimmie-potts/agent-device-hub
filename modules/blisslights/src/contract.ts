@@ -1,3 +1,4 @@
+import {isTimer, type Timers, type Power, type TimerEdit} from './timers.js';
 import type {LibraryEdit, Look} from './effects.js';
 export const target = 'sky-lite';
 export const helper = 'bunny/parts/blisslights-mac';
@@ -11,6 +12,10 @@ export const lightingControl = 'https://bunny.invalid/events/blisslights-control
 export const lightingWork = 'https://bunny.invalid/events/blisslights-work/2.1';
 export const effectControl = 'https://bunny.invalid/events/blisslights-control/2.2';
 export const effectWork = 'https://bunny.invalid/events/blisslights-work/2.2';
+export const timerControl = 'https://bunny.invalid/events/blisslights-control/2.5';
+export const timerWork = 'https://bunny.invalid/events/blisslights-work/2.5';
+export const timerState = 'https://bunny.invalid/events/blisslights-state/2.5';
+export const timerResult = 'https://bunny.invalid/events/blisslights-result/2.5';
 export const libraryControl = 'https://bunny.invalid/events/blisslights-control/2.4';
 export const libraryState = 'https://bunny.invalid/events/blisslights-state/2.4';
 export const levelControl = 'https://bunny.invalid/events/blisslights-control/2.3';
@@ -31,7 +36,7 @@ export function rotationOf(settings: Settings, powered?: boolean): 'unknown' | '
   return motor === 0 ? 'paused' : 'rotating';
 }
 // A 2.0 helper or a retained reading from before the upgrade only reports rotation.
-export type Reading = {powered?: boolean; rotation: ReturnType<typeof rotationOf>; resumable: boolean; observedAtMs: number; settings?: Settings};
+export type Reading = {powered?: boolean; timers?: Timers; rotation: ReturnType<typeof rotationOf>; resumable: boolean; observedAtMs: number; settings?: Settings};
 export type Result = Reading | {code: typeof failures[number]};
 export type Work = {action: Action} | EditWork;
 export type Report = {requestId: string; result: Reading | {error: {code: typeof failures[number]; retryable: boolean}}};
@@ -51,8 +56,8 @@ export function remember(s: Layers, previous?: Layers): Layers {
   const {red, green, blue} = hasColor(s) || !previous ? s : previous;
   return {red, green, blue, stars: s.stars > 0 ? s.stars : previous?.stars ?? 0};
 }
-export type Edit = {action: 'set-power'; enabled: boolean} | {action: 'set-motor'; motor: number} | {action: 'apply'; lighting: Lighting} | {action: 'set-breathing'; enabled: boolean};
-export type EditWork = Edit & {expected: Settings; observedAtMs: number};
+export type Edit = TimerEdit | {action: 'set-power'; enabled: boolean} | {action: 'set-motor'; motor: number} | {action: 'apply'; lighting: Lighting} | {action: 'set-breathing'; enabled: boolean};
+export type EditWork = (Exclude<Edit, TimerEdit> | (TimerEdit & {expectedPower: Power; effectiveAtMs: number})) & {expected: Settings; observedAtMs: number};
 
 export function supportsBreathing(s: Settings): boolean {
   return hasColor(s) && s.stars > 0 && s.motor > 0 && s.brightness >= 1 && s.brightness <= 3 &&
@@ -60,7 +65,7 @@ export function supportsBreathing(s: Settings): boolean {
 }
 
 export function intended(s: Settings, edit: Edit): Settings | undefined {
-  if (edit.action === 'set-power') return {...s};
+  if (isTimer(edit) || edit.action === 'set-power') return {...s};
   if (edit.action === 'set-motor') {
     if (!editable(s) || s.motor === 0 || !Number.isInteger(edit.motor) ||
         edit.motor < 1 || edit.motor > 255 || edit.motor === s.motor) return;

@@ -1,4 +1,5 @@
 import {readFile} from 'node:fs/promises';
+import {runHistoryPreparation} from './prepare-history.mjs';
 import {refusalFields} from '../operator-refusal.mjs';
 import {maintenanceHelperFor,maintenanceHelperDetails} from './maintenance-helper.mjs';
 import {Outcome} from '../../packages/sdk/dist/src/evidence.js';
@@ -137,7 +138,22 @@ export async function deployBatch(request,{run,qualification,root,compatibility,
       record.backupResult=await operate({...request,command:'backup',archiveVolume:request.backup.volume,path:request.backup.name,...(maintenanceHelper===undefined?{}:{maintenanceHelper})},run);
       const backup=await backupIdentity(request,before,run);record.backupIdentity=backup;
       validateReturn(request,compatibility,backup,target);
-      const stoppedCurrent=await selected(request,run);if(stoppedCurrent?.Id!==before.Id)refuse();stopped(stoppedCurrent);
+      const verifyStopped = async () => {
+        const current = await selected(request, run);
+        if (current?.Id !== before.Id || current.Image !== before.Image || !isDeepStrictEqual(identity(current, request.project), preserved)) refuse();
+        stopped(current);
+      };
+      await verifyStopped();
+      if (request.operation === 'forward') {
+        await phase('preparing-history');
+        record.historyPreparation = await runHistoryPreparation(run, {
+          image: target.image.id, candidate: request.candidate, revision: request.previousRevision,
+          state: preserved.mounts.find(m => m.Destination === '/var/lib/bunny').Name,
+          archiveMount: `type=volume,source=${request.backup.volume},target=/backup`,
+          archive: '/backup/' + request.backup.name, manifestSha256: backup.manifestSha256,
+        });
+        await verifyStopped();
+      }
       await phase('removing-stopped-container');await run(['rm',before.Id]);
       await phase('creating-replacement');await run(['compose','-f',replacementPath,'-p',request.project,'create','--no-build','--pull','never','core']);
       let after=await selected(request,run);replacementId=after?.Id;
@@ -173,7 +189,7 @@ export async function deployBatch(request,{run,qualification,root,compatibility,
         try {const owned=await selected(request,run);if(owned?.Id!==replacementId)refuse();await operate({...request,command:'stop'},run);stop='verified-stopped';}
         catch {stop='uncertain';}
       }
-      record={...record,refusal:refusalFields(error),outcome:stop==='uncertain'||record.observation.status==='unknown'?Outcome.uncertain:Outcome.failed,failedPhase:record.phase,replacementStop:stop,failedAt:new Date().toISOString()};
+      record={...record,refusal:refusalFields(error),outcome:record.phase==='preparing-history'||stop==='uncertain'||record.observation.status==='unknown'?Outcome.uncertain:Outcome.failed,failedPhase:record.phase,replacementStop:stop,failedAt:new Date().toISOString()};
       await lease.record(record);throw error;
     }
   });

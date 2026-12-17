@@ -75,7 +75,10 @@ configured location from the National Weather Service and publishes synced
 
 The [Presence Pro module](../../modules/presence-pro/README.md) subscribes to one
 or two explicitly configured stock ESPHome sensors and publishes reported
-occupancy/zones and approximate anonymous positions. Cached/held reports and
+occupancy/zones and approximate anonymous positions. Its
+[private signal history](../../modules/presence-pro/README.md#independent-signal-history)
+preserves separate readings, including equal repeats, as SDK occurrences.
+Cached/held reports and
 receipt times retain their limitations; no device setting is written.
 
 ## Hosting profiles
@@ -169,17 +172,17 @@ and exits 1, and the service manager restarts it whole.
   (`src/core/session/`) reduces each observation and command in one pure
   transition, and the core store (`src/core/store.ts`) commits the result in its
   own SQLite file, `modules/core.sqlite`: one row per session in `core_sessions`
-  and one per retirement guard in `core_session_guards`. The store opens in the
-  core's start, before the core serves a sync or republishes: it takes the lease,
-  an exclusive transaction on the lock database `core.sqlite-owner` beside it,
-  which has no rollback journal, so taking it writes nothing; then it creates
-  every core part's tables, runs the one-time session reset when the old `state`
-  table is still there (see [UPGRADE.md](UPGRADE.md#one-time-session-reset)),
-  and loads its caches. The core holds the lease from its start until it stops,
-  through any failed commit. A second runtime on the same state directory cannot
-  open the core's database, which the first keeps to itself (see
-  [State](#state)), so its core fails at once; a start that reaches a held lease,
-  such as an offline tool's, waits for it for three seconds and then fails.
+  and one per retirement guard in `core_session_guards`.
+  Before any admitted module starts, the standalone host takes an exclusive
+  lease on `modules/core.sqlite-owner`. The empty lock database uses no
+  rollback journal. The host waits up to three seconds for a competing
+  runtime or offline tool, then refuses startup. It keeps the lease through
+  failed commits and releases it after all modules stop. The container
+  acquires the same lease earlier and retains it for the process lifetime.
+  Under that lease the core opens its database, checks the history indexes,
+  creates its tables, runs the [one-time session reset](UPGRADE.md#one-time-session-reset)
+  if the old `state` table remains, and loads its caches before serving a sync
+  or republishing.
 - **Intake.** It subscribes to `bunny.event.lifecycle.*`, checks each message
   against profile 2.0, drops a duplicate by `(source, id)` and refuses the same
   `(source, id)` with other content as `duplicate-conflict`, then reduces the
@@ -189,6 +192,16 @@ and exits 1, and the service manager restarts it whole.
   later of the commit and the observation's own `observedAtMs`, as long as
   the session logic still admits it, so a duplicate after a restart, or from a hook
   whose clock runs ahead, is still dropped. A duplicate is logged at DEBUG.
+- **Claude prompt replay.** The private session row remembers up to 256
+  distinct prompts that ended in denial or emitted Stop during another
+  prompt's work or wait. Older rows start empty. A delayed start or repeated
+  Stop cannot displace live work or add a finish. A blocked Stop can lead to
+  another permission request on the same prompt. Keep that request visible
+  on a repeated Stop. Only a turn-ending denial prevents a delayed unidentified
+  approval from reopening the wait. If work finished and the next start was
+  lost, a first Stop for that other prompt still leaves both notices.
+  SessionEnd still retires the session. Its bounded retirement guard includes
+  remembered prompt IDs and gives the current and ending turns priority.
 - **Root starts and capacity.** A root start (a `session-started` observation
   without a known parent, such as a hook's SessionStart) claims no work (#397):
   a new root starts idle with no work turn, whatever turn the start carries,
@@ -243,7 +256,7 @@ and exits 1, and the service manager restarts it whole.
     new space (see [State](#state)).
 
   The core uses one [storage lifecycle](src/core/storage-lifecycle.ts).
-  Opening claims the lease and prepares the tables. Recovery commits the
+  Opening prepares the tables under the lease. Recovery commits the
   restart marking, attempts outbox publication, retires stale capture and
   lighting state, and publishes any pending display targets. A refused
   publication leaves the committed outbox intact. A failed startup write
@@ -966,15 +979,20 @@ JSON on stdin. For each hook it:
 
 1. reads the client's existing lifecycle 1.x producer file, or an explicitly
    qualified private HTTPS producer;
-2. builds the 2.0 `lifecycle` observation that
+2. builds the versioned `lifecycle` observation that
    [MAPPING.md](../../packages/event-contracts/MAPPING.md#lifecycle-observation)
    describes with the runtime's own adapter (`src/hook/adapter.ts`, #1865):
    `normalizeHook`, or `enrichHook` for a producer that selected lifecycle 1.1
    or 1.2, which adds the title (`src/hook/title.ts`), the project and, at 1.2,
    the host session. The adapter checks the producer's source against the
    supported-source definition (`@jimmie-potts/event-contracts/v2/sources`).
-   Its output is byte-identical to that of agent-state's normalizers followed
-   by the earlier mapping, which `tests/hook-golden.test.ts` checks;
+   For unchanged 1.x mappings, `tests/hook-golden.test.ts` checks byte identity
+   with the retained normalizers and mapping. A
+   [Claude denial interrupt](../../docs/provider-qualification.md#claude-denial-interrupts)
+   is a runtime extension that skips title, project and host session lookup.
+   [Claude question cards](../../docs/provider-qualification.md#claude-question-cards)
+   use `lifecycle/2.5` for the request and its tool completion. Other hook
+   events keep `lifecycle/2.0`. A question answer leaves permissions intact.
 3. publishes it as `org.bunny.lifecycle.observed` on
    `bunny.event.lifecycle.<session ID>` in one call to the gateway's SDK edge,
    with no stream, through the SDK's
@@ -2557,11 +2575,11 @@ The catalog holds:
   Line; a write whose answer is lost is uncertain and shows the wall held and
   degraded, its `device/2.1` record's `held` naming that write (#975), until the
   next mode command;
-- agent hooks through the 2.0 hook script (#926), with an unchanged 1.x producer
-  file: a session, an approval prompt raised and cleared, a finished turn, the
-  producer's credential refused a command and a read, a hook while the runtime is
-  stopped exiting quietly within its budget, its observation lost, and the next
-  hook reaching the restarted runtime;
+- agent hooks through the 2.0 hook script (#926) with an unchanged 1.x producer
+  file. A question is answered while a permission stays pending. The permission
+  then clears and the turn finishes. The producer's credential cannot command
+  or read. A hook sent while the runtime is stopped exits quietly within its
+  budget and its observation is lost. The next hook reaches the restarted runtime.
 - the [Codex Desktop module](../../modules/codex-desktop/README.md) (#926) with a
   simulated marker: a top-level Desktop session reads unread while Desktop lists
   it and read once it does not, a subagent gets no read evidence, an unusable
@@ -2705,6 +2723,12 @@ For example, if the oldest result of `GET /api/v2/history?kind=outcome`
 has sequence 4001, request `GET /api/v2/history?kind=outcome&beforeSeq=4001`
 or call `core_history` with `{"kind":"outcome","beforeSeq":4001}`.
 Clients that used to omit the limit for a complete result must now page.
+
+Prepare retained history [while the writer is stopped](UPGRADE.md#history-read-indexes)
+before upgrading. This applies to the CLI, embedded runtime and simulation
+when they reuse an existing state directory. The Mac operator prepares
+the stopped store during a forward batch. A new store initializes its
+own empty indexes. A reader cannot prepare an old store.
 
 The core uses [history indexes](UPGRADE.md#history-read-indexes) and
 yields between batches of up to 1,024 candidate keys. An interrupted

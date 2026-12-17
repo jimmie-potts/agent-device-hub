@@ -16,7 +16,7 @@ import {noticeCounts} from '@jimmie-potts/event-contracts/v2/session-view';
 import {SESSION_LIMITS, entityOf, sameId, sameTurn, type Consumer, type HeldAttention, type StoredSession} from './model.js';
 
 /** What one observation did to a session: its outcome, the session after it when it changed, and whether it was fresh evidence. */
-export type Reduction = {outcome: 'applied' | 'duplicate' | 'stale' | 'ambiguous'; session?: StoredSession; fresh: boolean; capacity?: boolean};
+export type Reduction = {outcome: 'applied' | 'duplicate' | 'stale' | 'ambiguous'; session?: StoredSession; fresh: boolean; capacity?: boolean; attentionOnly?: true};
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -67,6 +67,17 @@ function retire(session: StoredSession, turn: KnownId): void {
     session.retiredTurns.push(turn.id);
     session.retiredTurns = session.retiredTurns.slice(-SESSION_LIMITS.retiredTurns);
   }
+}
+
+function isClosedClaudePrompt(session: StoredSession, turn: KnownId): boolean {
+  return session.identity.provider === 'claude' && turn.status === 'known' &&
+    session.claudePromptEnds?.some(end => end.id === turn.id && end.kind === 'denial') === true;
+}
+
+/** A denial after a blocked Stop replaces the Stop marker. Neither proves an order relative to another prompt. */
+function rememberClaudeEnd(session: StoredSession, id: string, kind: 'denial' | 'unselected-stop'): void {
+  const others = (session.claudePromptEnds ?? []).filter(end => end.id !== id);
+  session.claudePromptEnds = [...others, {id, kind}].slice(-SESSION_LIMITS.retiredTurns);
 }
 
 /** Terminal evidence retires unidentified permissions and Claude cards, never generic questions. */
@@ -211,7 +222,10 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   const collisionKey = sha256(JSON.stringify(['collision', key, content]));
   if (previous?.seen.some(entry => entry.key === collisionKey) === true) return {outcome: 'duplicate', fresh: false};
   const seen = previous?.seen.find(entry => entry.key === key);
-  if (seen !== undefined && previous !== undefined) {
+  // The store already rejects retries by source and message ID. Two card openings can have identical
+  // evidence in the same millisecond, even when one arrives after the first answer.
+  const cardOpening = observation.event.kind === 'question-continuing' && 'dialog' in observation.event;
+  if (seen !== undefined && previous !== undefined && !cardOpening) {
     if (seen.content === content) return {outcome: 'duplicate', fresh: false};
     const session = structuredClone(previous);
     unavailable(session, 'ordering', 'ambiguous');
@@ -231,6 +245,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     if (codexResolution) session.ordering = {status: 'unknown'};
   }
   const remember = (): void => {
+    if (seen !== undefined) return;
     session.seen.push({key, content});
     session.seen = session.seen.slice(-SESSION_LIMITS.seen);
   };
@@ -248,8 +263,19 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   const turn = observation.turn;
   const retired = turn.status === 'known' && session.retiredTurns.includes(turn.id);
   if (retired && eventDimension === 'activity') return {outcome: 'stale', fresh: false};
+  // Claude may run the denial hook before an earlier request or start arrives. Only a root prompt can close.
+  const claudePrompt = session.identity.provider === 'claude' && order.status === 'unknown' && turn.status === 'known' &&
+    observation.parent.status !== 'known' && session.parent.status !== 'known';
+  // A blocked Stop can lead to a new permission or question on the same prompt. Only a denial closes it.
+  if (claudePrompt && isClosedClaudePrompt(session, turn) &&
+    ('dialog' in event || event.kind === 'attention-approval' && event.attention.status === 'unknown')) {
+    return {outcome: 'stale', fresh: false};
+  }
+  // A delayed start cannot replace live work. A repeated Stop cannot clear a continued wait or create another notice.
+  if (claudePrompt && (event.kind === 'turn-started' || event.kind === 'turn-ended') &&
+    session.claudePromptEnds?.some(end => end.id === turn.id) === true) return {outcome: 'stale', fresh: false};
   const completed = turn.status === 'known' && session.notices.some(notice => sameTurn(notice.turn, turn));
-  if ('dialog' in event && (retired || completed)) return {outcome: 'stale', fresh: false};
+  if ('dialog' in event && retired) return {outcome: 'stale', fresh: false};
   if (order.status === 'unknown' && eventDimension === 'activity') {
     if (completed && event.kind === 'turn-ended') return sameTurn(session.turn, turn) ? repeatedActivity() : {outcome: 'duplicate', fresh: false};
     if (completed && (event.kind === 'turn-started' || event.kind === 'activity-observed')) {
@@ -262,6 +288,9 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   if (order.status === 'known' && watermark !== undefined && order.sequence <= watermark.sequence) return {outcome: 'stale', fresh: false};
   const floor = order.status === 'known' && watermark === undefined ? session.watermarks.find(item => item.dimension === WATERMARK_FLOOR && item.epoch === order.epoch) : undefined;
   if (order.status === 'known' && floor !== undefined && order.sequence <= floor.sequence) return {outcome: 'stale', fresh: false};
+  const claudeEnd = claudePrompt && (event.kind === 'turn-ended' || event.kind === 'turn-interrupted');
+  const newlyClosed = claudePrompt && event.kind === 'turn-interrupted' && !isClosedClaudePrompt(session, turn);
+  if (newlyClosed) rememberClaudeEnd(session, turn.id, 'denial');
   const orderedActivity = eventDimension === 'activity' && watermark !== undefined;
   const bestEffort = order.status === 'unknown' && !session.watermarks.some(item => item.dimension === 'activity') && session.ordering.status === 'unknown';
   const selectedStart = bestEffort && event.kind === 'turn-started' && turn.status === 'known';
@@ -274,12 +303,18 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     const prior = previous.ordering;
     const comparable = order.status === 'known' && prior.status === 'known' && order.epoch === prior.epoch;
     if (comparable && prior.status === 'known' && order.sequence <= prior.sequence) return {outcome: 'stale', fresh: false};
-    // An unordered interrupt proves nothing about the selected turn. It can still clear its own prompt.
-    if (event.kind === 'turn-interrupted' && order.status === 'unknown') {
+    // Another prompt's Stop cannot displace live work. After a finished turn a lost start still leaves both notices.
+    const live = session.activity === 'active' || session.attention.some(item => sameTurn(item.turn, session.turn));
+    if (claudeEnd && live || event.kind === 'turn-interrupted' && order.status === 'unknown') {
+      // An unseen Stop at the notice limit is still refused (#2021). No private guard commits on refusal.
+      if (event.kind === 'turn-ended') {
+        if (session.notices.length >= SESSION_LIMITS.notices) return {outcome: 'ambiguous', fresh: false, capacity: true};
+        rememberClaudeEnd(session, turn.id, 'unselected-stop');
+      }
       forgetTurnDialogs(session, turn);
-      if (session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
+      if (event.kind !== 'turn-ended' && !newlyClosed && session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
       remember();
-      return {session, outcome: 'applied', fresh: false};
+      return {session, outcome: 'applied', fresh: false, ...(claudeEnd ? {attentionOnly: true} : {})};
     }
     if (comparable) {
       // An ordered, newer start is as good evidence of the new turn as a best-effort one (Hub #505). No producer sent
@@ -374,7 +409,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       const held = session.attention.find(item => item.kind === kind && sameId(item.id, attention) && sameId(item.turn, turn));
       if (held === undefined) {
         session.attention.push({id: structuredClone(attention), kind, turn: structuredClone(turn),
-          ...('dialog' in event ? {questionDialog: {observedAtMs: observation.observedAtMs}} : {})});
+          ...('dialog' in event ? {questionDialog: {observedAtMs: observation.observedAtMs, ...(seen === undefined ? {} : {overlap: true})}} : {})});
       } else if (held.questionDialog !== undefined) {
         // One unknown-ID marker can cover multiple cards or a generic question. Preserve the broader wait.
         if ('dialog' in event) held.questionDialog.overlap = true;

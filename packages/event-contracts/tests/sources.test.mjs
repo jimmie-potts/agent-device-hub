@@ -63,11 +63,11 @@ test('the definition names each provider once, with its clients and the hooks it
   assert.deepEqual(SUPPORTED_SOURCES.bunny.hooks, []);
   assert.deepEqual({...NATIVE_SOURCE}, {provider: 'bunny', client: 'assistant', hostId: 'core', sourceId: 'companions', producer: 'bunny/modules/companions'});
   assert.ok(Object.isFrozen(NATIVE_SOURCE));
-  // Today's hook mapping (packages/agent-state/src/providers.ts): Interrupt is Codex's, tool results Claude's.
+  // The runtime maps both providers' interrupts and Claude's tool results.
   assert.deepEqual(sorted(SUPPORTED_SOURCES.codex.hooks),
     ['Interrupt', 'PermissionRequest', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
   assert.deepEqual(sorted(SUPPORTED_SOURCES.claude.hooks),
-    ['PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
+    ['Interrupt', 'PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
   assert.ok(Object.isFrozen(SUPPORTED_SOURCES) && Object.values(SUPPORTED_SOURCES).every(source =>
     Object.isFrozen(source) && Object.isFrozen(source.clients) && Object.isFrozen(source.hooks)));
 });
@@ -80,7 +80,7 @@ test('the source and hook checks follow the definition and nothing else', () => 
     }
   }
   assert.equal(supportedHook('codex', 'Interrupt'), true);
-  assert.equal(supportedHook('claude', 'Interrupt'), false);
+  assert.equal(supportedHook('claude', 'Interrupt'), true);
   assert.equal(supportedHook('claude', 'PostToolUse'), true);
   assert.equal(supportedHook('codex', 'PostToolUse'), false);
   assert.equal(supportedHook('gemini', 'Stop'), false);

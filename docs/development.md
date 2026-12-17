@@ -1,5 +1,15 @@
 # Development setup
 
+## Offline history preparation
+
+Use Node 24, `npm ci`, `npm run build`, `npm run typecheck` and `npm run lint:js`.
+Run the history and core storage checks below, including
+`node --test --test-concurrency=2 apps/runtime/dist/tests/{history-preparation,history-spans}.test.js`.
+Run `npm run test:deployment` and the [Mac operator checks](operator-verification.md).
+The existing runtime unit and deployment jobs discover these cases. Use a
+disposable prior store and a synthetic backup for resource and interruption
+checks. Keep the watchdog enabled. Run the workflow checks after spec changes.
+
 ## Core storage recovery
 
 After the root build, run
@@ -26,7 +36,11 @@ also runs that focused suite through `test:runtime:built`. It covers the two
 independent sources, unknown/reset behavior, calibration, actual loopback Native
 API packets and authenticated state/history reads. Run `npm run typecheck`,
 `npm run lint:js`, `npm run check:workflow` and `npm run test:workflow` too.
-Synthetic reports do not qualify physical devices; #1842 owns that pilot.
+Check independent receipt ordering and size with
+`node --test apps/runtime/dist/tests/presence-pro.test.js` and the existing
+[Furnished apartment checks](../apps/runtime/DEVELOPMENT.md#furnished-apartment-checks).
+Use private test storage outside every checkout. Synthetic reports cannot
+qualify physical devices. The initial pilot and later channel checks are separate.
 
 Use Node 24 from `.nvmrc` and run `npm ci` at the repository root. Read the
 [delivery workflow](sdlc.md) before implementation. For current product work,
@@ -1583,7 +1597,12 @@ identity, module schema registration and the error code registry. Profile 2.0
 has no Python mirror; `test:events:python` checks profile 1.0 only. Its
 sources follow the [strict profile](#strict-profile-for-new-code).
 
-The same command discovers `read-receipts.test.mjs` for opt-in lifecycle/2.1.
+For Claude denial hooks, run `npm run test:events:built` and
+`node --test --test-concurrency=2 apps/runtime/dist/tests/{core-claude-denial,hook,core-session-logic,core-session-retention}.test.js`
+after the build and typecheck. The event and runtime CI suites discover the
+source list, denial, late delivery, restart, retention and loopback session checks.
+
+`test:events:built` discovers `read-receipts.test.mjs` for opt-in lifecycle/2.1.
 It checks Codex and Claude identity preservation, closed receipt metadata,
 source qualification, generation/turn/notice binding, immutable decisions and
 unchanged default registration. Run `npm run test:sdk:built` after the shared
