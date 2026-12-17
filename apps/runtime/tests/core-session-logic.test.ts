@@ -1234,13 +1234,60 @@ for (const identity of [claude, codexCli]) {
     assert.deepEqual(s.record(ID).turn, parent.turn);
     assert.deepEqual(s.record(ID).relationships.children, {working: 0, unconfirmed: 0});
     const revision = s.record('child').revision;
+    const stopAtMs = s.now();
     s.advance(61_000);
-    assert.equal(await s.child('child', ID, ended), 'duplicate');
+    assert.equal(await s.child('child', ID, ended, {atMs: stopAtMs}), 'duplicate');
     assert.equal(s.record('child').revision, revision);
     assert.equal(s.world.since(from).some(item => item.type === 'org.bunny.turn.ended'), false);
     await s.world.crashAndRestart();
     assert.deepEqual(s.record(ID).relationships.children, {working: 0, unconfirmed: 0});
     assert.equal(s.record('child').work.state, 'idle');
+  });
+
+  it(`${provider} keeps the latest stop across restart without a second public change`, async context => {
+    const s = await Sessions.open(context, identity);
+    await s.observe(ID, started, unknownParent);
+    s.advance(2);
+    await s.child('child', ID, {kind: 'session-started'});
+    s.advance(1);
+    await s.child('child', ID, ended);
+    const firstStop = s.record('child');
+    const from = s.world.published.length;
+    s.advance(2);
+    await s.child('child', ID, ended);
+    assert.deepEqual(s.record('child'), firstStop);
+    assert.deepEqual(s.world.since(from), []);
+    await s.world.crashAndRestart();
+    for (const atMs of [s.now() - 1, s.now()]) {
+      await s.child('child', ID, {kind: 'session-started'}, {atMs});
+      assert.deepEqual(s.record('child'), firstStop);
+      assert.deepEqual(s.record(ID).relationships.children, {working: 0, unconfirmed: 0});
+    }
+    s.advance(1);
+    await s.child('child', ID, {kind: 'session-started'});
+    assert.deepEqual(s.record(ID).relationships.children, {working: 1, unconfirmed: 0});
+  });
+
+  it(`${provider} retirement of an idle child still fences an older start`, async context => {
+    const s = await Sessions.open(context, identity);
+    await s.observe(ID, started, unknownParent);
+    await s.child('child', ID, {kind: 'session-started'});
+    s.advance(2);
+    const stop = s.now();
+    await s.child('child', ID, ended);
+    await fillRoots(s);
+    assert.equal(await s.observe('new-root', {kind: 'session-started'}), 'applied');
+    assert.equal(s.ids().includes('child'), false);
+    await s.observe('new-root', {kind: 'runtime-ended'});
+    await s.world.crashAndRestart();
+    for (const atMs of [stop - 1, stop]) {
+      assert.equal(await s.child('child', ID, {kind: 'session-started'}, {atMs}), 'stale');
+      assert.equal(s.ids().includes('child'), false);
+    }
+    assert.deepEqual(s.record(ID).relationships.children, {working: 0, unconfirmed: 0});
+    s.advance(1);
+    assert.equal(await s.child('child', ID, {kind: 'session-started'}), 'applied');
+    assert.deepEqual(s.record(ID).relationships.children, {working: 1, unconfirmed: 0});
   });
 
   it(`${provider} child handles stop before start, an absent parent, and resumption without inventing a turn`, async context => {

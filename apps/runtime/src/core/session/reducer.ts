@@ -270,7 +270,13 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
         session.watermarks.some(item => item.dimension === 'activity')) return {outcome: 'stale', fresh: false};
     if (prior !== undefined) {
       if (at < prior || at === prior && !stopped) return {outcome: 'stale', fresh: false};
-      if (stopped && session.activity === 'idle') return {outcome: 'duplicate', fresh: false};
+      if (stopped && previous?.activity === 'idle') {
+        if (at === prior) return {outcome: 'duplicate', fresh: false};
+        // A stop can overtake a resumed start. Advance only the private child time, leaving the public
+        // record, its revision and its expiry unchanged. The store writes this in the same transaction.
+        remember();
+        return {session: {...previous, childWorkAtMs: at, seen: session.seen}, outcome: 'applied', fresh: false};
+      }
     }
     session.childWorkAtMs = at;
     session.activity = stopped ? 'idle' : 'active';

@@ -98,6 +98,8 @@ export type StoredSession = {
 
 /** What the core keeps of a retired session for a day, so its delayed events cannot bring it back. */
 export type RetirementGuard = {
+  /** A late child start must not restore displaced work. */
+  childWorkAtMs?: number;
   id: string; identity: Identity; atMs: number; turns: string[]; keys: string[]; ordering: {epoch: string; sequence: number}[];
 };
 

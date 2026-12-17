@@ -181,7 +181,8 @@ is the reference):
 | `turn-started` | activity `active`; see turn selection below | none of its own; see turn selection below |
 | `question-continuing`, `attention-input`, `attention-approval` | the attention item added on the observation's turn | `attention-raised`, whose `attention.turn` is the observation's turn |
 | `attention-resolved` | A known ID on a known turn resolves the matching item. Codex preserves unidentified approvals. If multiple kinds match that Codex ID on the same turn, attention becomes ambiguous and all remain. Other providers also clear that turn's unidentified approvals. A missing ID or turn marks attention ambiguous and clears nothing. | `attention-cleared` with cause `resolved` for each removed item |
-| `turn-ended` | activity `idle`, a notice retained, and the turn's approvals without a request ID removed | `turn-ended`; `attention-cleared` with cause `turn-ended` for each removed approval |
+| `turn-ended` from an unordered Claude or Codex subagent stop with a consistent known parent, no child turn and no result (#1952) | The child becomes idle. Existing attention and notices stay intact. A later stop can advance the private child work time without a public change. | none |
+| Other `turn-ended` | activity `idle`, a notice retained, and the turn's approvals without a request ID removed | `turn-ended`; `attention-cleared` with cause `turn-ended` for each removed approval |
 | `runtime-ended` | the record and its known descendants removed | `session-ended`, then one removal per record, reason `retired` |
 | `read-observed`, `evidence-unavailable` | updated | none |
 

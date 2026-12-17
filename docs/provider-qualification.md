@@ -106,7 +106,7 @@ An unordered Interrupt of running work can leave the work unknown. The core stil
 
 Claude and Codex report a subagent's start and stop with the parent and child IDs. When the child has no turn of its own, SubagentStop leaves it idle. The parent loses the working child from its count and gains no unconfirmed child. Pixoo drops the subagent marker if that was the only child. The dashboard adds no unread reply. Repeated stops leave the count unchanged. Neither the child's nor the parent's requests are answered by a child stop.
 
-For these unordered hooks, the core compares observation times within the same child. It uses an earlier occurrence time when supplied. A stop wins a tie. A later start can report resumed work. The core cannot recover the original order if the provider runs the hooks out of order or the host clock changes. Conflicting parent IDs prevent attribution to either parent.
+For these unordered hooks, the core compares observation times within the same child. It uses an earlier occurrence time when supplied. A stop wins a tie. A later start can report resumed work. The core cannot recover the original order if the provider runs the hooks out of order or the host clock changes. Conflicting parent IDs prevent attribution to either parent. An independent report of lost activity can still make the child count uncertain. If the core makes room by retiring an idle child, its existing bounded retirement guard keeps the last child work time. While that guard remains, an earlier start cannot restore the retired work.
 
 ## Performance handoff
 
