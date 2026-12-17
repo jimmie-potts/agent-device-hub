@@ -2,7 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type {Camera, VisualWork} from '@jimmie-potts/event-contracts/v2/visual';
 import {LocalVideo, type CameraPort} from '../src/vision/local.js';
-import {clockMargin} from '../src/vision/helper.js';
+import {SdkError} from '@jimmie-potts/sdk';
+import {errorBody} from '@jimmie-potts/event-contracts/v2/errors';
+import {VideoHelper, clockMargin} from '../src/vision/helper.js';
 
 const request = (camera: Camera): VisualWork => ({camera, requestId: 'unique', eventId: 'test', generation: 1, viewRevision: 2,
   zoneRevision: 3, zoneId: 'example', purpose: 'posture', candidates: ['candidate'], startedAtMs: 100, deadlineAtMs: 5100});
@@ -65,8 +67,8 @@ void test('local cancellation, occlusion, wrong purpose, late and failed samplin
   for (const reason of ['late', 'stale', 'failure', 'purpose', 'revoked', 'hidden', 'aborted', 'unknown-release']) {
     const {port, input, advance, calls, control, policy} = setup('pc');
     const original = port.openVideo.bind(port);
-    port.openVideo = async (signal, purpose) => {
-      const session = await original(signal, purpose);
+    port.openVideo = async (...args) => {
+      const session = await original(...args);
       const read = session.sample.bind(session);
       session.sample = async abort => {
         if (reason === 'failure') throw new Error('raw payload');
@@ -123,8 +125,8 @@ void test('a stalled local sample is interrupted and a stuck release quarantines
 void test('a malformed native answer cannot smuggle text or binary output into a structured hint', async () => {
   const {port, input, control} = setup('pc');
   const original = port.openVideo.bind(port);
-  port.openVideo = async (signal, purpose) => {
-    const session = await original(signal, purpose);
+  port.openVideo = async (...args) => {
+    const session = await original(...args);
     session.sample = () => Promise.resolve({sampledAtMs: 300, hint: {purpose: 'posture', posture: 'private-value' as 'standing'}});
     return session;
   };
@@ -140,4 +142,32 @@ void test('registration qualifies bounded skew only with continuous local clocks
   assert.equal(clockMargin(sent, {...received, wall: 1120}, 1020), undefined);
   assert.equal(clockMargin(sent, {...received, monotonic: 9}, 1020), undefined);
   assert.equal(clockMargin(sent, received, NaN), undefined);
+});
+
+void test('registration preserves the registry outcome and correlation without external detail', async () => {
+  for (const code of ['unauthenticated', 'forbidden', 'invalid-state', 'uncertain-result'] as const) {
+    const ids = {requestId: 'register-1', traceId: 'a'.repeat(32)};
+    const error = errorBody(code, {...ids, detail: 'private identity'});
+    const {port} = setup('pc');
+    const helper = new VideoHelper({camera: 'pc', viewRevision: 2, port, participant: {
+      close: async () => {},
+      openEndpoint: () => {
+        if (code === 'unauthenticated' || code === 'forbidden') return Promise.reject(new SdkError(error));
+        return Promise.resolve({id: 'one', close: async () => {}, publish: () => {throw new Error();},
+          request: () => Promise.resolve({status: code === 'uncertain-result' ? 'uncertain' as const : 'rejected' as const,
+            requestId: ids.requestId, error})});
+      },
+    }});
+    await assert.rejects(helper.start(), (value: SdkError) => {
+      assert.deepEqual(value.body, errorBody(code, ids));
+      return true;
+    });
+    await helper.closed;
+  }
+});
+
+void test('a failed open without a session cannot prove release', async () => {
+  const {port, input, control} = setup('pc');
+  port.openVideo = () => Promise.reject(new Error('unconfirmed handle'));
+  assert.equal((await input.capture(request('pc'), control.signal)).release, 'uncertain');
 });

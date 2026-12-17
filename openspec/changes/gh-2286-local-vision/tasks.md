@@ -7,7 +7,7 @@
 
 - [x] 2.1 Test single and overlapping views, deadlines, cooldown, competing tracks, cleanup uncertainty and interrupted observations with a synthetic clock.
 - [x] 2.2 Bind the event owner and both consumers to current purpose, zone, generation, rights and timing. Prove unknown, conflicting and stale results grant no identity or confirmed activity.
-- [ ] 2.3 Exercise the video-only host helpers independently with synthetic buffers. Check startup, unavailable sources, cancellation, release and bounded diagnostics.
+- [x] 2.3 Exercise the video-only host helpers independently with synthetic buffers. Check startup, unavailable sources, cancellation, release and bounded diagnostics.
 
 ## 3. Verify integration
 

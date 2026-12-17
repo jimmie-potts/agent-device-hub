@@ -21,7 +21,7 @@ for (const host of ['mac', 'windows']) {
     const policy = edgePermissions(principalOf(credential));
     assert.deepEqual(policy.calls, []); assert.deepEqual(policy.publishes, []); assert.deepEqual(policy.keys, []);
     assert.deepEqual(policy.endpoint, {requiredInterrupt: 'visual-interrupt', respond: ['visual-work', 'visual-interrupt'],
-      request: ['visual-endpoint'], publish: ['visual-result']});
+      request: ['visual-endpoint', 'visual-result'], publish: []});
     assert.throws(() => parse(source));
     assert.throws(() => parse(source, role, ['read']));
     assert.throws(() => parse(source, 'reachy-mac'));
@@ -65,15 +65,26 @@ it('a connection-bound visual helper accepts one private observation, refuses an
   const sampledAtMs = Date.now();
   const data = {requestId, camera, eventId, generation, candidates, purpose, viewRevision, zoneId, zoneRevision,
     sampledAtMs, expiresAtMs: sampledAtMs + 1800, uncertaintyMs: 0, visibility: 'clear', release: 'confirmed', posture: 'standing'};
-  const deliver = (sample: object) => endpoint.publish('visual-result', {kind: 'occurrence', type: 'org.bunny.visual.result.observed',
+  const publish = (sample: object) => endpoint.publish('visual-result', {kind: 'occurrence', type: 'org.bunny.visual.result.observed',
     dataschema: schema('result'), data: sample}, {parent: command});
-  await assert.rejects(deliver({...data, camera: 'reachy'}));
-  await assert.rejects(deliver({...data, frame: 'synthetic-forbidden-field'}));
-  const first = await deliver(data);
-  assert.equal(first.traceparent.split('-')[1], command.traceparent.split('-')[1]);
+  const deliver = (sample: object) => endpoint.request('visual-result', {type: 'org.bunny.visual.result.requested',
+    dataschema: schema('result'), data: {workRequestId: requestId, ...sample}}, {timeoutMs: 1500, parent: command});
+  const report: Partial<typeof data> = {...data};
+  delete report.requestId;
+  await assert.rejects(publish(data));
+  assert.equal((await deliver({...report, camera: 'reachy'})).status, 'rejected');
+  assert.equal((await deliver({...report, frame: 'synthetic-forbidden-field'})).status, 'rejected');
+  for (const change of [{zoneId: 'other'}, {candidates: ['other']}, {generation: 6}, {workRequestId: 'other'},
+    {eventId: 'other'}, {sampledAtMs: sampledAtMs - 10000, expiresAtMs: sampledAtMs - 9000}]) {
+    assert.equal((await deliver({...report, ...change})).status, 'rejected');
+  }
+  const first = await deliver(report);
+  assert.equal(first.status, 'accepted');
+  assert.equal(first.reply.traceparent.split('-')[1], command.traceparent.split('-')[1]);
   const evidence = await pending;
   assert.equal(evidence?.activity()?.hint, 'standing');
-  await deliver(data);
+  assert.equal((await deliver(report)).status, 'rejected');
+  await assert.rejects(publish(data));
   assert.equal(calls.length, 1);
   const second = companions.observeVisual({...input, atMs: Date.now(), eventId: 'cancel-this',
     current: () => ({...input.current(), candidates: ['other-track']})});
@@ -81,19 +92,30 @@ it('a connection-bound visual helper accepts one private observation, refuses an
   control.abort();
   assert.equal(await second, undefined);
   await waitFor(() => cancellations.includes('cancel-this'));
+  const cancelled = calls[1]?.data;
+  assert.ok(cancelled);
+  assert.equal((await deliver({...report, eventId: cancelled.eventId, workRequestId: cancelled.requestId,
+    candidates: cancelled.candidates})).status, 'rejected');
   assert.equal(evidence?.activity(), undefined);
   await endpoint.close();
   assert.doesNotMatch(JSON.stringify(logs), /synthetic-track|private-trigger|private-plan|private-floor/);
 });
 
-for (const camera of ['pc', 'reachy'] as const) {
-  it(camera + ' binds the actual helper for one event and retires its work on connection loss without replay', async t => {
+for (const mode of ['connection loss', 'owner failure', 'interrupt with positive clock skew'] as const) {
+  const camera: 'reachy' | 'pc' = mode === 'owner failure' ? 'reachy' : 'pc';
+  const skew = mode === 'interrupt with positive clock skew' ? 600 : 0;
+  it(camera + ' retires the actual helper work on ' + mode, async t => {
     const token = 'synthetic-visual-token-only', source = VISUAL_SOURCES[camera];
     const files = await edgeConfig(t, [], {modules: {companions: {}}, launcher: false,
       credentials: JSON.stringify({schema: CREDENTIALS_SCHEMA, credentials: [{id: 'camera', source,
         role: camera === 'pc' ? 'visual-windows' : 'visual-mac', digest: tokenDigest(token), scopes: []}]})});
     const companions = createCompanionsModule();
-    const {runtime, logs} = await run(t, {modules: [createCoreModule(), companions], configFile: files.config, edge: {schemas: {}}});
+    let failOwner!: () => void;
+    const module = {...companions, start: async (context: Parameters<typeof companions.start>[0]) => {
+      failOwner = () => {context.scheduler.after(0, () => {throw new Error('synthetic module failure');});};
+      await companions.start(context);
+    }};
+    const {runtime, logs} = await run(t, {modules: [createCoreModule(), module], configFile: files.config, edge: {schemas: {}}});
     let opens = 0, closes = 0, held = false;
     const port: CameraPort = {
       permitted: work => work.camera === camera && work.zoneId === 'work' && work.zoneRevision === 4,
@@ -103,14 +125,16 @@ for (const camera of ['pc', 'reachy'] as const) {
         return Promise.resolve({valid: () => Promise.resolve(true),
           sample: signal => {
             if (held) return new Promise(resolve => signal.addEventListener('abort', () => resolve(undefined), {once: true}));
-            return Promise.resolve({sampledAtMs: Date.now(), hint: {purpose: 'posture', posture: 'sitting'}});
+            return Promise.resolve({sampledAtMs: Date.now() + skew, hint: {purpose: 'posture', posture: 'sitting'}});
           },
           close: () => {closes++; return Promise.resolve(true);}});
       },
     };
     const start = async () => {
-      const participant = await connectRemote({url: runtime.url, source, token});
-      const helper = new VideoHelper({camera, viewRevision: 3, participant, port});
+      const now = () => Date.now() + skew;
+      const participant = await connectRemote({url: runtime.url, source, token, now});
+      const helper = new VideoHelper({camera, viewRevision: 3, participant, port,
+        clock: () => ({wall: now(), monotonic: performance.now()})});
       t.after(() => helper.stop());
       await helper.start();
       return {participant, helper};
@@ -120,6 +144,7 @@ for (const camera of ['pc', 'reachy'] as const) {
       purpose: 'posture' as const, reason: 'ambiguous' as const,
       current: () => ({planId: 'plan', floorId: 'floor', zoneId: 'work', zoneRevision: 4, generation: 4,
         candidates: ['synthetic-track-' + eventId], views: [{camera, revision: 3, purposes: ['posture' as const]}]})});
+    await assert.rejects(start(), (error: Error) => error.message === 'invalid-state');
     const first = make('first');
     await waitFor(() => Date.now() - first.atMs > 250);
     const observed = await companions.observeVisual(first);
@@ -128,13 +153,26 @@ for (const camera of ['pc', 'reachy'] as const) {
     await companions.observeVisual(first);
     assert.equal(opens, 1);
     held = true;
-    const second = make('second'), pending = companions.observeVisual(second);
+    const cancel = new AbortController();
+    const second = {...make('second'), signal: cancel.signal}, pending = companions.observeVisual(second);
     await waitFor(() => opens === 2);
-    await participant.close();
+    if (skew !== 0) {
+      cancel.abort();
+      assert.equal(await pending, undefined);
+      await waitFor(() => closes === 2, 1750, 'interrupt under qualified positive clock skew');
+      return;
+    }
+    if (camera === 'pc') await participant.close();
+    else failOwner();
     assert.equal(await pending, undefined);
+    await waitFor(() => closes === 2, 1750, 'the camera to close before its capture deadline');
     await helper.closed;
     assert.equal(closes, 2);
     assert.equal(observed?.activity(), undefined);
+    if (camera === 'reachy') {
+      assert.match(JSON.stringify(logs), /runtime.module.failed/);
+      return;
+    }
     assert.equal(companions.visualCounts()?.uncertain, 1);
     const next = await start();
     assert.equal(await companions.observeVisual(second), undefined);

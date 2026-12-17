@@ -20,6 +20,7 @@ import {readEdgeCredentials} from './credentials.js';
 import {Gateway, readableFamilies} from './gateway/gateway.js';
 import {GatewayRefusals, methodOf} from './gateway/refusals.js';
 import {PRIVATE_PROXY_HEADER, WIFI_PROXY_HEADER, privateProxyOrigin, wifiProxyOrigin} from './gateway/wifi-proxy.js';
+import {VISUAL_SOURCES} from '@jimmie-potts/event-contracts/v2/visual';
 import {ModuleHost, type ModuleHealth} from './host.js';
 import {INSTANCE_ID, LogWriter, errorFields, stderrSink, type LogLevel, type LogRecord, type LogSink, type Redactions} from './log.js';
 import {RUNTIME_SCOPE, runtimeResource, type Environment} from './record.js';
@@ -375,6 +376,10 @@ export async function startRuntime(options: RuntimeOptions): Promise<Runtime> {
       ...(edgeOptions.dashboard === undefined ? {} : {dashboard: edgeOptions.dashboard}),
       ...(tracing === undefined ? {} : {trace: tracing.recorder(RUNTIME_SCOPE)}),
     });
+    // Failed modules lose their participant before stop. Revoke camera streams while the rest of the gateway stays live.
+    host.moduleLifetime('companions')?.addEventListener('abort', () => {
+      for (const source of Object.values(VISUAL_SOURCES)) gateway.edge.disconnect(source);
+    }, {once: true});
     try {
       await gateway.start(url, [`${HOST}:${bound}`, `localhost:${bound}`]);
     } catch (error) {

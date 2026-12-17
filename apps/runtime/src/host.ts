@@ -353,6 +353,11 @@ export class ModuleHost {
     this.#lease = undefined;
   }
 
+  /** Ends before participants close, including on a single module's failure while the gateway stays up. */
+  moduleLifetime(name: string): AbortSignal | undefined {
+    return this.#slots.find(slot => slot.name === name && slot.state === 'running')?.controller.signal;
+  }
+
   /** Every hosted module, in list order, as the gateway serves its pages, tools and settings (Hub #835). */
   modules(): HostedModule[] {
     return this.#slots.map(slot => ({

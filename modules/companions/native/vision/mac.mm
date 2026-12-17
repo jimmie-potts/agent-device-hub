@@ -1,6 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Vision/Vision.h>
-#include "observation.hpp"
+#include "lease.hpp"
 
 using namespace observation;
 
@@ -15,25 +15,32 @@ static bool available(AVCaptureDevice *device) {
     [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] == AVAuthorizationStatusAuthorized;
 }
 
-static std::string_view analyze(CVPixelBufferRef pixels, Purpose purpose) {
+static std::string_view analyze(CVPixelBufferRef pixels, Purpose purpose, observation::Region zone) {
   VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:pixels options:@{}];
   if (purpose != Purpose::posture) {
     VNDetectFaceRectanglesRequest *faces = [VNDetectFaceRectanglesRequest new];
     if (![handler performRequests:@[faces] error:nullptr]) return {};
-    return faceEvidence(purpose, static_cast<unsigned>(faces.results.count));
+    const auto count = static_cast<unsigned>(faces.results.count);
+    observation::Region box{};
+    if (count == 1) {
+      const auto rect = faces.results.firstObject.boundingBox;
+      box = {CGRectGetMinX(rect), 1 - CGRectGetMaxY(rect), CGRectGetMaxX(rect), 1 - CGRectGetMinY(rect)};
+    }
+    return faceEvidence(purpose, count, zone, box);
   }
   VNDetectHumanBodyPoseRequest *pose = [VNDetectHumanBodyPoseRequest new];
   if (![handler performRequests:@[pose] error:nullptr] || pose.results.count == 0) return {};
   if (pose.results.count > 1) return "ambiguous";
   VNHumanBodyPoseObservation *body = pose.results.firstObject;
-  auto joint = [body](VNHumanBodyPoseObservationJointName name) -> Point {
+  auto joint = [body](VNHumanBodyPoseObservationJointName name) -> observation::Point {
     VNRecognizedPoint *p = [body recognizedPointForJointName:name error:nullptr];
-    return p ? Point{p.x, p.y, p.confidence} : Point{};
+    return p ? observation::Point{p.x, p.y, p.confidence} : observation::Point{};
   };
-  const auto left = posture(joint(VNHumanBodyPoseObservationJointNameLeftHip),
+  const auto left = posture(zone, joint(VNHumanBodyPoseObservationJointNameLeftHip),
     joint(VNHumanBodyPoseObservationJointNameLeftKnee), joint(VNHumanBodyPoseObservationJointNameLeftAnkle));
-  const auto right = posture(joint(VNHumanBodyPoseObservationJointNameRightHip),
+  const auto right = posture(zone, joint(VNHumanBodyPoseObservationJointNameRightHip),
     joint(VNHumanBodyPoseObservationJointNameRightKnee), joint(VNHumanBodyPoseObservationJointNameRightAnkle));
+  if (left == "ambiguous" || right == "ambiguous") return "ambiguous";
   return left == right ? left : std::string_view{};
 }
 
@@ -44,6 +51,8 @@ static std::string_view analyze(CVPixelBufferRef pixels, Purpose purpose) {
   dispatch_semaphore_t ready;
   std::optional<OneFrame> frame;
   Purpose purpose;
+  observation::Region zone;
+  const Lease *lease;
   bool attempted;
   int64_t at;
   std::string_view hint;
@@ -59,22 +68,23 @@ static std::string_view analyze(CVPixelBufferRef pixels, Purpose purpose) {
   @autoreleasepool {
     const auto time = frame->take(hostMs(CMSampleBufferGetPresentationTimeStamp(buffer)), nowMs());
     auto pixels = CMSampleBufferGetImageBuffer(buffer);
-    if (time && pixels && available(selected) && CMSampleBufferDataIsReady(buffer)) {
+    if (lease->live() && time && pixels && available(selected) && CMSampleBufferDataIsReady(buffer)) {
       at = *time;
-      hint = analyze(pixels, purpose);
+      hint = analyze(pixels, purpose, zone);
     }
   }
   dispatch_semaphore_signal(ready);
 }
 @end
 
-static int observe(const Selection &request) {
+static int observe(const Selection &request, const Lease &lease) {
   if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] != AVAuthorizationStatusAuthorized) return 2;
   NSString *uid = [NSString stringWithUTF8String:request.device.c_str()];
   if (!uid) return 2;
   AVCaptureDevice *device = [AVCaptureDevice deviceWithUniqueID:uid];
   if (!available(device) || ![device.uniqueID isEqualToString:uid]) return 2;
   if (request.purpose == Purpose::check) return 0;
+  if (!lease.live()) return 3;
   AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:nullptr];
   AVCaptureSession *session = [AVCaptureSession new];
   if (!input || ![session canAddInput:input]) return 2;
@@ -86,11 +96,14 @@ static int observe(const Selection &request) {
   VideoSink *sink = [VideoSink new];
   sink->selected = device;
   sink->purpose = request.purpose;
+  sink->zone = request.region;
+  sink->lease = &lease;
   sink->ready = dispatch_semaphore_create(0);
   auto queue = dispatch_queue_create("local.bunny.visual.sample", DISPATCH_QUEUE_SERIAL);
   if (!available(device)) return 2;
   sink->frame.emplace(nowMs(), wallMs());
   [output setSampleBufferDelegate:sink queue:queue];
+  if (!lease.live()) return 3;
   [session startRunning];
   const bool received = dispatch_semaphore_wait(sink->ready, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0;
   [output setSampleBufferDelegate:nil queue:nullptr];
@@ -98,7 +111,7 @@ static int observe(const Selection &request) {
   dispatch_sync(queue, ^{});
   [session removeOutput:output];
   [session removeInput:input];
-  if (session.running) return 3;
+  if (session.running || !lease.live()) return 3;
   if (!received || sink->hint.empty() || !available(device)) return 2;
   if (sink->hint == "ambiguous") return 4;
   std::cout << sink->at << " " << sink->hint << "\n";
@@ -110,7 +123,9 @@ int main(int argc, char **argv) {
     if (argc != 2) return 2;
     auto request = selection(argv[1], std::cin, false);
     if (!request) return 2;
-    @try {return observe(*request);}
+    const Lease lease(request->deadline);
+    if (!lease.live()) return 3;
+    @try {return observe(*request, lease);}
     @catch (...) {return 3;}
   }
 }

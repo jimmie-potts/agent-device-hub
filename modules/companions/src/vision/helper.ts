@@ -1,5 +1,5 @@
 import {coreValidator} from '@jimmie-potts/event-contracts/v2/families';
-import {errorBody} from '@jimmie-potts/event-contracts/v2/errors';
+import {errorBody, isErrorCode} from '@jimmie-potts/event-contracts/v2/errors';
 import {VISUAL_OWNER, VISUAL_SOURCES, type Camera, type VisualInterrupt, type VisualWork} from '@jimmie-potts/event-contracts/v2/visual';
 import {connectRemote, SdkError, type Command, type RemoteEndpoint, type RemoteParticipant, type Reply} from '@jimmie-potts/sdk';
 import {LocalVideo, type CameraPort} from './local.js';
@@ -17,6 +17,17 @@ type Attempt = {eventId: string; controller: AbortController; released: Promise<
 const wallClock = (): Reading => ({wall: Date.now(), monotonic: performance.now()});
 const schema = (family: string) => 'https://bunny.invalid/events/visual-' + family + '/2.0';
 const driftMs = 25;
+
+function publicFailure(error: unknown): SdkError {
+  if (error instanceof SdkError) {
+    const {code, requestId, traceId} = error.body.error;
+    if (isErrorCode(code)) return new SdkError(errorBody(code, {
+      ...(requestId !== undefined && /^[A-Za-z0-9_.-]{1,128}$/.test(requestId) ? {requestId} : {}),
+      ...(traceId !== undefined && /^[0-9a-f]{32}$/.test(traceId) ? {traceId} : {}),
+    }));
+  }
+  return new SdkError(errorBody('unavailable'));
+}
 
 function stable(first: Reading, next: Reading): boolean {
   const elapsed = next.monotonic - first.monotonic;
@@ -61,7 +72,8 @@ export class VideoHelper {
       const answer = await endpoint.request('visual-endpoint', {type: 'org.bunny.visual.endpoint.requested',
         dataschema: schema('endpoint'), data: {action: 'enable', camera, viewRevision}}, {timeoutMs: 1500});
       const received = this.#read();
-      if (this.#stopping || answer.status !== 'accepted' || answer.reply.source !== VISUAL_OWNER) throw new Error();
+      if (answer.status !== 'accepted') throw new SdkError({error: {...answer.error.error, requestId: answer.requestId}});
+      if (this.#stopping || answer.reply.source !== VISUAL_OWNER) throw new Error();
       const margin = clockMargin(sent, received, Date.parse(answer.reply.time));
       if (margin === undefined) throw new Error();
       let previous = received, valid = true;
@@ -71,9 +83,9 @@ export class VideoHelper {
         previous = now;
         return valid ? now.wall : Number.NaN;
       }}, margin);
-    } catch {
+    } catch (error) {
       await this.stop();
-      throw new SdkError(errorBody('unavailable'));
+      throw publicFailure(error);
     }
   }
   #handle(command: Command<VisualWork | VisualInterrupt>, interrupt: boolean): Reply {
@@ -96,8 +108,12 @@ export class VideoHelper {
     this.#active = attempt;
     void result.then(async observation => {
       if (this.#stopping || controller.signal.aborted) return;
-      await endpoint.publish('visual-result', {kind: 'occurrence', type: 'org.bunny.visual.result.observed',
-        dataschema: schema('result'), data: observation}, {parent: command});
+      const {requestId: workRequestId, ...fields} = observation;
+      const timeoutMs = data.deadlineAtMs - this.#read().wall;
+      if (timeoutMs <= 0) return;
+      const answer = await endpoint.request('visual-result', {type: 'org.bunny.visual.result.requested',
+        dataschema: schema('result'), data: {...fields, workRequestId}}, {timeoutMs, parent: command});
+      if (answer.status !== 'accepted' || answer.reply.source !== VISUAL_OWNER) await this.stop();
     }).catch(() => this.stop()).finally(() => {if (this.#active === attempt) this.#active = undefined;});
     return {status: 'accepted'};
   }
@@ -145,8 +161,8 @@ export async function startSelectedVideo(options: HostOptions): Promise<VideoHel
     if (lifetime.aborted || !enabled()) {await helper.stop(); throw new Error();}
     await helper.start();
     return helper;
-  } catch {
+  } catch (error) {
     lost.abort();
-    throw new SdkError(errorBody('unavailable'));
+    throw publicFailure(error);
   }
 }

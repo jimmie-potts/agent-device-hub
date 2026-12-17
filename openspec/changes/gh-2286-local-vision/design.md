@@ -37,9 +37,13 @@ separate. No camera is enabled by installation or startup.
   already-granted authority. Never choose another input. Abort on loss
   of track, permission, view, time, connection or owner. Release handles
   and transient buffers. Quarantine a source if release is uncertain.
+  Limit detections to the selected non-overlapping image region. Monitor
+  the live input pipe and deadline in each child even during blocking
+  native calls. End both camera connections if the owner fails.
 - A successful SDK reply means only that work was admitted. Correlate
   the eventual observation using its envelope, connection, event and
-  request IDs. Use existing errors, safe counts and parent traces. A
+  request IDs. Submit it as an owner-addressed command so duplicates,
+  stale results and unsolicited reports cannot enter a reader stream. Use existing errors, safe counts and parent traces. A
   transient association grants no durable profile or conversational
   authority. Restart discards outstanding work and evidence.
 

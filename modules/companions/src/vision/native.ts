@@ -1,12 +1,13 @@
 import {spawn} from 'node:child_process';
 import {isAbsolute} from 'node:path';
 import type {Readable, Writable} from 'node:stream';
-import type {Camera, VisualHint, VisualPurpose} from '@jimmie-potts/event-contracts/v2/visual';
+import type {Camera, VisualHint, VisualPurpose, VisualWork} from '@jimmie-potts/event-contracts/v2/visual';
 import type {CameraPort, LocalSample} from './local.js';
 
+type Region = {left: number; top: number; right: number; bottom: number};
 export type SelectedView = {
   camera: Camera; deviceId: string; groupId?: string; viewRevision: number; zoneRevision: number;
-  zones: {zoneId: string; purposes: VisualPurpose[]}[];
+  zones: {zoneId: string; region: Region; purposes: VisualPurpose[]}[];
 };
 type Mode = 'check' | VisualPurpose;
 export type Launch = (mode: Mode) => {
@@ -40,6 +41,7 @@ function run(launch: Launch, mode: Mode, selection: string, signal: AbortSignal)
   const settle = (value: Outcome) => {
     if (closed) return;
     closed = true;
+    child.stdin.destroy();
     signal.removeEventListener('abort', cancel);
     finish(value);
   };
@@ -67,9 +69,16 @@ function run(launch: Launch, mode: Mode, selection: string, signal: AbortSignal)
     data += bytes.toString('latin1');
   });
   signal.addEventListener('abort', cancel, {once: true});
-  child.stdin.end(selection);
+  // EOF withdraws authority. Leave the pipe open until process exit.
+  try {child.stdin.write(selection);} catch {cancel();}
   return {ended, cancel};
 }
+
+const validRegion = ({left, top, right, bottom}: Region) =>
+  [left, top, right, bottom].every(Number.isFinite) && 0 <= left && left < right && right <= 1 &&
+  0 <= top && top < bottom && bottom <= 1;
+const overlaps = (a: Region, b: Region) =>
+  a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
 const validId = (value: string) => value.trim().length > 0 && Buffer.byteLength(value) <= 2048 && !/[\r\n\0]/.test(value);
 
@@ -79,21 +88,28 @@ export function selectedVideo(selected: SelectedView, permitted: () => boolean, 
   if ((camera !== 'pc' && camera !== 'reachy') || !validId(deviceId) || (camera === 'pc' ? groupId === undefined || !validId(groupId) : groupId !== undefined) ||
     !Number.isSafeInteger(viewRevision) || viewRevision < 0 || !Number.isSafeInteger(zoneRevision) || zoneRevision < 0 ||
     zones.length === 0 || zones.length > 32 || new Set(zones.map(zone => zone.zoneId)).size !== zones.length ||
-    zones.some(zone => !/^[a-z0-9-]{1,128}$/.test(zone.zoneId) || zone.purposes.length === 0 ||
+    zones.some((zone, index) => !validRegion(zone.region) || zones.slice(0, index).some(other => overlaps(other.region, zone.region)) ||
+      !/^[a-z0-9-]{1,128}$/.test(zone.zoneId) || zone.purposes.length === 0 ||
       zone.purposes.some(purpose => !['identity', 'posture', 'kitchen'].includes(purpose)))) throw new Error('invalid selection');
-  const input = deviceId + '\n' + (groupId === undefined ? '' : groupId + '\n');
+  const devices = deviceId + '\n' + (groupId === undefined ? '' : groupId + '\n');
+  const input = (work: VisualWork, stopAtMs: number) => {
+    const zone = zones.find(item => item.zoneId === work.zoneId && item.purposes.includes(work.purpose));
+    if (!zone || !Number.isSafeInteger(stopAtMs) || stopAtMs > work.deadlineAtMs) throw new Error('invalid selection');
+    const {left, top, right, bottom} = zone.region;
+    return devices + [stopAtMs, left, top, right, bottom].join(' ') + '\n';
+  };
   return {
     permitted: work => permitted() && work.camera === camera && work.viewRevision === viewRevision &&
       work.zoneRevision === zoneRevision && zones.some(zone => zone.zoneId === work.zoneId && zone.purposes.includes(work.purpose)),
-    idle: async signal => permitted() && (await run(launch, 'check', input, signal).ended).ok,
-    openVideo: (signal, purpose) => {
+    idle: async (signal, work, stopAtMs) => permitted() && (await run(launch, 'check', input(work, stopAtMs), signal).ended).ok,
+    openVideo: (signal, work, stopAtMs) => {
       let active: Run | undefined, closed = false;
       const valid = () => !closed && !signal.aborted && permitted();
       return Promise.resolve({
         valid: () => Promise.resolve(valid()),
         sample: async stop => {
           if (!valid() || active) return;
-          active = run(launch, purpose, input, AbortSignal.any([stop, signal]));
+          active = run(launch, work.purpose, input(work, stopAtMs), AbortSignal.any([stop, signal]));
           const result = await active.ended;
           if (!result.ok) throw new Error('unavailable');
           return result.sample;

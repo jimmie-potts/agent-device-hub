@@ -15,7 +15,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <memory>
-#include "observation.hpp"
+#include "lease.hpp"
 
 using namespace observation;
 using namespace winrt;
@@ -59,20 +59,28 @@ struct Activity : implements<Activity, IMFSensorActivitiesReportCallback> {
   }
 };
 
-static std::string_view analyze(SoftwareBitmap const &bitmap, Purpose purpose) {
+static std::string_view analyze(SoftwareBitmap const &bitmap, Purpose purpose, observation::Region zone) {
   if (!bitmap || !FaceDetector::IsSupported()) return {};
   auto format = BitmapPixelFormat::Gray8;
   if (!FaceDetector::IsBitmapPixelFormatSupported(format)) format = BitmapPixelFormat::Nv12;
   if (!FaceDetector::IsBitmapPixelFormatSupported(format)) return {};
   auto image = SoftwareBitmap::Convert(bitmap, format);
   auto detector = FaceDetector::CreateAsync().get();
-  const auto count = detector.DetectFacesAsync(image).get().Size();
+  const auto faces = detector.DetectFacesAsync(image).get();
+  const auto count = faces.Size();
+  observation::Region box{};
+  if (count == 1 && image.PixelWidth() > 0 && image.PixelHeight() > 0) {
+    const auto bounds = faces.GetAt(0).FaceBox();
+    const double width = image.PixelWidth(), height = image.PixelHeight();
+    box = {bounds.X / width, bounds.Y / height, (double(bounds.X) + bounds.Width) / width,
+      (double(bounds.Y) + bounds.Height) / height};
+  }
   image.Close();
-  return faceEvidence(purpose, count);
+  return faceEvidence(purpose, count, zone, box);
 }
 
-static int observe(const Selection &request, com_ptr<Activity> const &activity, DeviceAccessInformation const &access) {
-  const auto allowed = [&] {return !activity->blocked && access.CurrentStatus() == DeviceAccessStatus::Allowed;};
+static int observe(const Selection &request, const Lease &lease, com_ptr<Activity> const &activity, DeviceAccessInformation const &access) {
+  const auto allowed = [&] {return lease.live() && !activity->blocked && access.CurrentStatus() == DeviceAccessStatus::Allowed;};
   if (!activity->ready || WaitForSingleObject(activity->ready.get(), 850) != WAIT_OBJECT_0 || !allowed()) return 2;
   const auto groupId = to_hstring(request.group);
   MediaFrameSourceGroup group{nullptr};
@@ -117,7 +125,7 @@ static int observe(const Selection &request, com_ptr<Activity> const &activity, 
       if (at && frame.VideoMediaFrame() && allowed()) {
         auto pixels = frame.VideoMediaFrame().SoftwareBitmap();
         if (pixels) {
-          hint = analyze(pixels, request.purpose);
+          hint = analyze(pixels, request.purpose, request.region);
           pixels.Close();
         }
       }
@@ -136,10 +144,13 @@ static int observe(const Selection &request, com_ptr<Activity> const &activity, 
 
 int main(int argc, char **argv) {
   if (argc != 2) return 2;
+  _setmode(_fileno(stdin), _O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
   const auto request = selection(argv[1], std::cin, true);
   if (!request) return 2;
   try {
+    const Lease lease(request->deadline);
+    if (!lease.live()) return 3;
     init_apartment(apartment_type::multi_threaded);
     const auto id = to_hstring(request->device);
     const auto access = DeviceAccessInformation::CreateFromId(id);
@@ -150,7 +161,7 @@ int main(int argc, char **argv) {
     check_hresult(MFCreateSensorActivityMonitor(activity.get(), monitor.put()));
     check_hresult(monitor->Start());
     int code = 3;
-    try {code = observe(*request, activity, access);} catch (...) {code = 3;}
+    try {code = observe(*request, lease, activity, access);} catch (...) {code = 3;}
     check_hresult(monitor->Stop());
     check_hresult(monitor.as<IMFShutdown>()->Shutdown());
     monitor = nullptr;

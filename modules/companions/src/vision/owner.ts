@@ -28,13 +28,13 @@ const current = (input: Trigger, prior: Context, view: View): boolean => {
     next.candidates.length === 1 && next.candidates[0] === prior.candidates[0] &&
     next.views.some(item => item.camera === view.camera && item.revision === view.revision && item.purposes.includes(input.purpose));
 };
-function matches(work: VisualWork, result: VisualResult): boolean {
+export function matches(work: VisualWork, result: VisualResult): boolean {
   return work.requestId === result.requestId && work.eventId === result.eventId && work.camera === result.camera &&
     work.viewRevision === result.viewRevision && work.generation === result.generation && work.zoneId === result.zoneId &&
     work.zoneRevision === result.zoneRevision && work.purpose === result.purpose &&
     result.candidates.length === 1 && result.candidates[0] === work.candidates[0];
 }
-function timely(work: VisualWork, result: Observation, received: number): boolean {
+export function timely(work: VisualWork, result: Observation, received: number): boolean {
   const {sampledAtMs, uncertaintyMs, expiresAtMs} = result;
   return received >= work.startedAtMs && received < expiresAtMs && expiresAtMs <= work.deadlineAtMs &&
     sampledAtMs - uncertaintyMs >= work.startedAtMs && sampledAtMs - uncertaintyMs <= received &&
@@ -65,7 +65,8 @@ export class Vision {
     this.#seen.clear();
   }
 
-  async observe(input: Trigger): Promise<Evidence | undefined> {
+  async observe(trigger: Trigger): Promise<Evidence | undefined> {
+    const input = {...trigger};
     const now = this.clock.now(), deadlineAtMs = input.atMs + EVENT_LIMIT_MS;
     if (this.#stopped || input.signal.aborted || !Number.isSafeInteger(input.atMs) ||
       input.atMs < this.#started || input.atMs > now || now >= deadlineAtMs) return;
@@ -126,7 +127,8 @@ export class Vision {
     const abort = new Promise<undefined>(resolve => controller.signal.addEventListener('abort', () => resolve(undefined), {once: true}));
     try {
       const result = await Promise.race([abort, this.inputs.observe(work, controller.signal, parent)]);
-      if (controller.signal.aborted || result?.release === 'uncertain') {this.#quarantined.add(camera); return;}
+      if (controller.signal.aborted) {this.#quarantined.add(camera); return;}
+      if (result?.release === 'uncertain') this.#quarantined.add(camera);
       if (!result || result.visibility === 'unknown') this.#counts.unavailable++;
       return result;
     } catch {

@@ -31,6 +31,8 @@ test('a request bounds sample count, time, purpose, track generations and eligib
 
 test('a result is tied to its source, expires promptly and carries no stable identity', () => {
   const result = valid['visual-result']; assert.ok(result);
+  assert.equal(result.kind, 'command');
+  assert.equal(accepts({...result, kind: 'occurrence'}), false);
   const {sampledAtMs} = result.data;
   for (const patch of [{camera: 'pc'}, {expiresAtMs: sampledAtMs}, {expiresAtMs: sampledAtMs + 2001},
     {uncertaintyMs: -1}, {release: 'uncertain'}, {candidates: []}, {profile: 'example'},

@@ -33,7 +33,13 @@ or shutdown. Closing the connection also retires the helper. A new
 selection requires a new authorization and session.
 
 For each view, qualify its device, zone revision and allowed purposes per
-zone against the private plan and floor. Advance the view revision for
+zone against the private plan and floor. Each zone also requires a private
+`region` with normalized `left`, `top`, `right` and `bottom` edges in the
+camera's original, unmirrored image, measured from its top left. Regions
+must be disjoint. Qualify only a view that separates the relevant people
+and zones. A face box must fit inside the requested region. For posture
+both sets of leg landmarks must fit. A bystander outside the selected
+region or a second detection makes the association ambiguous. Advance the view revision for
 any change. No untested view is eligible. A generation or view revision
 does not establish a person's identity.
 
@@ -60,8 +66,13 @@ match an enrolled profile, or infer cooking from a face. More specific
 matches and kitchen hints require a qualified local analyzer. The
 synthetic tests substitute one to exercise those consumer paths.
 
-A probe checks access without opening a stream. The private pipe carries
-the device selection into the child and, on success, at most one sample
+A probe checks access without opening a stream. The private input pipe stays open
+while the child has authority. It carries only device selection, a local
+deadline reduced by clock uncertainty and a cleanup allowance, and the
+selected region. A watchdog checks elapsed time, wall time and pipe
+ownership independently of the capture thread. A broken pipe or timeout
+forces exit even during initialization or analysis. An interrupted exit
+does not confirm release. The output contains at most one sample
 time and a closed hint back. Frames stay in the process. The host
 discards stderr and refuses oversized or extra output. A clean refusal
 exits with 2, an ambiguous observation with 4. An unexpected exit or

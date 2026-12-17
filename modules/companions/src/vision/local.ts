@@ -1,5 +1,5 @@
 import {EVENT_LIMIT_MS, VISUAL_COOLDOWN_MS, VISUAL_LIFETIME_MS,
-  type Camera, type VisualHint, type VisualPurpose, type VisualResult, type VisualWork} from '@jimmie-potts/event-contracts/v2/visual';
+  type Camera, type VisualHint, type VisualResult, type VisualWork} from '@jimmie-potts/event-contracts/v2/visual';
 import type {Clock} from '@jimmie-potts/sdk';
 
 export type LocalSample = {sampledAtMs: number; hint: VisualHint};
@@ -11,8 +11,8 @@ export type VideoSession = {
 };
 export type CameraPort = {
   permitted(work: VisualWork): boolean;
-  idle(signal: AbortSignal): Promise<boolean>;
-  openVideo(signal: AbortSignal, purpose: VisualPurpose): Promise<VideoSession>;
+  idle(signal: AbortSignal, work: VisualWork, stopAtMs: number): Promise<boolean>;
+  openVideo(signal: AbortSignal, work: VisualWork, stopAtMs: number): Promise<VideoSession>;
 };
 type Reason = Extract<VisualResult, {visibility: 'unknown'}>['reason'];
 
@@ -70,14 +70,17 @@ export class LocalVideo {
     let session: VideoSession | undefined, sample: LocalSample | undefined, reason: Reason = 'unavailable';
     try {
       if (!authorized()) return unknown('cancelled');
-      if (!await bounded(this.port.idle(acquiring), acquiring)) return unknown('busy');
+      if (!await bounded(this.port.idle(acquiring, work, deadlineAtMs - margin - 250), acquiring)) return unknown('busy');
       if (!authorized()) return unknown('cancelled');
-      const opening = this.port.openVideo(acquiring, purpose);
+      const opening = Promise.resolve().then(() => {
+        if (!authorized()) throw new Error('cancelled');
+        return this.port.openVideo(acquiring, work, deadlineAtMs - margin - 250);
+      });
       try {session = await bounded(opening, acquiring);}
       catch {
         // A late open may own a handle. Retire it even if the caller has already left.
+        this.#quarantined = true;
         if (acquiring.aborted) {
-          this.#quarantined = true;
           void opening.then(late => late.close()).catch(() => {});
         }
         return unknown('unavailable');

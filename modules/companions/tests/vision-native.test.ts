@@ -14,7 +14,7 @@ function fixture(camera: Camera, output = '1000 unknown\n', probe = 0) {
     calls.push(mode);
     const child = new EventEmitter(), stdin = new PassThrough(), stdout = new PassThrough();
     stdin.on('data', (bytes: Buffer) => {inputs.push(bytes.toString());});
-    stdin.on('finish', () => {
+    stdin.on('data', () => {
       if (mode === 'check') child.emit('close', probe, null);
       else if (output === 'ambiguous') child.emit('close', 4, null);
       else if (output !== 'held') {stdout.end(output); child.emit('close', 0, null);}
@@ -23,7 +23,7 @@ function fixture(camera: Camera, output = '1000 unknown\n', probe = 0) {
       closed: handler => {child.once('close', handler);}, failed: handler => {child.once('error', handler);}};
   };
   const selection = {camera, viewRevision: 5, deviceId: 'private-camera', ...(camera === 'pc' ? {groupId: 'private-group'} : {}),
-    zoneRevision: 2, zones: [{zoneId: 'room', purposes: ['identity' as const]}]};
+    zoneRevision: 2, zones: [{zoneId: 'room', region: {left: 0.1, top: 0.2, right: 0.4, bottom: 0.8}, purposes: ['identity' as const]}]};
   const work: VisualWork = {camera, zoneId: 'room', zoneRevision: 2, purpose: 'identity', viewRevision: 5,
     candidates: ['track'], eventId: 'one', generation: 2, requestId: 'random', startedAtMs: 800, deadlineAtMs: 5800};
   const port = selectedVideo(selection, () => allowed, launch);
@@ -42,7 +42,8 @@ for (const camera of ['reachy', 'pc'] as const) {
     assert.equal(result.match, 'unknown');
     assert.deepEqual(calls, ['check', 'identity']);
     assert.equal(inputs.length, 2);
-    assert.equal(inputs[0], camera === 'pc' ? 'private-camera\nprivate-group\n' : 'private-camera\n');
+    const device = camera === 'pc' ? 'private-camera\nprivate-group\n' : 'private-camera\n';
+    assert.deepEqual(inputs, Array<string>(2).fill(device + '5550 0.1 0.2 0.4 0.8\n'));
     assert.doesNotMatch(JSON.stringify(result), /private/);
   });
 }
@@ -83,7 +84,7 @@ void test('interrupting a stalled native child signals that child and refuses a 
 
 void test('host source activation refuses absent authority, insecure remote origins and unsupported devices before connecting', async () => {
   const selection = {camera: 'pc' as const, deviceId: 'synthetic', groupId: 'fictional', viewRevision: 3, zoneRevision: 2,
-    zones: [{zoneId: 'kitchen', purposes: ['identity' as const]}]};
+    zones: [{zoneId: 'kitchen', region: {left: 0.1, top: 0.2, right: 0.4, bottom: 0.8}, purposes: ['identity' as const]}]};
   for (const reason of ['cancelled', 'disabled', 'untrusted', 'credentials', 'device', 'port', 'revision', 'empty']) {
     const controller = new AbortController();
     if (reason === 'cancelled') controller.abort();
@@ -105,4 +106,12 @@ void test('a valid native refusal for a crowd is ambiguous, with no capture retr
   assert.equal(result.reason, 'ambiguous');
   assert.equal(result.release, 'confirmed');
   assert.deepEqual(calls, ['check', 'identity']);
+});
+
+void test('invalid or overlapping image regions cannot qualify a view', () => {
+  const first = {zoneId: 'one', region: {left: .1, top: .1, right: .6, bottom: .9}, purposes: ['identity' as const]};
+  for (const region of [{...first.region, right: .05}, {...first.region, left: -1}, {...first.region, top: NaN}, first.region]) {
+    assert.throws(() => selectedVideo({camera: 'reachy', deviceId: 'synthetic', zoneRevision: 1, viewRevision: 1,
+      zones: [first, {...first, zoneId: 'two', region}]}, () => true, () => {throw new Error('unexpected launch');}));
+  }
 });

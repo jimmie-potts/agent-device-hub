@@ -71,7 +71,7 @@ export function edgePermissions(principal: Principal): EdgePrincipal {
   if (visual !== undefined && principal.kind === 'credential' && principal.role === visual && principal.scopes.size === 0) {
     return {id: principal.id, source: principal.source, calls: [], keys: [], publishes: [],
       endpoint: {requiredInterrupt: 'visual-interrupt', respond: ['visual-work', 'visual-interrupt'],
-        request: ['visual-endpoint'], publish: ['visual-result']}};
+        request: ['visual-endpoint', 'visual-result'], publish: []}};
   }
   if (principal.kind === 'credential' && principal.role === 'reachy-mac' &&
       principal.source === 'bunny/parts/reachy-mac' && principal.scopes.size === 0) {

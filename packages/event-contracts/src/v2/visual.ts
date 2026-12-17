@@ -30,6 +30,7 @@ export type VisualResult = VisualContext & {requestId: string} & (
   | {visibility: 'unknown'; reason: 'unavailable' | 'busy' | 'occluded' | 'ambiguous' | 'cancelled' | 'expired' | 'clock';
       release: 'confirmed' | 'uncertain'}
 );
+export type VisualReport = VisualResult & {workRequestId: string};
 const subject = routedSubject('routing');
 function fromHelper(message: Message): string | undefined {
   return subject(message) ?? (message.source === VISUAL_SOURCES[(message.data as {camera: Camera}).camera] ?
@@ -55,7 +56,7 @@ export const visualFamilies = [
   defineFamily('visual-endpoint', 'command', 'org.bunny.visual.endpoint.requested', fromHelper),
   defineFamily('visual-work', 'command', 'org.bunny.visual.work.requested', checkWork),
   defineFamily('visual-interrupt', 'command', 'org.bunny.visual.interrupt.requested', fromOwner),
-  defineFamily('visual-result', 'occurrence', 'org.bunny.visual.result.observed', checkResult),
+  defineFamily('visual-result', 'command', 'org.bunny.visual.result.requested', checkResult),
   defineFamily('visual-lost', 'occurrence', 'org.bunny.visual.endpoint-lost', message =>
     message.source === 'bunny/runtime/gateway' && message.subject === (message.data as {id: string}).id
       ? undefined : 'envelope must identify the lost visual endpoint'),

@@ -1,8 +1,8 @@
 import {errorBody} from '@jimmie-potts/event-contracts/v2/errors';
 import {coreValidator} from '@jimmie-potts/event-contracts/v2/families';
-import {VISUAL_SOURCES, type Camera, type VisualEndpoint, type VisualResult, type VisualWork} from '@jimmie-potts/event-contracts/v2/visual';
+import {VISUAL_SOURCES, type Camera, type VisualEndpoint, type VisualResult, type VisualReport, type VisualWork} from '@jimmie-potts/event-contracts/v2/visual';
 import type {Command, ModuleContext, Reply, Subscription, TraceContext} from '@jimmie-potts/sdk';
-import {Vision, type Inputs} from './owner.js';
+import {matches, timely, Vision, type Inputs} from './owner.js';
 
 type Source = {id: string; revision: number};
 type Pending = {
@@ -27,16 +27,26 @@ export class VisualEndpoints implements Inputs {
       if (message.source !== 'bunny/runtime/gateway' || !coreValidator().validate(message).ok) return;
       for (const [camera, route] of this.#endpoints) if (route.id === message.subject) this.#retire(camera);
     }, {onOverflow}));
-    this.#subscriptions.push(await sdk.subscribe<VisualResult>('bunny.event.visual-result.*', message => {
-      if (this.#closed || !coreValidator().validate(message).ok) return;
-      const {camera, requestId} = message.data;
-      const pending = this.#pending.get(camera);
-      if (!pending || pending.id !== message.subject || message.source !== VISUAL_SOURCES[camera] ||
-        pending.work.requestId !== requestId || pending.result !== undefined) return;
-      pending.result = message.data;
-      if (pending.accepted) pending.finish(message.data);
-    }, {onOverflow}));
+    this.#subscriptions.push(await sdk.respond<VisualReport>('bunny.cmd.visual-result.*', command => this.#report(command)));
     this.#subscriptions.push(await sdk.respond<VisualEndpoint>('bunny.cmd.visual-endpoint.*', command => this.#register(command)));
+  }
+  #report(command: Command<VisualReport>): Reply {
+    const now = this.context.clock.now();
+    if (this.#closed || this.context.signal.aborted) return errorBody('unavailable');
+    const checked = coreValidator().validate(command, {nowMs: now});
+    if (!checked.ok) return {error: checked.error};
+    const {workRequestId, ...fields} = command.data;
+    const result = {...fields, requestId: workRequestId};
+    const pending = this.#pending.get(result.camera);
+    if (command.source !== VISUAL_SOURCES[result.camera] || this.#endpoints.get(result.camera)?.id !== command.subject)
+      return errorBody('forbidden');
+    if (!pending || pending.id !== command.subject || pending.result || !matches(pending.work, result))
+      return errorBody('invalid-state');
+    if (now < pending.work.startedAtMs || now >= pending.work.deadlineAtMs ||
+      (result.visibility === 'clear' && !timely(pending.work, result, now))) return errorBody('expired');
+    pending.result = result;
+    if (pending.accepted) pending.finish(result);
+    return {status: 'accepted'};
   }
   #register(command: Command<VisualEndpoint>): Reply {
     const nowMs = this.context.clock.now();
@@ -82,8 +92,8 @@ export class VisualEndpoints implements Inputs {
         if (uncertain) reject(new Error('unconfirmed release')); else resolve(result);
       };
       const interrupt = () => {
-        void sdk.request('bunny.cmd.visual-interrupt.' + id, {type: 'org.bunny.visual.interrupt.requested',
-          subject: id, dataschema: schema('interrupt'), data: {eventId, camera}}, {timeoutMs: 500, ...trace}).catch(() => {});
+        if (!this.context.signal.aborted) void sdk.request('bunny.cmd.visual-interrupt.' + id, {type: 'org.bunny.visual.interrupt.requested',
+          subject: id, dataschema: schema('interrupt'), data: {eventId, camera}}, {timeoutMs: Math.max(1, deadlineAtMs - this.context.clock.now()), ...trace}).catch(() => {});
         finish(undefined, true);
       };
       const pending: Pending = {id, work, accepted: false, finish};

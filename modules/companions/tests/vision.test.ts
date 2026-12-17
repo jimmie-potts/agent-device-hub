@@ -167,3 +167,28 @@ void test('a timeout and a refusal leave only counts, never trigger or track dat
   assert.equal(await pending, undefined);
   assert.deepEqual(owner.counts(), {unavailable: 1, expired: 1, interrupted: 0, uncertain: 1});
 });
+
+void test('ambiguity and cancellation stay terminal when the first camera cannot confirm release', async () => {
+  for (const reason of ['ambiguous', 'cancelled'] as const) {
+    const {owner, input, answer, calls} = setup();
+    answer(work => Promise.resolve(work.camera === 'pc' ? observed(work, work.startedAtMs) :
+      {...work, visibility: 'unknown', reason, release: 'uncertain'}));
+    assert.equal(await owner.observe(input), undefined);
+    assert.equal(calls.length, 1);
+    assert.equal(owner.counts().uncertain, 1);
+  }
+});
+
+void test('reusing a trigger cannot repurpose or restore revoked evidence', async () => {
+  const {owner, input, views, control} = setup();
+  const evidence = await owner.observe(input);
+  assert.equal(evidence?.identity()?.match, 'recognized');
+  const previous = structuredClone(views);
+  for (const view of views.views) view.purposes = ['posture'];
+  assert.equal(evidence?.identity(), undefined);
+  Object.assign(input, {purpose: 'posture', current: () => previous, signal: new AbortController().signal});
+  assert.equal(evidence?.identity(), undefined);
+  control.abort();
+  views.views = previous.views;
+  assert.equal(evidence?.identity(), undefined);
+});
