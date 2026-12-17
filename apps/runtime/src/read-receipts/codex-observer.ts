@@ -1,3 +1,4 @@
+import {CodexContinuations, type CodexContinuation} from './codex-continuations.js';
 import {CodexRequests, requestKey, type CodexAttention} from './codex-requests.js';
 import {OversizedClientEnvelope} from './oversized-client-envelope.js';
 import type {Identity} from '@jimmie-potts/event-contracts/v2/families';
@@ -9,6 +10,8 @@ export type CodexObserverOptions = {
   accept: (receipt: AcceptedCodexRead) => void;
   now?: () => number;
   onAttention?: (fact: CodexAttention) => void;
+  onContinuation?: (fact: CodexContinuation) => void;
+  onContinuationGap?: (thread?: string) => void;
   onReady?: () => void;
   onGap?: () => void;
 };
@@ -43,9 +46,11 @@ export class CodexReadObserver {
   #initializing = false;
   #initialized = false;
   #requests: CodexRequests | undefined;
+  #continuations: CodexContinuations | undefined;
   #gap = false;
 
   #lostCoverage(): void {
+    this.#continuations = undefined;
     this.#requests = undefined;
     if (this.#gap) return;
     this.#gap = true;
@@ -66,6 +71,7 @@ export class CodexReadObserver {
         if (++frames > 256) {this.close(); return;}
         if (this.#draining[other]) this.#tainted[direction] = true;
         if (!this.#draining[direction] && this.#buffers[direction].length + part.length > MAX_FRAME) {
+          this.#continuations?.reset();
           this.#pending.clear(); this.#threads.clear();
           this.#draining[direction] = true;
           if (this.#buffers[other].length !== 0) this.#tainted[other] = true;
@@ -103,8 +109,9 @@ export class CodexReadObserver {
     } catch {this.close();}
   }
 
-  /** Owner-stream gaps invalidate every candidate; a later sync permits only new native actions. */
+  /** A copy gap cancels candidates and unsent starts. A dispatched turn still owns its exact native terminal. */
   reset(): void {
+    this.#continuations?.reset();
     this.#threads.clear();
     for (const [key, pending] of this.#pending) if (pending.kind !== 'initialize') this.#pending.delete(key);
   }
@@ -164,7 +171,10 @@ export class CodexReadObserver {
     for (const [id, selection] of this.#threads) if (now - selection.at >= TTL_MS) this.#invalidate(id);
     if (typeof raw.method === 'string') {
       const params = fields(raw.params) ? raw.params : {};
-      if (direction === 'server') this.#serverRequest(raw, now);
+      if (direction === 'server') {
+        this.#serverRequest(raw, now);
+        if (this.#initialized && !('id' in raw)) this.#continuations?.server(raw.method, params, now);
+      } else this.#continuations?.client(raw.method, params);
       if (direction === 'client' && 'id' in raw) {
         const key = this.#reserve(raw.id);
         if (key === undefined) return;
@@ -191,6 +201,9 @@ export class CodexReadObserver {
       const omitted = fields(capabilities) ? capabilities.optOutNotificationMethods : undefined;
       if ((capabilities != null && !fields(capabilities)) || (omitted != null && (!Array.isArray(omitted) ||
         omitted.some(method => typeof method !== 'string' || method === 'serverRequest/resolved')))) this.#lostCoverage();
+      if (!this.#gap && this.#options.onContinuation && CodexContinuations.supported(omitted)) {
+        this.#continuations = new CodexContinuations(this.#options.bind, this.#options.onContinuation, this.#options.onContinuationGap);
+      }
       this.#track(key, {kind: 'initialize', at: now}); return;
     }
     if (!this.#initialized || !token(params.threadId)) return;

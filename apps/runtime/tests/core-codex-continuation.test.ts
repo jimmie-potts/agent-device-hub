@@ -1,0 +1,317 @@
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import type {LifecycleEvent, LifecycleObservation, Session30Record} from '@jimmie-potts/event-contracts/v2/families';
+import {prepareMessage, publishOnce} from '@jimmie-potts/sdk';
+import {createCoreModule} from '../src/index.js';
+import {lifecycleMessage} from '../src/hook/observation.js';
+import {producerSource} from '../src/hook/producer.js';
+import {approvalPrompt, lifecycleOf, runtimeEnded, turnEnded, turnStarted, unknownApproval} from './fixtures/agents.js';
+import {World} from './fixtures/store-world.js';
+import {edgeConfig, it, run, waitFor} from './support.js';
+
+const feed = {provider: 'codex', client: 'local', hostId: 'host', sourceId: 'hooks'} as const;
+const source = producerSource(feed);
+const identity = {...feed, sessionId: 'root'};
+const unknown = {status: 'unknown'} as const;
+const continuation = (generation: number, previousTurnId = 'first', kind: 'turn-started' | 'turn-ended' | 'turn-interrupted' = 'turn-started'): LifecycleEvent =>
+  ({kind, continuation: {generation, previousTurnId}});
+
+function record(w: World): Session30Record {
+  const found = w.store.records().find(row => row.identity.sessionId === identity.sessionId);
+  assert.ok(found);
+  return found;
+}
+
+async function take(w: World, event: LifecycleEvent, turn = 'first', extra: Partial<LifecycleObservation> = {}): Promise<string> {
+  w.clock.advance(1);
+  const {draft} = lifecycleMessage({...lifecycleOf(event, w.clock.now(), {identity, turn, parent: unknown}), ...extra});
+  const result = await w.take(prepareMessage(source, draft, {now: w.clock.now}));
+  assert.ok(result.ok);
+  return result.outcome;
+}
+
+async function finish(w: World): Promise<number> {
+  await take(w, turnStarted);
+  await take(w, turnEnded);
+  return record(w).generation;
+}
+
+it('only the converted Codex feed can publish a continuation through the gateway', async context => {
+  const token = randomBytes(32).toString('base64url');
+  const files = await edgeConfig(context, [{source, token, scopes: ['ingest']}]);
+  const {runtime, logs} = await run(context, {modules: [createCoreModule()], configFile: files.config, edge: {schemas: {}}});
+  const send = async (id: LifecycleObservation['identity']) => {
+    const {key, draft} = lifecycleMessage(lifecycleOf(continuation(1), Date.now(), {identity: id, turn: 'next', parent: unknown}));
+    assert.equal(draft.dataschema, 'https://bunny.invalid/events/lifecycle/2.6');
+    const message = prepareMessage(source, draft);
+    const result = await publishOnce({url: runtime.url, source, token, timeoutMs: 3000}, key, message);
+    return {result, message};
+  };
+  const forged = await send({...identity, sourceId: 'other'});
+  assert.equal(forged.result.status === 'rejected' && forged.result.error.error.code, 'forbidden');
+  const own = await send(identity);
+  assert.equal(own.result.status, 'published');
+  await waitFor(() => logs.some(log => log.attributes['bunny.message.id'] === own.message.id && log.attributes['bunny.outcome'] === 'stale'),
+    5000, 'the authenticated continuation has no predecessor');
+});
+
+it('a continuation needs a completed predecessor in this generation and cannot replace a newer prompt', async context => {
+  const w = await World.open(context);
+  assert.equal(await take(w, continuation(1), 'next'), 'stale');
+  assert.equal(w.store.records().length, 0);
+  await take(w, turnStarted);
+  const gen = record(w).generation;
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  await take(w, turnEnded);
+  const before = record(w);
+  assert.equal(await take(w, continuation(gen + 1), 'next'), 'stale');
+  assert.equal(await take(w, continuation(gen, 'other'), 'next'), 'stale');
+  assert.equal(await take(w, continuation(gen, 'first', 'turn-ended'), 'next'), 'stale');
+  assert.deepEqual(record(w), before);
+  await take(w, turnStarted, 'newer');
+  await take(w, unknownApproval, 'newer');
+  const waiting = record(w);
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  assert.equal(await take(w, continuation(gen, 'first', 'turn-ended'), 'next'), 'stale');
+  assert.deepEqual(record(w), waiting);
+});
+
+it('a pending approval, question or input prevents a continuation start', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  await take(w, unknownApproval, 'other');
+  await take(w, approvalPrompt('pending'));
+  await take(w, {kind: 'question-continuing', attention: unknown});
+  await take(w, {kind: 'attention-input', attention: unknown});
+  const before = record(w);
+  assert.equal(before.attention.items.length, 4);
+  await w.crashAndRestart();
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  assert.deepEqual(record(w), before);
+  assert.ok(!w.published.some(({message}) => message.type === 'org.bunny.attention.cleared'));
+});
+
+it('a confirmed continuation runs once and an ordinary Stop supersedes any terminal fallback', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  assert.equal(await take(w, continuation(gen), 'next'), 'applied');
+  const working = record(w);
+  assert.equal(working.work.state, 'active');
+  assert.deepEqual(working.turn, {status: 'known', id: 'next'});
+  assert.equal(working.outcome.notices.length, 1);
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  await take(w, turnEnded, 'next');
+  const ended = record(w);
+  assert.equal(ended.work.state, 'idle');
+  assert.equal(ended.outcome.notices.length, 2);
+  assert.equal(await take(w, continuation(gen, 'first', 'turn-ended'), 'next'), 'stale');
+  assert.equal(await take(w, continuation(gen, 'next'), 'first'), 'stale');
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  assert.deepEqual(record(w), ended);
+  assert.equal(w.published.filter(({message}) => message.type === 'org.bunny.turn.ended').length, 2);
+});
+
+it('an ordinary Stop that follows the observer end can update metadata but cannot announce the end twice', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  await take(w, continuation(gen), 'next');
+  await take(w, continuation(gen, 'first', 'turn-ended'), 'next');
+  await take(w, turnEnded, 'next', {project: 'updated'});
+  assert.equal(record(w).project, 'updated');
+  assert.equal(record(w).outcome.notices.length, 2);
+  assert.equal(w.published.filter(({message}) => message.type === 'org.bunny.turn.ended').length, 2);
+});
+
+it('a delayed pre-restart start, a Stop that overtook a start and conflicting work never revive a turn', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  const observedAtMs = w.clock.now();
+  w.clock.advance(5);
+  await w.crashAndRestart();
+  const idle = record(w);
+  assert.equal(await take(w, continuation(gen), 'next', {observedAtMs}), 'stale');
+  assert.deepEqual(record(w), idle);
+  await take(w, turnEnded, 'next');
+  const overtaken = record(w);
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  assert.deepEqual(record(w), overtaken);
+  const conflict = await World.open(context);
+  const generation = await finish(conflict);
+  await take(conflict, {kind: 'evidence-unavailable', dimension: 'activity', reason: 'ambiguous'});
+  assert.equal(await take(conflict, continuation(generation), 'next'), 'stale');
+});
+
+it('an observer end leaves contradictory Stop evidence and all remaining waits untouched', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  await take(w, continuation(gen), 'next');
+  await take(w, unknownApproval, 'next');
+  await take(w, approvalPrompt('held'), 'next');
+  await take(w, turnEnded, 'unrelated');
+  const conflict = record(w);
+  assert.ok(conflict.attention.items.some(item => item.id.status === 'known' && item.id.id === 'held'));
+  assert.equal(await take(w, continuation(gen, 'first', 'turn-ended'), 'next'), 'stale');
+  assert.deepEqual(record(w), conflict);
+});
+
+it('a crash after the fallback commits preserves publication order and a replay cannot clear a later wait', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  await take(w, continuation(gen), 'next');
+  await take(w, unknownApproval, 'next');
+  const from = w.published.length;
+  w.dead = true;
+  const end = continuation(gen, 'first', 'turn-ended');
+  assert.equal(await take(w, end, 'next'), 'applied');
+  assert.equal(w.published.length, from);
+  await w.crashAndRestart();
+  assert.deepEqual(w.published.slice(from, from + 3).map(({message}) => message.type), [
+    'org.bunny.session.updated', 'org.bunny.attention.cleared', 'org.bunny.turn.ended',
+  ]);
+  await take(w, unknownApproval, 'next');
+  assert.equal(await take(w, end, 'next'), 'stale');
+  assert.equal(record(w).attention.items.length, 1);
+  assert.equal(w.published.filter(({message}) => message.type === 'org.bunny.turn.ended').length, 2);
+});
+
+it('a long continuation can end after the owner has evicted the original start from semantic history', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  await take(w, continuation(gen), 'next');
+  for (let index = 0; index < 257; index++) await take(w, {kind: 'activity-observed'}, 'next');
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  assert.equal(await take(w, continuation(gen, 'first', 'turn-ended'), 'next'), 'applied');
+  assert.equal(record(w).work.state, 'idle');
+});
+
+for (const kind of ['turn-ended', 'turn-interrupted'] as const) {
+  it(`the matching ${kind} fallback after restart clears only its own anonymous permission`, async context => {
+    const w = await World.open(context);
+    const gen = await finish(w);
+    await take(w, continuation(gen), 'next');
+    await take(w, unknownApproval, 'next');
+    await take(w, approvalPrompt('identified'), 'next');
+    await take(w, {kind: 'question-continuing', attention: unknown}, 'next');
+    await take(w, unknownApproval, 'other');
+    await w.crashAndRestart();
+    const before = record(w);
+    assert.equal(before.attention.items.length, 4);
+    assert.equal(await take(w, continuation(gen + 1, 'first', kind), 'next'), 'stale');
+    assert.equal(await take(w, continuation(gen, 'first', kind), 'wrong'), 'stale');
+    assert.deepEqual(record(w), before);
+    await take(w, continuation(gen, 'first', kind), 'next');
+    const ended = record(w);
+    assert.deepEqual(ended.attention.items, before.attention.items.slice(1));
+    assert.equal(ended.outcome.notices.length, kind === 'turn-ended' ? 2 : 1);
+    assert.equal(await take(w, continuation(gen, 'first', kind), 'next'), 'stale');
+    assert.equal(w.published.filter(({message}) => message.type === 'org.bunny.attention.cleared').length, 1);
+  });
+}
+
+it('a prompt hook that arrived first still permits a matching terminal with the immediate predecessor only', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  await take(w, turnStarted, 'second');
+  await take(w, turnEnded, 'second');
+  await take(w, turnStarted, 'third');
+  assert.equal(await take(w, continuation(gen, 'first', 'turn-ended'), 'third'), 'stale');
+  assert.equal(record(w).work.state, 'active');
+  assert.equal(await take(w, continuation(gen, 'second', 'turn-ended'), 'third'), 'applied');
+  assert.equal(record(w).work.state, 'idle');
+  await take(w, runtimeEnded, 'third');
+  await take(w, turnStarted, 'different');
+  await take(w, turnEnded, 'different');
+  assert.notEqual(record(w).generation, gen);
+  assert.equal(await take(w, continuation(gen, 'different'), 'replay'), 'stale');
+});
+
+it('a continuation cannot replace ordered work, a child, or an ambiguous turn', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  await take(w, {kind: 'evidence-unavailable', dimension: 'turn', reason: 'ambiguous'});
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  const child = await World.open(context);
+  const parent = {status: 'known', identity: {...identity, sessionId: 'parent'}} as const;
+  await take(child, turnStarted, 'first', {parent});
+  await take(child, turnEnded, 'first', {parent});
+  assert.equal(await take(child, continuation(record(child).generation), 'next'), 'stale');
+  const ordered = await World.open(context);
+  const ordering = {status: 'known', authority: feed.sourceId, epoch: 'first', sequence: 1} as const;
+  await take(ordered, turnStarted, 'first', {ordering});
+  await take(ordered, turnEnded, 'first', {ordering: {...ordering, sequence: 2}});
+  assert.equal(await take(ordered, continuation(record(ordered).generation), 'next'), 'stale');
+});
+
+it('an unselected Interrupt prevents a later automatic start without changing the selected finish', async context => {
+  for (const restart of [false, true]) {
+    const w = await World.open(context);
+    const gen = await finish(w);
+    const before = record(w);
+    const index = w.published.length;
+    await take(w, {kind: 'turn-interrupted'}, 'next');
+    assert.deepEqual(record(w), before);
+    assert.equal(w.published.length, index);
+    if (restart) await w.crashAndRestart();
+    assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+    assert.deepEqual(record(w), before);
+    assert.equal(await take(w, continuation(gen), 'another'), 'applied');
+    await take(w, {kind: 'turn-interrupted'}, 'other');
+    assert.equal(await take(w, continuation(gen, 'first', 'turn-ended'), 'another'), 'applied');
+    assert.equal(record(w).work.state, 'idle');
+  }
+});
+
+it('an overtaking Interrupt keeps unrelated waits and prevents revival after their resolution', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  await take(w, approvalPrompt('held'));
+  await take(w, unknownApproval, 'next');
+  await take(w, {kind: 'turn-interrupted'}, 'next');
+  assert.deepEqual(record(w).attention.items.map(item => item.id), [{status: 'known', id: 'held'}]);
+  await take(w, {kind: 'attention-resolved', attention: {status: 'known', id: 'held'}});
+  assert.equal(record(w).attention.items.length, 0);
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  assert.equal(record(w).work.state, 'idle');
+});
+
+it('guarding an overtaken start never retires a later approval, even on the same turn', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  const interrupt = {kind: 'turn-interrupted'} as const;
+  await take(w, unknownApproval, 'next');
+  await take(w, interrupt, 'next');
+  const at = w.clock.now();
+  assert.equal(record(w).attention.items.length, 0);
+  await take(w, unknownApproval, 'next');
+  await take(w, approvalPrompt('identified'), 'next');
+  const after = record(w);
+  assert.deepEqual(after.attention.items.map(item => item.id.status), ['unknown','known']);
+  await w.crashAndRestart();
+  assert.equal(await take(w, interrupt, 'next', {observedAtMs: at}), 'duplicate');
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+  assert.deepEqual(record(w), after);
+  await take(w, interrupt, 'next');
+  assert.deepEqual(record(w).attention.items.map(item => item.id), [{status: 'known', id: 'identified'}]);
+  await take(w, {kind: 'attention-resolved', attention: {status: 'known', id: 'identified'}}, 'next');
+  assert.equal(record(w).attention.items.length, 0);
+  assert.equal(await take(w, continuation(gen), 'next'), 'stale');
+});
+
+it('at the guard limit no delayed start can evict an earlier interruption or hide fresh attention', async context => {
+  const w = await World.open(context);
+  const gen = await finish(w);
+  const selected = record(w);
+  for (let index = 0; index < 257; index++) await take(w, {kind: 'turn-interrupted'}, 'interrupted-' + index);
+  await w.crashAndRestart();
+  for (const turn of ['interrupted-0', 'interrupted-256', 'unverified']) {
+    assert.equal(await take(w, continuation(gen), turn), 'stale');
+  }
+  assert.deepEqual(record(w), selected);
+  await take(w, unknownApproval, 'interrupted-0');
+  assert.equal(record(w).attention.items.length, 1);
+  await take(w, {kind: 'turn-interrupted'}, 'interrupted-0');
+  assert.equal(record(w).attention.items.length, 0);
+  await take(w, turnStarted, 'real');
+  await take(w, turnEnded, 'real');
+  assert.equal(await take(w, continuation(gen, 'real'), 'fresh'), 'applied');
+});

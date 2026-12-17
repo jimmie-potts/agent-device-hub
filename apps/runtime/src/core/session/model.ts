@@ -93,6 +93,8 @@ export type StoredSession = {
   childWorkAtMs?: number;
   /** Turns a newer turn retired: their late activity is stale. */
   retiredTurns: string[];
+  /** Interrupt overtook these possible Codex starts on the selected finish. Never filters requests. */
+  codexInterruptedStarts?: string[];
   /** Root Claude denials and Stops received during other work. A Stop can be blocked and allow another request. */
   claudePromptEnds?: {id: string; kind: 'denial' | 'unselected-stop'}[];
   /** Latest producer instant through which a card was actually retired on each retained Claude prompt. */

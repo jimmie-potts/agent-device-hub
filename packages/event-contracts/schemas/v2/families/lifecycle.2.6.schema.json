@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bunny.invalid/events/lifecycle/2.6",
+  "description": "Codex Desktop goal continuation on the shared local feed. The turn must differ from its predecessor. The core checks the generation and predecessor against its current session.",
+  "type": "object", "additionalProperties": false,
+  "required": ["identity", "turn", "parent", "event", "observedAtMs", "ordering"],
+  "properties": {
+    "identity": {"$ref": "https://bunny.invalid/events/session/2.0#/$defs/identity"},
+    "turn": {
+      "type": "object", "additionalProperties": false, "required": ["status", "id"],
+      "properties": {"status": {"const": "known"}, "id": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/id"}}
+    },
+    "parent": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/unknown"},
+    "event": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "continuation"],
+      "properties": {
+        "kind": {"enum": ["turn-started", "turn-ended", "turn-interrupted"]},
+        "continuation": {
+          "type": "object", "additionalProperties": false, "required": ["generation", "previousTurnId"],
+          "properties": {
+            "generation": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/revision"},
+            "previousTurnId": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/id"}
+          }
+        }
+      }
+    },
+    "observedAtMs": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/instantMs"},
+    "ordering": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/unknown"}
+  },
+  "allOf": [{"properties": {"identity": {"type": "object", "properties": {
+    "provider": {"const": "codex"}, "client": {"const": "local"}
+  }}}}]
+}

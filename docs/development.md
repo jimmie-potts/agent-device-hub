@@ -1643,6 +1643,11 @@ playback receipts, candidate references and endpoint-loss identity. The core
 fixture inventory includes all seven speech families. These checks use synthetic
 messages and produce no audio.
 
+For Codex continuations, the same event suite checks the closed
+`lifecycle/2.6` schema. The runtime suite covers observer, producer
+binding and atomic session admission. Run the [focused Mac hook checks](#local-mac-codex-hook-checks)
+with the existing receipt and shared SDK suites.
+
 For Claude question cards, `test:events:built` checks the closed lifecycle/2.5
 schema and compatibility. `test:runtime:built` includes the synthetic
 `AskUserQuestion` hook, gateway, core and restart cases in `hook.test.ts`,
@@ -3798,6 +3803,14 @@ independent of forward eligibility; no checks execute hibernated BB-8 code or
 qualify an installed/physical device.
 
 ## Local Mac Codex hook checks
+
+For automatic goal continuations, run the shared event checks, build, typecheck
+and lint. Run `node --test apps/runtime/dist/tests/*codex*continuation*.test.js apps/runtime/dist/tests/codex-receipt-*.test.js`
+and the existing core, hook and session cases in `test:runtime:built`.
+The runtime CI glob includes these tests. Check the producer binding and
+generation against a disposable receiver, preserve attention on conflicts,
+and compare the dashboard and display readers. Use an isolated local model
+fixture for notification order. Keep installed Desktop activation separate.
 
 Remote hook qualification (#566) builds with Node 24, then runs
 `node --test packages/sdk/dist/tests/remote-publish.test.js apps/runtime/dist/tests/hook.test.js apps/runtime/dist/tests/remote-hooks.test.js`

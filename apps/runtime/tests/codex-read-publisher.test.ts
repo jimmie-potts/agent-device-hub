@@ -231,3 +231,51 @@ it('the separate read credential never enables lifecycle reporting', async conte
   await waitFor(() => states.length > 0);
   assert.deepEqual(states, ['degraded']);
 });
+
+it('a goal continues through the enrolled Desktop stream and both credentials retain separate roles', async context => {
+  const world = await setup(context);
+  const read = await openCodexReadPublisher(world.path, () => {});
+  assert.ok(read); context.after(() => read.close());
+  const states: Coverage[] = [];
+  const publisher = new CodexAttentionPublisher(world.local, state => {states.push(state);});
+  context.after(() => publisher.close());
+  await publisher.enrollment;
+  const observer = new CodexReadObserver({
+    bind: (thread, turn) => read.bind(thread, turn),
+    accept: receipt => {read.accept(receipt);},
+    onReady: () => {publisher.initialized();}, onGap: () => {publisher.gap();},
+    onAttention: fact => {publisher.accept(fact);},
+    onContinuationGap: thread => {publisher.discardStarts(thread);},
+    onContinuation: fact => {publisher.continueTurn(fact);}});
+  const frame = (side: 'client' | 'server', data: object) => {observer.observe(side, Buffer.from(JSON.stringify(data) + '\n'));};
+  const notice = (method: string, params: object) => frame('server', {method, params: {threadId: 'thread-a', ...params}});
+  const turn = (id: string, status: string) => notice(status === 'inProgress' ? 'turn/started' : 'turn/completed',
+    {turn: {id, status, rootTurnId: id, clientTurnId: null}});
+  frame('client', {method: 'initialize', id: 1, params: {clientInfo: {name: 'Codex Desktop'}}});
+  frame('server', {id: 1, result: {}});
+  assert.equal(states.at(-1), 'observing');
+  const before = (await world.records())[0]; assert.ok(before);
+  turn('turn-a','inProgress');
+  notice('hook/started', {turnId:'turn-a',run:{eventName:'stop'}});
+  notice('thread/goal/updated',{turnId:'turn-a',goal:{threadId:'thread-a',status:'active',objective:'PRIVATE_SYNTHETIC_GOAL'}});
+  turn('turn-a','completed');
+  turn('auto','inProgress');
+  await waitFor(async () => (await world.records())[0]?.work.state === 'active');
+  const during = (await world.records())[0]; assert.ok(during);
+  assert.deepEqual(during.turn,{status:'known',id:'auto'});
+  assert.equal(during.generation,before.generation);
+  assert.equal(during.outcome.readReceipt, undefined);
+  assert.deepEqual(during.attention.items, []);
+  frame('server', {method:'item/commandExecution/requestApproval',id: 2,params:{threadId:'thread-a',turnId:'auto'}});
+  await waitFor(async () => (await world.records())[0]?.attention.items.length === 1);
+  observer.reset();
+  turn('auto','failed');
+  await waitFor(async () => (await world.records())[0]?.work.state === 'idle');
+  const final = (await world.records())[0]; assert.ok(final);
+  assert.equal(final.attention.items.length,1);
+  assert.equal(final.outcome.notices.length,before.outcome.notices.length+1);
+  notice('serverRequest/resolved',{requestId:2});
+  await waitFor(async () => (await world.records())[0]?.attention.items.length === 0);
+  assert.equal(JSON.stringify(world.logs).includes('PRIVATE_SYNTHETIC_GOAL'),false);
+  assert.ok(!states.includes('degraded'));
+});

@@ -101,6 +101,16 @@ A listed session is `unread`. An unlisted session is `read` when it was unread, 
 
 Source fixtures validate this contract. Live Codex Windows/WSL, Desktop and Claude gaps remain for #8 and device acceptance. No settings, hooks, agent sessions or devices were changed to obtain this matrix.
 
+## Codex Desktop goal continuations
+
+With the bundled app-server 0.178.0-alpha.5, a private local model fixture
+produced a prompted turn with UserPromptSubmit, an automatic goal turn
+without it and a failed continuation without Stop. All three emitted
+server start and completion notifications. The [Desktop qualification
+procedure](mac-codex-hook-qualification.md#automatic-goal-continuations)
+describes the required binding and gaps. This exercise covers the bundled
+server. Verify the installed Desktop connection separately.
+
 ## Mac Codex approvals and subagents
 
 [Hub #1867](https://github.com/jimmie-potts/agent-device-hub/issues/1867) forwards Codex PermissionRequest, SubagentStart and SubagentStop from the Mac Codex hook wrapper (`apps/runtime/bin/mac-codex-hook.mjs`). The [Codex hook reference](https://learn.chatgpt.com/docs/hooks) was read on 2026-11-19. The evidence classes for that path differ:

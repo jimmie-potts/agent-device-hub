@@ -64,6 +64,45 @@ earlier waits without matching evidence. To return to hook-only approvals,
 quit normally, verify the old observer has ended and relaunch with the two
 original arguments. Keep the previous release until its processes have exited.
 
+## Automatic goal continuations
+
+The [Desktop launcher](../apps/runtime/READ-RECEIPTS.md#codex-desktop)
+uses both existing enrollments. The synced session copy identifies the
+completed root. Only the matching local lifecycle producer can report
+new work. Observing a continuation never marks a reply as read.
+
+The [app-server](https://learn.chatgpt.com/docs/app-server) can start a
+goal turn without UserPromptSubmit. The observer looks for a Stop hook,
+an active goal update and a successful completion for the same root turn.
+The next server start must identify a different in-progress root turn
+without a client turn ID. It must arrive within 30 seconds on the same
+connection. A client request to start work, a lost frame or a sync gap
+discards the candidate. This limit applies only to matching adjacent
+notifications. Silence never stops work or dismisses an approval.
+
+A sync gap drops starts still waiting in the observer queue. A turn already
+sent can still report its exact terminal on the same native connection.
+Steering work or replaying the previous completion does not erase this
+binding. An Interrupt that reaches the owner before a queued start prevents
+it from reviving that turn. The owner keeps at most 256 interrupted turn
+IDs privately on the selected finish. At that limit it refuses further
+automatic starts on that finish. A new prompt can still select work. The
+guard never hides a later permission request. A closure or gap also cancels
+future attempts to send a refused start for the affected connection or thread.
+
+The core accepts the handoff only on the same generation and completed
+predecessor with no pending attention. Stop and Interrupt remain the usual
+terminal signals. A failed or interrupted continuation without its terminal
+hook can report its matching end from the server. An end alone establishes
+neither success nor a permission decision.
+
+To verify with disposable data, compare a prompted turn, an automatic
+continuation and a failed continuation. Expect one start per turn, the same
+session generation, a return to idle after the end and no change to read
+evidence from observation alone. A missing enrollment, stale copy, incompatible
+notification or unobserved launch can leave a start unreported. A permission
+hint cannot repair it.
+
 ## Observe one terminal launch
 
 Use Node 24, the absolute path to the official Mac CLI and the **same absolute

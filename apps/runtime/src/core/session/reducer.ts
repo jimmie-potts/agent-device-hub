@@ -167,7 +167,10 @@ function mergeMetadata(session: StoredSession, observation: LifecycleObservation
 
 function selectTurn(session: StoredSession, turn: KnownId, consumers: readonly Consumer[], recover = false): void {
   const oldTurn = session.turn;
-  if (!sameTurn(oldTurn, turn)) retire(session, oldTurn);
+  if (!sameTurn(oldTurn, turn)) {
+    retire(session, oldTurn);
+    delete session.codexInterruptedStarts;
+  }
   for (const notice of session.notices) {
     if (notice.turn.status === 'unknown' || sameTurn(notice.turn, turn) || (!recover && !sameTurn(notice.turn, oldTurn))) continue;
     for (const consumer of consumers) if (consumer.clearOnNewTurn && !notice.acknowledgedBy.includes(consumer.id)) notice.acknowledgedBy.push(consumer.id);
@@ -378,10 +381,21 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
         if (session.notices.length >= SESSION_LIMITS.notices) return {outcome: 'ambiguous', fresh: false, capacity: true};
         rememberClaudeEnd(session, turn.id, 'unselected-stop');
       }
+      // An Interrupt can beat the observer's queued start. Guard only automatic starts on this finish.
+      // Retiring the turn itself would also dismiss a later, legitimate approval with no request ID.
+      const overtaken = event.kind === 'turn-interrupted' && bestEffort && session.identity.provider === 'codex' &&
+        session.identity.client === 'local' && session.parent.status !== 'known' && observation.parent.status !== 'known' &&
+        session.activity === 'idle' && session.notices.some(notice => sameTurn(notice.turn, session.turn));
+      if (overtaken) {
+        const blocked = session.codexInterruptedStarts ??= [];
+        if (blocked.length < SESSION_LIMITS.retiredTurns && !blocked.includes(turn.id)) blocked.push(turn.id);
+      }
       forgetTurnDialogs(session, observation);
-      if (event.kind !== 'turn-ended' && !newlyClosed && session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
+      if (event.kind !== 'turn-ended' && !newlyClosed && !overtaken && session.attention.length === previous.attention.length) {
+        return {outcome: 'stale', fresh: false};
+      }
       remember();
-      return {session, outcome: 'applied', fresh: false, ...(claudeEnd ? {attentionOnly: true} : {})};
+      return {session, outcome: 'applied', fresh: false, ...(claudeEnd || overtaken ? {attentionOnly: true} : {})};
     }
     if (comparable) {
       // An ordered, newer start is as good evidence of the new turn as a best-effort one (Hub #505). No producer sent

@@ -225,8 +225,9 @@ function occurrencesOf(observation: LifecycleObservation, before: StoredSession 
   for (const attention of attentionAdded(after.attention, before?.attention ?? [])) {
     occurrences.push({family: 'attention-cleared', data: {...base, attention, cause: causeOf(kind, attention, observation.turn)}});
   }
-  // A repeated Claude Stop can still update metadata. Only the original Stop can publish a finish.
-  const repeated = !fresh && observation.identity.provider === 'claude' && observation.ordering.status === 'unknown';
+  // A repeated Stop can still update metadata, including a hook that follows a Codex observer end.
+  const {provider, client} = observation.identity;
+  const repeated = !fresh && observation.ordering.status === 'unknown' && (provider === 'claude' || provider === 'codex' && client === 'local');
   if (kind === 'turn-ended' && !repeated) {
     const noticeId = noticeOf(before?.notices ?? [], after.notices, observation.turn);
     occurrences.push({family: 'turn-ended', data: {...base, ...(noticeId === undefined ? {} : {noticeId})}});
@@ -234,11 +235,38 @@ function occurrencesOf(observation: LifecycleObservation, before: StoredSession 
   return occurrences;
 }
 
+/**
+ * Recheck the observer's binding in the same transition that selects or ends the turn. A continuation
+ * cannot create a session, recover a conflict, or retire a wait by selecting a newer turn. The prompt
+ * hook can win the race to select it, so an end checks the actual turn history, not who selected it.
+ */
+function matchesContinuation(previous: StoredSession | undefined, observation: LifecycleObservation, startedAtMs: number): boolean {
+  const {event, turn} = observation;
+  if (!('continuation' in event)) return true;
+  const {generation, previousTurnId} = event.continuation;
+  if (previous === undefined || previous.generation !== generation || previous.parent.status === 'known' ||
+    previous.turn.status !== 'known' || turn.status !== 'known' || turn.id === previousTurnId) return false;
+  if (previous.ordering.status === 'known' || previous.watermarks.some(item => item.dimension === 'activity') ||
+    previous.unavailable.some(item => (item.dimension === 'turn' || item.dimension === 'activity' || item.dimension === 'parent') &&
+      (item.reason === 'ambiguous' || item.reason === 'lost'))) return false;
+  if (!previous.notices.some(notice => notice.turn.status === 'known' && notice.turn.id === previousTurnId) ||
+    previous.notices.some(notice => sameTurn(notice.turn, turn)) || previous.retiredTurns.includes(turn.id)) return false;
+  if (event.kind === 'turn-started') {
+    // At capacity, refuse automatic selection until another turn supersedes this predecessor.
+    const blocked = previous.codexInterruptedStarts ?? [];
+    return blocked.length < SESSION_LIMITS.retiredTurns && !blocked.includes(turn.id) &&
+      observation.observedAtMs >= startedAtMs && previous.turn.id === previousTurnId &&
+      previous.activity === 'idle' && previous.attention.length === 0;
+  }
+  return previous.activity === 'active' && previous.turn.id === turn.id && previous.retiredTurns.at(-1) === previousTurnId;
+}
+
 function observe(state: SessionState, observation: LifecycleObservation, context: TransitionContext): TransitionResult {
   const {nowMs: now} = context;
   const id = entityOf(observation.identity);
   const kind = observation.event.kind;
   const previous = state.sessions.get(id);
+  if (!matchesContinuation(previous, observation, context.startedAtMs)) return empty(state, 'stale');
   // Read evidence and a runtime end describe a known session; alone they cannot establish one.
   if (previous === undefined && (kind === 'read-observed' || kind === 'runtime-ended')) return empty(state, 'stale');
   // An observation older than the retention window is not new activity. It is judged by the wall clock, not the change's
@@ -269,7 +297,7 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   const session = reduced.session;
   if (session === undefined) return empty(state, reduced.outcome);
   const outcome = reduced.outcome === 'ambiguous' ? 'ambiguous' : 'applied';
-  // A terminal hook naming an unselected Claude prompt can only change its own waits and private guard.
+  // A terminal hook naming an unselected prompt can only change its own waits and private guard.
   if (reduced.attentionOnly === true) return changedOne(state, session, outcome, occurrencesOf(observation, previous, session, reduced.fresh));
   let displaced: {removed: TransitionResult['removed']; guards: readonly RetirementGuard[]} | undefined;
   if (full) {
