@@ -139,9 +139,41 @@ export async function activityJourney(browser: Browser): Promise<void> {
         assert.equal(writes.length, 4);
         await page.unroute('**/api/v2/authority?scope=control');
         await page.reload(); await feed(page, 'connected');
+        await world.selectActivityZones();
+        await page.reload(); await feed(page, 'connected');
+        await page.getByText(/Earlier map/).waitFor();
+        assert.equal(await button('Edit').isEnabled(), true, 'a saved observation can be corrected after a map change');
+        await button('Edit').click();
+        assert.equal(await option('Activity').inputValue(), 'cleaning');
+        assert.equal(await button('Review').isDisabled(), true);
+        await button('Use current map').click();
+        assert.equal(await option('Place').inputValue(), '');
+        assert.equal(await button('Review').isDisabled(), true);
+        await option('Place').selectOption('counter');
+        await option('Posture').selectOption('sitting');
+        await button('Review').click(); await button('Save changes').click();
+        await page.getByText('Changes saved.', {exact: true}).waitFor();
+        await page.getByText('Cleaning · Sitting · Me', {exact: true}).waitFor();
+        assert.equal(await page.locator('.activity-entry').count(), 1);
         await button('Delete').click(); await button('Confirm deletion').click();
         await page.getByText('Observation removed.', {exact: true}).waitFor();
-        assert.equal(writes.length, 5);
+        assert.equal(writes.length, 6);
+        if (width === 390) {
+          const activityUrl = page.url();
+          await page.goto('about:blank');
+          await world.addActivityPage();
+          await page.goto(activityUrl); await feed(page, 'connected');
+          for (const control of ['Older', 'Latest']) {
+            await button(control).waitFor();
+            await button('Start timer').click(); await button('Stop timer').waitFor();
+            assert.equal(await button(control).isDisabled(), true, 'paging cannot interrupt a timer');
+            await page.locator('.activity-timer').filter({hasText: /^[1-9]\d*s$/}).waitFor();
+            await button('Stop timer').click(); await button('Save observation').waitFor();
+            await button('Cancel').click(); await button(control).click();
+          }
+          await button('Older').waitFor();
+          assert.equal(writes.length, 6);
+        }
       } finally {await context.close();}
     }
   } finally {await world.close();}

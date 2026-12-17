@@ -171,7 +171,9 @@ start and end times in the browser's time zone. Enter a timing margin in
 seconds if unsure. Approximate observations stay out of exact duration
 totals. Ambiguous wall times during a clock change need an unambiguous
 alternative. If the map changes, choose **Use current map**, select the
-place again and review the retained times. Cancel discards an unsaved draft.
+place again and review the retained times. Follow the same steps to edit a
+saved observation from an earlier map. The previous revision keeps its
+original map and coverage. Cancel discards an unsaved draft.
 
 Check reported presence, vacancy, disagreement and missing evidence for
 the selected place. The latest sensor checkpoint may still be pending.

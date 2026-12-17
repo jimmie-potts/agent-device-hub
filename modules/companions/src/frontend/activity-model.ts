@@ -45,6 +45,10 @@ export function sameMap(a: MapSelection, b: MapSelection | null): boolean {
   return !!b && a.planId === b.planId && a.floorId === b.floorId && a.zoneRevision === b.zoneRevision;
 }
 export function draft(view: LabelView, selection: MapSelection, row?: LabelSummary): LabelInput {
+  if (row) {
+    const {planId, floorId, zoneRevision} = row.evidence;
+    selection = {planId, floorId, zoneRevision};
+  }
   return {action: 'label', id: row?.id ?? crypto.randomUUID(), expectedRevision: row?.revision ?? 0, selection,
     zoneId: row?.location.zoneId ?? view.zones[0]?.zoneId ?? '', activity: row?.label.activity ?? 'stationary',
     posture: row?.posture ?? 'unknown', association: row?.association === 'assumed-owner' ? 'anonymous' : row?.association ?? 'anonymous',

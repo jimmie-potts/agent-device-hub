@@ -46,6 +46,7 @@ function Labeling({context, command}: Props): React.JSX.Element {
   const generation = useRef(0);
   const active = current && context.control && context.operationsLive;
   const locked = !active || command.locked || pending !== undefined || reading;
+  const measuring = !!timer || reading;
   const currentMap = view !== undefined && form !== undefined && sameMap(form.value.selection, view.selection);
   const selected = currentMap && view.zones.some(zone => zone.zoneId === form.value.zoneId);
   const value = form?.value;
@@ -226,7 +227,7 @@ function Labeling({context, command}: Props): React.JSX.Element {
       {(pending || command.locked) && <p role="status">{command.phase !== undefined ? command.text : 'Checking the current record…'}</p>}
     </article>
     <article className="card activity-panel">
-      <div className="activity-line"><h2>Saved observations</h2><button disabled={!!timer || reading} onClick={refresh}>Refresh</button></div>
+      <div className="activity-line"><h2>Saved observations</h2><button disabled={measuring} onClick={refresh}>Refresh</button></div>
       {current && view?.records.length === 0 && <p className="hint">No observations on this page.</p>}
       {view?.records.map(row => <section className="activity-entry" key={row.id}>
         <div className="activity-line"><strong>{sameMap(row.evidence, view.selection) ? view.zones.find(zone => zone.zoneId === row.location.zoneId)?.name ?? row.location.zoneId : row.location.zoneId}</strong>
@@ -238,7 +239,7 @@ function Labeling({context, command}: Props): React.JSX.Element {
         {!sameMap(row.evidence, view.selection) && <p className="hint">Earlier map. Export to inspect the original selection.</p>}
         {row.label.uncertaintyMs > 0 && <p>Approximate · ±{duration(row.label.uncertaintyMs)}</p>}
         <div className="activity-actions">
-          {context.control && <button disabled={locked || !!timer || form?.editing === true || !sameMap(row.evidence, view.selection)} onClick={() => {
+          {context.control && <button disabled={locked || !!timer || form?.editing === true || !view.selection || view.zones.length === 0} onClick={() => {
             setForm(editor(view, row)); setNotice(''); setRemoving(undefined);
             document.getElementById('activity-editor')?.focus();
           }}>Edit</button>}
@@ -250,8 +251,8 @@ function Labeling({context, command}: Props): React.JSX.Element {
         </div>
       </section>)}
       <div className="activity-actions">
-        {before !== undefined && <button disabled={locked && !!pending} onClick={() => {setRemoving(undefined); setBefore(undefined);}}>Latest</button>}
-        {view?.more === true && <button disabled={!!pending} onClick={() => {setRemoving(undefined); setBefore(view.records.at(-1)?.revision);}}>Older</button>}
+        {before !== undefined && <button disabled={measuring || !!pending} onClick={() => {setRemoving(undefined); setBefore(undefined);}}>Latest</button>}
+        {view?.more === true && <button disabled={measuring || !!pending} onClick={() => {setRemoving(undefined); setBefore(view.records.at(-1)?.revision);}}>Older</button>}
       </div>
     </article>
   </section>;

@@ -171,6 +171,7 @@ export type World = {
   readonly musicPlaybackToken: string;
   readonly stateDir: string;
   selectActivityZones(): Promise<void>;
+  addActivityPage(): Promise<void>;
   /** Every record the runtime wrote, across restarts. */
   readonly logs: LogRecord[];
   runtime(): Runtime;
@@ -550,6 +551,23 @@ export async function startWorld(options: WorldOptions = {}, currentStep?: () =>
         assert.equal(result.status, 'synced');
         return result.copy.states().map(message => message.data);
       } finally {await reader.close();}
+    },
+    addActivityPage: async () => {
+      assert.equal(options.activity, true);
+      const headers = {authorization: 'Bearer ' + consumerToken, 'content-type': 'application/octet-stream'};
+      const response = await fetch(runtime.url + '/modules/companions/content/activity-labels', {headers});
+      assert.equal(response.status, 200);
+      const {selection} = await response.json() as {selection: object};
+      for (let i = 0; i < 51; i++) {
+        const requestId = randomUUID(), fromAtMs = Date.UTC(2026, 0, 3) + i * 2000;
+        const params = new URLSearchParams({family: 'assistant-input', target: 'activity', requestId, name: 'activity.json'});
+        const result = await fetch(runtime.url + '/api/v2/modules/companions/upload?' + params.toString(), {
+          method: 'POST', headers, body: JSON.stringify({action: 'label', id: randomUUID(), expectedRevision: 0,
+            selection, zoneId: 'work', fromAtMs, toAtMs: fromAtMs + 1000, posture: 'standing', association: 'anonymous',
+            activity: 'stationary', purpose: 'evaluation', uncertaintyMs: 0}),
+        });
+        assert.equal(result.status, 200, await result.text());
+      }
     },
     selectActivityZones: async () => {
       assert.equal(options.activity, true);
