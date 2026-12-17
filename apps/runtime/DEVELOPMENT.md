@@ -48,6 +48,9 @@ synthetic stores and controlled clocks.
 
 After `npm run build`, run
 `node --test apps/runtime/dist/tests/codex-receipt-*.test.js apps/runtime/dist/tests/codex-read-*.test.js apps/runtime/dist/tests/read-receipts.test.js apps/runtime/dist/tests/read-helper.test.js`.
+For approval observation also run `node --test apps/runtime/tests/mac-codex-hook.test.mjs`.
+Check that only a selected server suppresses its anonymous hint, a nested client
+keeps its fallback and one matching resolution leaves other waits intact.
 The focused suites cover source qualification, native request/response correlation,
 compatible version changes, oversized-frame recovery with fresh evidence, refusal of incompatible evidence,
 byte forwarding, SDK freshness, target binding and the core transaction.

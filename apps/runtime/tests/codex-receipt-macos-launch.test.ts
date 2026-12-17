@@ -18,8 +18,11 @@ void test('the Mac launcher enrolls updated Codex bundles and preserves normal l
   await writeFile(join(appDir, 'Synthetic'), `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({
     observer: process.env.CODEX_CLI_PATH?.endsWith('/bin/codex-observer.mjs') ?? false,
     native: process.env.BUNNY_CODEX_NATIVE, producer: process.env.BUNNY_CODEX_RECEIPT_PRODUCER,
+    lifecycle: process.env.BUNNY_CODEX_LIFECYCLE_PRODUCER, pid: process.env.BUNNY_CODEX_OBSERVER_PID,
   }));\n`, {mode: 0o700});
   const producer = join(root, 'absent-producer.json');
+  env.BUNNY_CODEX_OBSERVER_PID = '12345';
+  env.BUNNY_CODEX_LIFECYCLE_PRODUCER = '/unselected.json';
   // Never register or open a synthetic duplicate of Codex in LaunchServices.
   const stub = join(root, 'launch-services.mjs');
   await writeFile(stub, `import child from 'node:child_process';
@@ -27,7 +30,7 @@ import {syncBuiltinESMExports} from 'node:module';
 import {strict as assert} from 'node:assert';
 import {join} from 'node:path';
 const original = child.spawnSync;
-const [, launcher, mode, bundle, producer] = process.argv;
+const [, launcher, mode, bundle, producer, lifecycle] = process.argv;
 const selected = process.env.EXPECT_OBSERVER === 'yes';
 const native = join(bundle, 'Contents/Resources/codex-cli/bin/codex');
 let activations = 0;
@@ -39,7 +42,8 @@ child.spawnSync = (file, args, options) => {
     assert.deepEqual(args.slice(-2), ['-a', bundle]);
     if (selected) {
       const env = args.slice(0, -2).filter((_, index) => index % 2 === 1);
-      assert.equal(env.length, 5);
+      assert.equal(env.length, lifecycle ? 6 : 5);
+      if (lifecycle) assert.ok(env.includes('BUNNY_CODEX_LIFECYCLE_PRODUCER=' + lifecycle));
       assert.ok(env.includes('CODEX_CLI_PATH=' + join(launcher, '../codex-observer.mjs')));
       assert.ok(env.includes('CODEX_APP_SERVER_FORCE_CLI=1'));
       assert.ok(env.includes('BUNNY_CODEX_NATIVE=' + native));
@@ -76,21 +80,23 @@ syncBuiltinESMExports();
       assert.equal(check.status, selected ? 0 : 2);
       assert.deepEqual(JSON.parse(check.stdout), {status: selected ? 'observer-ready' : 'observer-unavailable', bundleId,
         desktop: version, build, native: selected ? `codex-cli ${cli}` : '', compatibility: 'checked-per-action', installedAcceptance: false});
-      const inspected = spawnSync(process.execPath, [LAUNCHER, '--status', bundle, producer], {env, encoding: 'utf8', timeout: 5000});
-      assert.equal(inspected.status, 0);
-      assert.deepEqual(JSON.parse(inspected.stdout), {launch: 'not-requested', coverage: 'degraded'});
-      assert.equal(inspected.stderr, '');
-      if (version === '27.1.0') {
-        const result = spawnSync(process.execPath, ['--import', stub, LAUNCHER, '--dock', bundle, producer], {
-          env: {...env, EXPECT_OBSERVER: selected ? 'yes' : 'no'}, encoding: 'utf8', timeout: 5000,
-        });
-        assert.equal(result.status, 0, result.stderr);
-        assert.deepEqual(JSON.parse(result.stdout), {launch: 'accepted', coverage: selected ? 'published' : 'degraded'});
+      for (const extra of [[], [join(root, 'local.json')]]) {
+        const inspected = spawnSync(process.execPath, [LAUNCHER, '--status', bundle, producer, ...extra], {env, encoding: 'utf8', timeout: 5000});
+        assert.equal(inspected.status, 0);
+        assert.deepEqual(JSON.parse(inspected.stdout), {launch: 'not-requested', coverage: 'degraded'});
+        assert.equal(inspected.stderr, '');
+        if (version === '27.1.0') {
+          const result = spawnSync(process.execPath, ['--import', stub, LAUNCHER, '--dock', bundle, producer, ...extra], {
+            env: {...env, EXPECT_OBSERVER: selected ? 'yes' : 'no'}, encoding: 'utf8', timeout: 5000,
+          });
+          assert.equal(result.status, 0, result.stderr);
+          assert.deepEqual(JSON.parse(result.stdout), {launch: 'accepted', coverage: selected ? 'published' : 'degraded'});
+        }
+        const launched = spawnSync(process.execPath, [LAUNCHER, bundle, producer, ...extra], {env, encoding: 'utf8', timeout: 5000});
+        assert.equal(launched.status, 0);
+        assert.deepEqual(JSON.parse(launched.stdout), selected
+          ? {observer: true, native: join(nativeDir, 'codex'), producer, ...(extra.length > 0 ? {lifecycle: extra[0]} : {})} : {observer: false});
       }
-      const launched = spawnSync(process.execPath, [LAUNCHER, bundle, producer], {env, encoding: 'utf8', timeout: 5000});
-      assert.equal(launched.status, 0);
-      assert.deepEqual(JSON.parse(launched.stdout), selected
-        ? {observer: true, native: join(nativeDir, 'codex'), producer} : {observer: false});
     }
   }
 });

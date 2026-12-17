@@ -1,3 +1,4 @@
+import {CodexAttentionPublisher, type Coverage} from './codex-attention-publisher.js';
 import {spawn} from 'node:child_process';
 import type {Readable, Writable} from 'node:stream';
 import {CodexReadObserver} from './codex-observer.js';
@@ -6,11 +7,19 @@ import {openCodexReadPublisher, type CodexReadPublisher} from './codex-publisher
 export type CodexProxyOptions = {
   native: string; args: string[]; input: Readable; output: Writable; errors: Writable;
   producer?: string; env?: NodeJS.ProcessEnv;
+  lifecycle?: {path: string; report: (coverage: Coverage) => void};
 };
 export async function runCodexProxy(options: CodexProxyOptions): Promise<{code: number | null; signal: NodeJS.Signals | null}> {
   const child = spawn(options.native, options.args, {stdio: ['pipe', 'pipe', 'pipe'], ...(options.env === undefined ? {} : {env: options.env})});
   let publisher: CodexReadPublisher | undefined, ended = false;
-  const observer = new CodexReadObserver({bind: (thread, turn) => publisher?.bind(thread, turn), accept: receipt => {publisher?.accept(receipt);}});
+  const lifecycle = options.lifecycle && new CodexAttentionPublisher(options.lifecycle.path, options.lifecycle.report);
+  const observer = new CodexReadObserver({
+    ...(lifecycle && {
+      onReady: () => {lifecycle.initialized();},
+      onAttention: fact => {lifecycle.accept(fact);},
+      onGap: () => {lifecycle.gap();},
+    }),
+    bind: (thread, turn) => publisher?.bind(thread, turn), accept: receipt => {publisher?.accept(receipt);}});
   const client = (bytes: Buffer) => {observer.observe('client', bytes);}, server = (bytes: Buffer) => {observer.observe('server', bytes);};
   const failed = () => {observer.close();};
   options.input.on('data', client); child.stdout.on('data', server);
@@ -33,7 +42,7 @@ export async function runCodexProxy(options: CodexProxyOptions): Promise<{code: 
     }
     return result;
   } finally {
-    ended = true; observer.close();
+    ended = true; lifecycle?.close(); observer.close();
     options.input.unpipe(child.stdin); options.input.removeListener('data', client); child.stdout.removeListener('data', server);
     process.removeListener('SIGTERM', terminate); process.removeListener('SIGINT', interrupt);
     // Native completion is never delayed by a slow or unavailable SDK connection.

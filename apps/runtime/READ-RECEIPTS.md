@@ -219,7 +219,11 @@ release for running observers, inspect `--check`, then repeat the operator check
 below. Do not restart the shared core solely to replace these host files. Other
 runtime changes still follow the owning installation procedure.
 
-Correlation expires after 30 seconds. Per connection, collection stops on an
+To add [observed Desktop approvals](../../docs/mac-codex-hook-qualification.md#observed-desktop-approvals),
+pass the separate local lifecycle producer as a third argument. Its enrollment
+and request lifetime are independent of reads.
+
+Read correlation expires after 30 seconds. Per connection, collection stops on an
 invalid ordinary frame, reused request ID, more than 128 pending
 requests, 256 selected threads or 65,536 distinct request IDs. A chunk with
 more than 256 frames also stops collection. These limits preserve native
@@ -256,6 +260,18 @@ executable. Use the second command for a local status check at any time.
 node /reviewed/release/apps/runtime/bin/codex-with-read.mjs --dock /Applications/ChatGPT.app /private/codex-read/producer.json
 node /reviewed/release/apps/runtime/bin/codex-with-read.mjs --status /Applications/ChatGPT.app /private/codex-read/producer.json
 ```
+
+To enable routed approvals, append the existing [Mac lifecycle producer](../../docs/mac-codex-hook-qualification.md#observed-desktop-approvals)
+to the direct launch or Dock command. Use the exact absolute path passed to
+the hook. Keep the read producer in its original position.
+
+```sh
+node /reviewed/release/apps/runtime/bin/codex-with-read.mjs --dock /Applications/ChatGPT.app /private/codex-read/producer.json /private/codex-local/producer.json
+```
+
+The two-argument launch keeps read observation and hook-only approvals.
+It reports degraded coverage for routed requests. Supplying paths to
+`--status` cannot enroll a running process or verify which files it loaded.
 
 `--dock` asks macOS to open the selected bundle or activate its running
 instance. A cold start supplies the same observer selection as the direct

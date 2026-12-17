@@ -56,7 +56,7 @@ function string(record: object, key: string): string | null {
 }
 
 /** The producer's source with the hook's name, when the supported-source definition maps that hook for that source. */
-function sourceOf(configuration: unknown, hook: string): Source | null {
+export function sourceOf(configuration: unknown, hook: string): Source | null {
   const record = plain(configuration);
   if (!record) return null;
   const provider = string(record, 'provider'), client = string(record, 'client'), hostId = string(record, 'hostId'), sourceId = string(record, 'sourceId');

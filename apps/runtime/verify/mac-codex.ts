@@ -10,6 +10,8 @@ import type {CaptureContext} from '@jimmie-potts/app-verify';
 import {sessionEntityId, type Session30Record} from '@jimmie-potts/event-contracts/v2/families';
 import type {Page, Locator} from 'playwright';
 import {SdkError, connectRemote} from '@jimmie-potts/sdk';
+import {CodexAttentionPublisher} from '../src/read-receipts/codex-attention-publisher.js';
+import {CodexReadObserver} from '../src/read-receipts/codex-observer.js';
 import {producerCredentialId, producerSource} from '../src/hook/index.js';
 import {tokenDigest, REQUEST_HEADER, type EdgeCredential} from '../src/index.js';
 import {configDirOf, credentialsOf, partTokensOf} from './paths.js';
@@ -119,7 +121,48 @@ export async function captureMacCodex(t: CaptureContext): Promise<void> {
   await working.waitFor();
   await show(working, 'Synthetic turn started: observe Working');
   await t.expect('dashboard card renders the active shared local turn as Working', async () => await working.innerText() === 'Working' && await working.isVisible());
-  // A Codex approval carries no request ID (#1867): it is raised on its turn and forgotten at that turn's Stop.
+  // The selected native connection is synthetic. The publisher, gateway, owner and cards are real.
+  let observing = false;
+  const publisher = new CodexAttentionPublisher(producer, state => {observing = state === 'observing';});
+  await publisher.enrollment;
+  const observer = new CodexReadObserver({bind: () => undefined, accept: () => {},
+    onReady: () => {publisher.initialized();}, onAttention: fact => {publisher.accept(fact);}, onGap: () => {publisher.gap();}});
+  const frame = (direction: 'client' | 'server', message: object) => {observer.observe(direction, Buffer.from(JSON.stringify(message) + '\n'));};
+  const approval = card.locator('.chip[data-chip="approval"]');
+  const rootWaits = async () => (await records()).find(record => record.id === rootId)?.attention.items;
+  try {
+    frame('client', {id: 1, method: 'initialize', params: {clientInfo: {name: 'Codex Desktop'}}});
+    frame('server', {id: 1, result: {userAgent: 'synthetic'}});
+    await t.expect('the synthetic Desktop and lifecycle producer are enrolled', () => until(() => Promise.resolve(observing)));
+    const threadId = raw.session_id, turnId = raw.turn_id;
+    await label('Demo · Two approval requests arrive together');
+    for (const id of [1, '1']) frame('server', {id, method: 'item/commandExecution/requestApproval',
+      params: {threadId, turnId, command: 'PRIVATE_CANARY'}});
+    await t.expect('two routed requests reach the core', () => until(async () => (await rootWaits())?.length === 2));
+    const both = await rootWaits();
+    const first = both?.[0]?.id, second = both?.[1]?.id;
+    await t.expect('number and string IDs establish distinct requests', () =>
+      first?.status === 'known' && second?.status === 'known' && first.id !== second.id);
+    await approval.waitFor();
+    await show(approval, 'Demo · Approval needed while both requests are open');
+    const answer = (requestId: string | number) => frame('server', {method: 'serverRequest/resolved', params: {threadId, requestId}});
+    await label('Demo · The second request ends first');
+    answer('1');
+    await t.expect('only the first approval remains', () => until(async () => {
+      const pending = await rootWaits(), remaining = pending?.[0]?.id;
+      return pending?.length === 1 && remaining?.status === 'known' && first?.status === 'known' && remaining.id === first.id;
+    }));
+    await show(approval, 'Demo · The first request still needs attention');
+    await label('Demo · The last request ends while work continues');
+    answer(1);
+    await t.expect('the active turn loses its last routed wait', () => until(async () => (await rootWaits())?.length === 0));
+    await working.waitFor();
+    await show(working, 'Demo · Back to Working before the turn ends');
+  } finally {
+    publisher.close();
+    observer.close();
+  }
+  // A hook-only Codex approval carries no request ID (#1867): it is raised on its turn and forgotten at that turn's Stop.
   await label('Send synthetic PermissionRequest; observe Waiting for approval');
   const asked = await invoke(producer, {...raw, hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: {command: 'PRIVATE_CANARY'}});
   await t.expect('PermissionRequest publishes silently', () => asked.quiet && asked.elapsed < 4000);
