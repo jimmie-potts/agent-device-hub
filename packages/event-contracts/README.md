@@ -61,6 +61,12 @@ a public registry release and is not installed by source delivery.
 Import it as `@jimmie-potts/event-contracts/v2`. It is TypeScript only and
 follows the strict profile for new code.
 
+The browser-safe `@jimmie-potts/event-contracts/v2/presence-data` entry
+shares the stock observation types and the five-second position lifetime
+used by Rooms and the activity history. The Presence Pro owner still
+registers and validates the observation family. The shared types confer
+no new read or command access.
+
 - `schemas/v2/envelope.schema.json`: the envelope every message uses. It has
   a required `subject` and `traceparent`, an absolute `dataschema` URI and a
   `kind`. It defines no `tracestate` or baggage, so a message that carries

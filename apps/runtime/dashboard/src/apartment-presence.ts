@@ -1,3 +1,4 @@
+import {POSITION_LIFETIME_MS as markerLifetimeMs} from '@jimmie-potts/event-contracts/v2/presence-data';
 import {FAMILY, SOURCE, type Occupancy, type PresenceObservation, type Tagged, type Target} from '@jimmie-potts/presence-pro/contracts';
 import {apartmentContains, type ApartmentModel, type ApartmentVector} from '../../src/apartment-model.ts';
 import type {RuntimeCopy} from './runtime-feeds.ts';
@@ -11,7 +12,6 @@ export type PresenceSlot = {target:Target;point?:PresencePoint;reason:string};
 export type PresenceSensor = {record:PresenceObservation;current:boolean;slots:PresenceSlot[]};
 export type ApartmentPresence = {synced:boolean;sensors:PresenceSensor[];rooms:Map<string,RoomPresence>;points:PresencePoint[]};
 
-const markerLifetimeMs=5000;
 const maximumSeparationMeters=.65;
 const receiptWindowMs=2500;
 const maximumReceiptSpreadMs=1200;

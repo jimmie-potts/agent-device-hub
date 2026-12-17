@@ -1,3 +1,4 @@
+import {localDate, midnight} from '../local-day.js';
 import {randomUUID} from 'node:crypto';
 import {DEVICE_HISTORY_SOURCES, deviceHistoryQuery, type DeviceHistoryQuery,
   type DeviceHistorySnapshot} from '@jimmie-potts/event-contracts/v2/assistant-actions';
@@ -10,20 +11,6 @@ import type {FieldAccess} from './sharing.js';
 export type DeviceHistoryRead = (query: DeviceHistoryQuery) => DeviceHistorySnapshot | ErrorBody;
 const MAX_PAGES = 32, ROWS_PER_PAGE = 12, MAX_CURSORS = 32, CURSOR_MS = 5 * 60_000;
 type Cursor = {taskId: string; destination: string; snapshot: DeviceHistorySnapshot; offset: number; expires: number; requestId?: string};
-
-function localDate(atMs: number, timeZone: string): string {
-  return new Intl.DateTimeFormat('sv-SE', {timeZone, year: 'numeric', month: '2-digit', day: '2-digit'}).format(atMs);
-}
-function midnight(date: string, timeZone: string): number {
-  const approximate = Date.parse(date + 'T00:00:00Z');
-  let lower = approximate - 24 * 3_600_000, upper = approximate + 24 * 3_600_000;
-  while (lower + 1 < upper) {
-    const point = Math.floor((lower + upper) / 2);
-    if (localDate(point, timeZone) < date) lower = point;
-    else upper = point;
-  }
-  return upper;
-}
 
 export function localYesterday(now: number, timeZone: string): {fromAtMs: number; toAtMs: number} {
   const today = localDate(now, timeZone);

@@ -3291,6 +3291,16 @@ account/device compatibility or map attribution.
 
 ## Companions source checks
 
+The private activity history uses the existing Companions and runtime test
+discovery. Run the shared build, type, lint, event contract and workflow
+checks, then `npm run test:companions:built`,
+`node --test apps/runtime/dist/tests/activity-history.test.js` and
+`npm run test:presence-pro:built`. Use a private temporary directory outside
+any checkout. Exercise the activity history and companion knowledge catalog
+scenarios on both transports. Inspect authenticated reads and exports,
+refused writes, clock changes, storage failures and the absence of model
+or device actions using synthetic records.
+
 For the Conversation catalog, run the root build and type check, JavaScript lint,
 the Companions suite, and the workflow checks. After building, the catalog
 admission cases can be isolated with

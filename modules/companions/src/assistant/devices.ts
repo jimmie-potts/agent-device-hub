@@ -1,7 +1,8 @@
+import {OwnerCopy} from '../owner-copy.js';
 import {ASSISTANT_LIGHT_OWNER, ASSISTANT_WEMO_OWNER, type AssistantDeviceAction, type AssistantDeviceOwner} from '@jimmie-potts/event-contracts/v2/assistant';
 import type {DeviceRecord} from '@jimmie-potts/event-contracts/v2/devices';
 import {deviceLabel, MAX_OBSERVATION_AGE_MS, observationStale, WEMO_OBSERVATION_AGE_MS,
-  type Cancel, type ModuleContext, type SyncedCopy, type TraceContext} from '@jimmie-potts/sdk';
+  type ModuleContext, type TraceContext} from '@jimmie-potts/sdk';
 export {deviceLabel, MAX_OBSERVATION_AGE_MS, observationStale, WEMO_OBSERVATION_AGE_MS} from '@jimmie-potts/sdk';
 import {literalToolDeviceId} from './control-intent.js';
 import type {ToolCall} from './provider.js';
@@ -14,18 +15,13 @@ export type DeviceReadDisplay = {
 
 /** A read-only SDK copy of one owner's device records. A gap makes the copy unavailable until it resyncs. */
 export class AssistantDeviceCopy {
-  #copy: SyncedCopy<DeviceRecord> | undefined;
-  #work: Promise<void> | undefined;
-  #retry: Cancel | undefined;
-  #delay = 1000;
-  #fresh = false;
-  #closed = false;
-  constructor(private readonly context: ModuleContext, private readonly owner: AssistantDeviceOwner) {}
-
-  start(): void {this.#work = this.#follow();}
-  records(): readonly DeviceRecord[] | undefined {
-    return this.#fresh ? this.#copy?.states().map(record => record.data) : undefined;
+  readonly #records: OwnerCopy<DeviceRecord>;
+  constructor(private readonly context: ModuleContext, private readonly owner: AssistantDeviceOwner) {
+    this.#records = new OwnerCopy(context, owner, 'device');
   }
+  start(): void {this.#records.start();}
+  records(): readonly DeviceRecord[] | undefined {return this.#records.records();}
+  async close(): Promise<void> {await this.#records.close();}
   async read(name: unknown, signal: AbortSignal, parent: TraceContext, display: DeviceReadDisplay): Promise<string> {
     const records = this.records(), now = this.context.clock.now();
     if (this.owner !== ASSISTANT_LIGHT_OWNER || signal.aborted) return readDevices(records, name, now, this.owner, display);
@@ -54,39 +50,6 @@ export class AssistantDeviceCopy {
       deadline();
       signal.removeEventListener('abort', finish);
     }
-  }
-  async close(): Promise<void> {
-    this.#closed = true;
-    this.#retry?.();
-    await this.#work;
-    await this.#copy?.close();
-  }
-
-  async #follow(): Promise<void> {
-    await this.#copy?.close();
-    this.#copy = undefined;
-    if (this.#closed) return;
-    let replacing = false;
-    try {
-      const result = await this.context.sdk.sync<DeviceRecord>(['device'], change => {
-        if (change.type === 'failed') {replacing = true; this.#resync();}
-        if (change.type === 'synced') {
-          replacing = false;
-          this.#fresh = this.#copy !== undefined;
-        }
-      }, {owner: this.owner, timeoutMs: 5000, onRestarted: () => {replacing = true; this.#fresh = false;}});
-      if (result.status !== 'synced') {this.#resync(); return;}
-      if (this.#closed) {await result.copy.close(); return;}
-      this.#copy = result.copy;
-      this.#fresh = !replacing;
-      this.#delay = 1000;
-    } catch {this.#resync();}
-  }
-  #resync(): void {
-    this.#fresh = false;
-    if (this.#closed || this.#retry !== undefined) return;
-    this.#retry = this.context.scheduler.after(this.#delay, () => {this.#retry = undefined; this.start();});
-    this.#delay = Math.min(this.#delay * 2, 30_000);
   }
 }
 
