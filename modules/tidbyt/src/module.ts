@@ -510,9 +510,22 @@ class TidbytRun {
     if (this.#closing) return;
     const copy = family === 'session' ? this.#sessions : this.#playback;
     copy.resync = undefined;
+    // The first synced notification precedes the new handle. Never mark a retained, failed handle current.
+    let installed = false;
+    let fresh = false;
+    const onRestarted = (): void => {
+      fresh = false;
+      if (this.#closing || !copy.following) return;
+      copy.lostSinceMs = this.#context.clock.now();
+      copy.following = false;
+      this.#updateFor(family, undefined);
+    };
     let result;
     try {
-      result = await this.#context.sdk.sync<object>([family], change => { this.#changed(family, change); }, {timeoutMs: SYNC_TIMEOUT_MS});
+      result = await this.#context.sdk.sync<object>([family], change => {
+        if (change.type === 'synced') fresh = true;
+        if (installed) this.#changed(family, change);
+      }, {timeoutMs: SYNC_TIMEOUT_MS, onRestarted});
     } catch {
       // The module is stopping, and its participant refuses use.
       return;
@@ -526,7 +539,8 @@ class TidbytRun {
     const previous = copy.copy;
     copy.copy = result.copy;
     if (previous !== undefined && previous !== copy.copy) this.#track(previous.close());
-    copy.following = true;
+    installed = true;
+    copy.following = fresh;
     copy.everSynced = true;
     copy.resyncDelayMs = RESYNC_FIRST_MS;
     if (copy.down) {
@@ -539,10 +553,11 @@ class TidbytRun {
   #changed(family: 'session' | 'playback', change: SyncChange<object>): void {
     const copy = family === 'session' ? this.#sessions : this.#playback;
     switch (change.type) {
-      case 'updated':
       case 'synced':
-        if (copy.following) this.#updateFor(family, change.message);
+        copy.following = true;
+        this.#updateFor(family, change.message);
         return;
+      case 'updated':
       case 'removed':
         if (copy.following) this.#updateFor(family, change.message);
         return;

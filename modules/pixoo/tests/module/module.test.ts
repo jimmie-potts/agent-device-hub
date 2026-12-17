@@ -582,6 +582,110 @@ void describe('moments', () => {
     });
   });
 
+  void it('preempts a moment on a session overflow, retains the last snapshot and waits for a replacement before admitting another', async () => {
+    const clock = new ManualClock();
+    const world = await World.open({clock, maxQueued: 8});
+    await within(world, async () => {
+      await world.start();
+      await world.outcome(await mode(world, 'work'));
+      await world.waitForSessionDashboard(await world.publishSession());
+      await world.publishPlayback();
+      const send = (id: string): Promise<RequestResult> =>
+        world.request('moment-play', MOMENT, moment(id, {startAtMs: world.now(), durationMs: 10_000}));
+      const requestId = await accepted(send('m-before'));
+      await world.tickUntil(() => world.display()?.showing === 'moment' ? true : undefined, 'the active moment', 2000);
+      const sync = world.holdSync('session');
+      try {
+        await Promise.all(Array.from({length: 12}, () => world.publishSession()));
+        await world.tickUntil(sync.started, 'the replacement request', 1000);
+        await clock.advance(500);
+        assert.equal(world.display()?.monitor.connection, 'stale');
+        assert.equal(world.display()?.monitor.sessions, 1);
+        assert.equal(world.display()?.nowPlaying.stale, false);
+        assert.equal(ended(world, requestId)?.ending, 'preempted');
+        assert.equal(await refusal(send('m-during')), 'invalid-state');
+        await world.publishSession({attention: [{id: {status: 'known', id: 'pending'}, kind: 'approval', turn: {status: 'known', id: 'turn-1'}}]});
+        await clock.advance(500);
+        assert.equal(world.display()?.monitor.connection, 'stale');
+        assert.equal(world.display()?.monitor.attention, 0);
+      } finally {
+        sync.release();
+      }
+      await world.tickUntil(() => world.display()?.monitor.connection === 'current' ? true : undefined, 'the new session snapshot', 2000);
+      assert.equal(world.display()?.monitor.attention, 1);
+      assert.equal(await refusal(send('m-pending')), 'invalid-state');
+      await world.waitForSessionDashboard(await world.publishSession());
+      assert.equal(world.display()?.moments?.playing, null, 'neither the preempted nor the refused moment replays');
+      await accepted(send('m-after'));
+    });
+  });
+
+  void it('publishes playback overflow and recovery without waiting for the active moment or coalescing timer', async () => {
+    const clock = new ManualClock();
+    const world = await World.open({clock, maxQueued: 8});
+    await within(world, async () => {
+      await world.start();
+      await world.outcome(await mode(world, 'work'));
+      await world.waitForSessionDashboard(await world.publishSession());
+      await world.publishPlayback();
+      await world.tickUntil(() => world.display()?.nowPlaying.card === true ? true : undefined, 'a fresh card', 2000);
+      const requestId = await accepted(world.request('moment-play', MOMENT, moment('m-playing', {startAtMs: world.now(), durationMs: 10_000})));
+      await world.tickUntil(() => world.display()?.showing === 'moment' ? true : undefined, 'the active moment', 2000);
+      const sync = world.holdSync('playback');
+      try {
+        await Promise.all(Array.from({length: 12}, () => world.publishPlayback()));
+        await clock.advance(0);
+        assert.equal(sync.started(), true);
+        assert.equal(world.display()?.nowPlaying.stale, true, 'loss is public without moving the clock');
+        assert.equal(world.display()?.monitor.connection, 'current');
+        assert.equal(world.display()?.moments.playing, 'm-playing');
+      } finally {
+        sync.release();
+      }
+      await clock.advance(0);
+      assert.equal(world.display()?.nowPlaying.stale, false, 'recovery is public without moving the clock');
+      assert.equal(world.display()?.moments.playing, 'm-playing');
+      const revision = world.display()?.revision;
+      await world.publishPlayback('Next');
+      await clock.advance(0);
+      assert.equal(world.display()?.revision, revision, 'ordinary changes still wait for coalescing');
+      await clock.advance(COALESCE_MS);
+      assert.notEqual(world.display()?.revision, revision);
+      assert.equal(ended(world, requestId), undefined);
+    });
+  });
+
+  void it('keeps sessions current across a playback overflow, refusal and retry', async () => {
+    const clock = new ManualClock();
+    const world = await World.open({clock, maxQueued: 8});
+    await within(world, async () => {
+      await world.start();
+      await world.outcome(await mode(world, 'work'));
+      await world.waitForSessionDashboard(await world.publishSession());
+      await world.publishPlayback();
+      await world.tickUntil(() => world.display()?.nowPlaying.card === true ? true : undefined, 'a fresh card', 2000);
+      const events = (event: string): number => world.logs().filter(entry =>
+        entry.event === event && entry.fields['bunny.operation'] === 'playback' && entry.level !== 'debug').length;
+      const sync = world.holdSync('playback');
+      try {
+        await Promise.all(Array.from({length: 12}, () => world.publishPlayback()));
+        await world.tickUntil(sync.started, 'the replacement request', 1000);
+        await clock.advance(500);
+        assert.equal(world.display()?.nowPlaying.stale, true);
+        assert.equal(world.display()?.nowPlaying.card, true);
+        assert.equal(world.display()?.monitor.connection, 'current');
+        assert.equal(events('operation.failed'), 0);
+      } finally {
+        sync.release(true);
+      }
+      await waitFor(() => events('operation.failed') === 1 ? true : undefined, 'the refused replacement');
+      assert.equal(world.display()?.nowPlaying.stale, true);
+      await world.tickUntil(() => world.display()?.nowPlaying.stale === false ? true : undefined, 'the retry', 2000);
+      assert.equal(events('operation.completed'), 1);
+      assert.equal(world.display()?.monitor.connection, 'current');
+    });
+  });
+
   void it('ends over the status base when attention arrives, with no replay', async () => {
     const clock = new ManualClock();
     const world = await World.open({clock});

@@ -192,6 +192,16 @@ and exits 1, and the service manager restarts it whole.
   later of the commit and the observation's own `observedAtMs`, as long as
   the session logic still admits it, so a duplicate after a restart, or from a hook
   whose clock runs ahead, is still dropped. A duplicate is logged at DEBUG.
+- **Claude prompt replay.** The private session row remembers up to 256
+  distinct prompts that ended in denial or emitted Stop during another
+  prompt's work or wait. Older rows start empty. A delayed start or repeated
+  Stop cannot displace live work or add a finish. A blocked Stop can lead to
+  another permission request on the same prompt. Keep that request visible
+  on a repeated Stop. Only a turn-ending denial prevents a delayed unidentified
+  approval from reopening the wait. If work finished and the next start was
+  lost, a first Stop for that other prompt still leaves both notices.
+  SessionEnd still retires the session. Its bounded retirement guard includes
+  remembered prompt IDs and gives the current and ending turns priority.
 - **Root starts and capacity.** A root start (a `session-started` observation
   without a known parent, such as a hook's SessionStart) claims no work (#397):
   a new root starts idle with no work turn, whatever turn the start carries,
@@ -980,8 +990,10 @@ JSON on stdin. For each hook it:
    or 1.2, which adds the title (`src/hook/title.ts`), the project and, at 1.2,
    the host session. The adapter checks the producer's source against the
    supported-source definition (`@jimmie-potts/event-contracts/v2/sources`).
-   Its output is byte-identical to that of agent-state's normalizers followed
-   by the earlier mapping, which `tests/hook-golden.test.ts` checks;
+   For unchanged 1.x mappings, `tests/hook-golden.test.ts` checks byte identity
+   with the retained normalizers and mapping. A
+   [Claude denial interrupt](../../docs/provider-qualification.md#claude-denial-interrupts)
+   is a runtime extension that skips title, project and host session lookup.
 3. publishes it as `org.bunny.lifecycle.observed` on
    `bunny.event.lifecycle.<session ID>` in one call to the gateway's SDK edge,
    with no stream, through the SDK's
