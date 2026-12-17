@@ -893,7 +893,8 @@ void test('edits and a short transit reset movement evidence without granting a 
 });
 
 void test('a corroborating stock report cannot grant another opener on the same kitchen track', () => {
-  for (const withdraw of [58000, 59499, 59500, 60000, 60499, 60500]) for (const edit of [true, false]) for (const projectionFirst of [undefined, 'always'] as const) {
+  for (const withdraw of [58000, 59000, 59499, 59500, 60000, 60499, 60500, 61000, 63000]) for (const edit of [true, false]) for (const projectionFirst of [undefined, 'always'] as const) {
+    const stamp = edit ? 56900 : 57000;
     const map: ApartmentZonesRecord = {...plan, zones: [
       {id: 'left', roomId: 'studio', name: 'Sink', start: [0, 0], end: [1, 1]},
       {id: 'right', roomId: 'studio', name: 'Counter', start: [1, 0], end: [2, 1]}]};
@@ -903,9 +904,12 @@ void test('a corroborating stock report cannot grant another opener on the same 
     ]}, {...(projectionFirst !== undefined ? {projectionFirst} : {}), adjust(batch, sensor) {
       const at = batch.receivedAtMs;
       const present = at >= 57000 && at < withdraw;
-      sensor.zones = [{id: 'sink', roomId: 'studio', value: present ? 'occupied' : 'unknown', receivedAtMs: known(present ? 57000 : at)}];
+      sensor.zones = [{id: 'sink', roomId: 'studio', value: present ? 'occupied' : 'unknown', receivedAtMs: known(present ? stamp : at)}];
       const flag = {channel: 'zone-sink', unit: 'binary' as const, receivedAtMs: at, possiblyCached: false};
-      if (at === 57000) batch.readings.push({...flag, status: 'reported', value: true});
+      if (at === 57000) {
+        batch.receivedAtMs = stamp;
+        batch.readings.unshift({...flag, receivedAtMs: stamp, status: 'reported', value: true});
+      }
       if (at === withdraw) batch.readings.push({...flag, status: 'missing'});
     }});
     const advance = (start: number, seconds: number) => {
@@ -915,13 +919,18 @@ void test('a corroborating stock report cannot grant another opener on the same 
     const before = estimates.kitchenOpportunity(56000); assert.ok(before);
     if (edit) {
       const active = store.document(read, 'UTC', false).intervals.at(-1); assert.ok(active);
-      estimates.edited(active.id, 56000);
+      const {id, revision: expectedRevision, fromAtMs, toAtMs} = active;
+      store.edit({action: 'correct', id, expectedRevision, replacement:
+        {fromAtMs, toAtMs, occupancy: 'occupied', posture: 'standing', association: 'anonymous'}}, 56950);
+      estimates.edited(active.id, 56950);
     }
     frame(57000, [.5], 3, map);
     if (withdraw > 58000) frame(58000, [.5], 3, map);
+    if (withdraw > 60500) for (let at = 59000; at < withdraw; at += 1000) frame(at, [.5], 3, map);
+    assert.equal(estimates.kitchenOpportunity(withdraw), undefined);
     advance(withdraw, 40);
     const after = estimates.kitchenOpportunity(withdraw + 39000); assert.ok(after);
-    assert.equal(after.visitId === before.visitId, withdraw < 60500, JSON.stringify({withdraw, edit, projectionFirst}));
+    assert.equal(after.visitId === before.visitId, withdraw !== 60500, JSON.stringify({withdraw, edit, projectionFirst}));
     db.close();
   }
 });

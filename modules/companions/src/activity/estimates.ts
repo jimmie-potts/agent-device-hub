@@ -14,7 +14,7 @@ type Departure = {visit: NonNullable<Gate['pending']>; zone: NamedFloorZone; pro
 
 /** The evidence key includes corroborating stock reports. The opener follows
  * only the uninterrupted target track, including its map and connection. */
-function kitchenTrack(frame: Frame) {
+function kitchenTrack(frame: Pick<Frame, 'support' | 'links' | 'pointAt'>) {
   const {planId, floorId, zoneRevision, sources} = frame.support.evidence;
   const links = frame.links.filter(link => link.channel.startsWith('target-'));
   const points = sources.filter(source => source.channel.startsWith('target-'));
@@ -73,6 +73,30 @@ export class ZoneEstimates {
   readonly #earliestStart = new Map<string, number>();
   constructor(private readonly save: (row: Interval, previous?: string) => void,
     private readonly readVacancies: ReadVacancies) {}
+  /** Only the question ID uses this clock. Do not wait for a slower stock
+   * report to become eligible for a duration estimate or a crossing. */
+  #track(zone: NamedFloorZone, support: Support, sensors: readonly PresenceObservation[], now: number): void {
+    const points = support.evidence.sources.filter(source => source.channel.startsWith('target-'));
+    if (points.length === 0 || support.evidence.ambiguousTargets) return;
+    const at = Math.min(...points.map(point => point.receivedAtMs));
+    if (at < (this.#earliestStart.get(zone.id) ?? 0) || this.#signals.contested(points, at) ||
+      this.#signals.vacancy(support.bindings, at, now)) return;
+    const matches: Match[] = [];
+    for (const point of points) {
+      const sensor = sensors.find(item => item.sensorId === point.sensorId);
+      const match = sensor && this.#signals.match(point, sensor, now);
+      if (!match?.point) return;
+      matches.push(match);
+    }
+    const preferred = primary(zone, matches);
+    if (!preferred || Math.max(...matches.map(item => item.latest)) - at > PAIR_SPREAD_MS) return;
+    const track = kitchenTrack({support, links: matches.map(match => match.link), pointAt: preferred.latest});
+    const prior = this.#opener;
+    if (support.location.area !== 'kitchen') this.#opener = undefined;
+    else if (!prior || prior.key !== track.key || track.at - prior.at >= variants.robust.maxGapMs) {
+      this.#opener = {id: randomUUID(), ...track};
+    } else if (track.at > prior.at) this.#opener = {id: prior.id, ...track};
+  }
   kitchenOpportunity(now: number) {
     const visits = [...this.#gates.values()].flatMap(gate => gate.pending?.last.point ? [gate.pending] : []);
     const [visit] = visits;
@@ -199,6 +223,7 @@ export class ZoneEstimates {
       const zone = map.zones.find(item => item.id === zoneId);
       if (!zone || active.has(zoneId)) continue;
       active.add(zoneId);
+      this.#track(zone, support, sensors, now);
       const gate = this.#gates.get(zoneId) ?? new ZoneFilter<Frame>(zone);
       this.#gates.set(zoneId, gate);
       if (gate.expiry !== undefined && gate.expiry <= now) this.#close(gate, 'expiry', now);
@@ -240,18 +265,7 @@ export class ZoneEstimates {
       const frame = {pointAt: preferred.latest, key, id: gate.pending?.first.id ?? randomUUID(), support, links, primary: preferred.link.sensorId,
         ...(preferred.point ? {point: preferred.point} : {})};
       gate.observe(at, preferred.point, frame, preferred.latest);
-      // An unchanged stock reading can hold the combined time back. Use the
-      // matching point's own clock solely to deduplicate an opener. Dwell and
-      // movement still use the slower evidence clock in the filter.
-      if (gate.pending && preferred.point) {
-        const prior = this.#opener;
-        const track = kitchenTrack(frame);
-        if (support.location.area !== 'kitchen') this.#opener = undefined;
-        else if (!prior || prior.key !== track.key || track.at - prior.at >= variants.robust.maxGapMs) {
-          this.#opener = {id: randomUUID(), ...track};
-        } else if (track.at > prior.at) this.#opener = {id: prior.id, ...track};
-        if (gate.pending.first === frame) landing = gate;
-      }
+      if (preferred.point && gate.pending?.first === frame) landing = gate;
       this.#drain(gate, now);
       this.#hint(gate, now);
     }
