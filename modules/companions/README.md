@@ -141,6 +141,10 @@ the track. These are provisional settings from synthetic traces.
 Two sources can support one interval. Their positions must be within
 65 cm, with no more than 1.2 seconds between the earliest and latest
 axis receipts. The same receipt limit applies to a single pair of axes.
+The filter waits for both coordinates of a new point before measuring
+motion, in either arrival order. A competing active slot can break the
+visit even when its position never reaches the map. A new visit needs
+fresh support after that conflict.
 The preferred sensor supplies the point and its motion clock. Duration
 only advances to the earliest supporting receipt across the pair. Each
 fresh reading must arrive less than 2.5 seconds after the previous one.

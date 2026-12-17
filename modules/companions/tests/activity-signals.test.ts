@@ -141,3 +141,20 @@ void test('an unprojected change across batches interrupts support while repeate
     assert.equal(index.match(reference, state, at) === undefined, displaced);
   }
 });
+
+void test('a late join cannot revive coordinates received before the first eligible binary report', () => {
+  for (const flag of ['held', 'occupancy', 'target-1-active']) {
+    const index = new SignalIndex();
+    index.receive({...batch, sequence: 12, readings: readings.slice(3)}, at);
+    const active = structuredClone(state);
+    const target = active.targets[0]; assert.ok(target);
+    active.held.receivedAtMs = active.occupancy.receivedAtMs = target.active.receivedAtMs = known(at - 500);
+    if (flag === 'held') active.held.receivedAtMs = known(at + 500);
+    if (flag === 'occupancy') active.occupancy.receivedAtMs = known(at + 500);
+    if (flag === 'target-1-active') target.active.receivedAtMs = known(at + 500);
+    index.receive({...batch, sequence: 13, receivedAtMs: at + 500, readings: [
+      {...receipt(flag, flag !== 'held'), receivedAtMs: at + 500}]}, at + 500);
+    assert.equal(index.match(reference, active, at + 500), undefined, flag);
+    if (flag !== 'target-1-active') assert.equal(index.match({...reference, channel: 'zone-stock'}, active, at + 500), undefined);
+  }
+});

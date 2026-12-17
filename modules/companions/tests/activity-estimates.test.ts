@@ -15,6 +15,7 @@ const config: ActivityConfig = {areas: [{area: 'couch', zoneId: 'sofa', reports:
 const known = <T>(value: T) => ({status: 'known' as const, value});
 const read = {mode: 'filtered', day: '1970-01-01'};
 function setup(areas = config, options: {
+  skipProjectionAt?: number;
   adjust?: (batch: SignalBatch, sensor: PresenceObservation) => void; first?: number; late?: boolean;
 } = {}) {
   const db = new DatabaseSync(':memory:');
@@ -47,10 +48,15 @@ function setup(areas = config, options: {
       }
       return sensor;
     });
+    if (options.skipProjectionAt === at) return;
     previous = sensors;
     estimates.update(map, sensors, observations(areas, map, sensors, at, 0, new Map()).at(at), at);
   };
-  return {store, estimates, frame, saved, db};
+  const project = (at: number, extra: PresenceObservation[]) => {
+    const sensors = [...previous, ...extra];
+    estimates.update(plan, sensors, observations(areas, plan, sensors, at, 0, new Map()).at(at), at);
+  };
+  return {store, estimates, frame, saved, db, project};
 }
 
 void test('two Pros, repeated receipts and silence give one inspectable estimate and no sitting claim', () => {
@@ -271,4 +277,113 @@ void test('visual estimates enforce the observation window while a manual correc
   store.edit({action: 'correct', id: visual.id, expectedRevision: visual.revision, replacement: {
     fromAtMs: 3000, toAtMs: 4800, occupancy: 'occupied', posture: 'sitting', association: 'confirmed-owner'}}, 5000);
   assert.equal(store.document(read, 'UTC', false).totals.ownerSittingMs, 1800);
+});
+
+void test('a coalesced same-value update cannot erase the break when an axis has gone stale', () => {
+  for (const skipProjectionAt of [0, 4300]) {
+    const {db, store, estimates, frame} = setup(config, {skipProjectionAt, adjust(batch, state) {
+      if (batch.receivedAtMs !== 4300) return;
+      batch.readings.pop();
+      const target = state.targets[0]; assert.ok(target);
+      target.rawMm.yReceivedAtMs = known(3000);
+    }});
+    for (const at of [1000, 2000, 3000, 4300, 5000, 6000]) frame(at);
+    estimates.end('loss', 7000);
+    assert.deepEqual(store.document(read, 'UTC', false).sessions.map(row => [row.fromAtMs, row.toAtMs]), [[1000, 3000]]);
+    db.close();
+  }
+});
+
+void test('a different Pro reporting a competing slot interrupts the visit even without a map update', () => {
+  for (const publish of [true, false]) for (const combined of [true, false]) {
+    const {db, store, estimates, frame, project} = setup();
+    const packet: SignalBatch = {sensorId: 'west', runId: '10000000-0000-0000-0000-000000000001', connection: 1,
+      mappingRevision: 1, calibrationRevision: known(3), sequence: 1, configured: ['occupancy', 'target-1-active'],
+      event: 'connected', readings: [], dropped: 0, receivedAtMs: 500};
+    estimates.receive(packet, 500);
+    for (const at of [1000, 2000, 3000]) frame(at);
+    const candidate = estimates.candidate('sofa'); assert.ok(candidate !== undefined);
+    const cue = {candidate, camera: 'pc' as const, sampledAtMs: 3100, receivedAtMs: 3200, expiresAtMs: 4900, hint: 'sitting'};
+    assert.ok(estimates.posture('sofa', {activity: () => cue}, 3200));
+    const on: SignalReading = {channel: 'target-1-active', unit: 'binary', status: 'reported', value: true,
+      receivedAtMs: 3500, possiblyCached: false};
+    const off = {...on, value: false, receivedAtMs: 3700};
+    estimates.receive({...packet, event: 'readings', sequence: 2, receivedAtMs: 3500, readings: combined ? [on, off] : [on]}, combined ? 3700 : 3500);
+    if (!combined) {
+      if (publish) {
+        const unknown = {status: 'unknown' as const};
+        project(3500, [{id: 'west', sensorId: 'west', revision: 1, mappingRevision: 1, reason: 'none', connection: 'connected', roomId: 'studio',
+          held: {value: known(false), receivedAtMs: known(1000)}, occupancy: {value: 'occupied', receivedAtMs: known(3500)}, zones: [],
+          targets: [{slot: 1, active: {value: known(true), receivedAtMs: known(3500)}, calibrationRevision: known(3), apartmentMeters: unknown,
+            rawMm: {x: unknown, y: unknown, xReceivedAtMs: unknown, yReceivedAtMs: unknown}}]}]);
+      } else project(3500, []);
+      assert.equal(estimates.candidate('sofa'), undefined);
+      estimates.receive({...packet, event: 'readings', sequence: 3, receivedAtMs: 3700, readings: [off]}, 3700);
+    }
+    project(3700, []);
+    for (const at of [4000, 5000, 6000]) frame(at);
+    estimates.end('loss', 7000);
+    const view = store.document(read, 'UTC', true);
+    assert.equal(view.totals.assumedOwnerSittingMs, 0);
+    assert.deepEqual(view.sessions.map(row => [row.fromAtMs, row.toAtMs]), [[1000, 3000], [4000, 6000]]);
+    db.close();
+  }
+});
+
+void test('split axes in either order use the elapsed motion of a complete point', () => {
+  for (const xFirst of [true, false]) {
+    const {db, store, estimates} = setup();
+    let sequence = 1, priorAt = 0, priorX = 0;
+    const runId = '10000000-0000-0000-0000-000000000000';
+    for (const [i, x] of [.5, .8, 1.1, 1.4, 1.7, 1.4, 1.1, .8, .5].entries()) {
+      const start = 1000 * (i + 1);
+      for (const second of [false, true]) {
+        const at = start + (second ? 20 : 0);
+        const xNow = xFirst || second ? x : priorX;
+        const xAt = xFirst ? start : second ? at : priorAt;
+        const yAt = !xFirst ? start : second ? at : priorAt;
+        const key = xFirst !== second ? 'target-1-x' : 'target-1-y';
+        const sample = (channel: string, value: number | boolean): SignalReading => ({channel, value, status: 'reported',
+          unit: typeof value === 'number' ? 'mm' : 'binary', receivedAtMs: at, possiblyCached: false});
+        const readings = [sample('held', false), sample('occupancy', true), sample('target-1-active', true),
+          sample(key, key.endsWith('-x') ? x * 1000 : 500)];
+        estimates.receive({sensorId: 'east', runId, connection: 1, sequence: ++sequence, mappingRevision: 1,
+          calibrationRevision: known(3), configured: readings.map(item => item.channel), event: 'readings', receivedAtMs: at, dropped: 0, readings}, at);
+        if (i === 0 && !second) continue;
+        const receivedAtMs = known(at);
+        const sensors: PresenceObservation[] = [{id: 'east', sensorId: 'east', roomId: 'studio', revision: sequence,
+          mappingRevision: 1, connection: 'connected', reason: 'none', occupancy: {value: 'occupied', receivedAtMs},
+          held: {value: known(false), receivedAtMs}, zones: [], targets: [{slot: 1, active: {value: known(true), receivedAtMs},
+            rawMm: {x: known(xNow * 1000), y: known(500), xReceivedAtMs: known(xAt), yReceivedAtMs: known(yAt)},
+            calibrationRevision: known(3), apartmentMeters: known({x: xNow, z: .5})}]}];
+        estimates.update(plan, sensors, observations(config, plan, sensors, at, 0, new Map()).at(at), at);
+      }
+      priorX = x; priorAt = start + 20;
+    }
+    estimates.end('expiry', 12000);
+    assert.equal(store.document(read, 'UTC', true).totals.estimatedPresenceMs, 8000, String(xFirst));
+    db.close();
+  }
+});
+
+void test('when a competing source disappears, an earlier point cannot establish a new visit', () => {
+  for (const reason of ['gap', 'drop', 'disconnect']) {
+    const {db, store, estimates, frame, project} = setup();
+    const packet: SignalBatch = {sensorId: 'west', runId: '10000000-0000-0000-0000-000000000001', connection: 1,
+      mappingRevision: 1, calibrationRevision: known(3), sequence: 10, configured: ['occupancy', 'target-1-active'],
+      event: 'readings', readings: [{channel: 'target-1-active', value: true, status: 'reported', unit: 'binary',
+        possiblyCached: false, receivedAtMs: 3500}], dropped: 0, receivedAtMs: 3500};
+    for (const at of [1000, 2000, 3000]) frame(at);
+    estimates.receive(packet, 3500);
+    frame(3600);
+    estimates.receive({...packet, event: reason === 'disconnect' ? 'disconnected' : 'readings',
+      readings: reason === 'disconnect' ? [] : [{channel: 'occupancy', status: 'reported', value: false, unit: 'binary',
+        receivedAtMs: 3900, possiblyCached: false}], sequence: reason === 'gap' ? 12 : 11, dropped: reason === 'drop' ? 1 : 0, receivedAtMs: 3900}, 3900);
+    project(3900, []);
+    for (const at of [4000, 5000, 6000]) frame(at);
+    estimates.end('loss', 7000);
+    assert.deepEqual(store.document(read, 'UTC', false).sessions.map(row => [row.fromAtMs, row.toAtMs]),
+      [[1000, 3000], [4000, 6000]], reason);
+    db.close();
+  }
 });

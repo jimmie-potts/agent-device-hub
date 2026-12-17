@@ -41,16 +41,19 @@ export class ZoneEstimates {
   readonly #signals = new SignalIndex();
   readonly #gates = new Map<string, Gate>();
   readonly #cues = new Map<string, {evidence: PostureEvidence; admitted: Cue}>();
-  readonly #editedAt = new Map<string, number>();
+  readonly #earliestStart = new Map<string, number>();
   constructor(private readonly save: (row: Interval) => void) {}
   receive(batch: SignalBatch, now: number): boolean {
     const change = this.#signals.receive(batch, now);
-    if (change === 'boundary') {
-      for (const gate of this.#gates.values()) {
-        if (gate.pending?.last.links.some(link => link.sensorId === batch.sensorId) === true) this.#close(gate, 'source', now);
-      }
+    if (change === 'ignored') return false;
+    for (const gate of this.#gates.values()) {
+      const pending = gate.pending;
+      if (!pending) continue;
+      const {links, point} = pending.last;
+      if (point && this.#signals.contested(links, pending.toAtMs)) this.#close(gate, 'conflict', now);
+      else if (change === 'boundary' && links.some(link => link.sensorId === batch.sensorId)) this.#close(gate, 'source', now);
     }
-    return change !== 'ignored';
+    return true;
   }
   candidate(zoneId: string): string | undefined {
     const visit = this.#gates.get(zoneId)?.pending;
@@ -91,6 +94,12 @@ export class ZoneEstimates {
     for (const span of gate.take()) if (span.toAtMs <= now) this.save(record(span, now));
   }
   #close(gate: Gate, reason: Ending, now: number): void {
+    // A second source can complete the same instant after the first projection arrives.
+    // Never reopen from an older reading once that instant has been contested.
+    if (reason === 'conflict') {
+      const id = gate.zone.id;
+      this.#earliestStart.set(id, Math.max(this.#earliestStart.get(id) ?? -1, now));
+    }
     gate.end(reason);
     this.#cues.delete(gate.zone.id);
     this.#drain(gate, now);
@@ -98,14 +107,15 @@ export class ZoneEstimates {
   end(reason: Ending, now: number): void {
     for (const gate of this.#gates.values()) this.#close(gate, reason, now);
     this.#gates.clear();
+    if (reason === 'loss') this.#signals.clear();
   }
-  lost(now: number): void {this.end('loss', now); this.#signals.clear();}
+  lost(now: number): void {this.end('loss', now);}
   discard(): void {this.#gates.clear(); this.#cues.clear(); this.#signals.clear();}
   edited(id: string, at: number): boolean {
     for (const [zone, gate] of this.#gates) if (gate.pending?.first.id === id) {
       this.#gates.delete(zone);
       this.#cues.delete(zone);
-      this.#editedAt.set(zone, at);
+      this.#earliestStart.set(zone, at + 1);
       return true;
     }
     return false;
@@ -123,6 +133,13 @@ export class ZoneEstimates {
       this.#gates.set(zoneId, gate);
       if (gate.expiry !== undefined && gate.expiry <= now) this.#close(gate, 'expiry', now);
       const {sources, ambiguousTargets} = support.evidence;
+      const at = Math.min(...sources.map(source => source.receivedAtMs));
+      if (at < (this.#earliestStart.get(zoneId) ?? 0)) continue;
+      if (sources.some(source => source.channel.startsWith('target-')) &&
+          (ambiguousTargets || this.#signals.contested(sources, at))) {
+        this.#close(gate, 'conflict', now);
+        continue;
+      }
       const matches: Match[] = [];
       for (const source of sources) {
         const sensor = sensors.find(item => item.sensorId === source.sensorId);
@@ -136,10 +153,7 @@ export class ZoneEstimates {
       // The stream and the coalesced projection arrive separately. Never count an unaligned pair.
       if (matches.length === 0 || matches.length !== sources.length) continue;
       const preferred = primary(zone, matches);
-      const at = Math.min(...sources.map(source => source.receivedAtMs));
-      if (at <= (this.#editedAt.get(zoneId) ?? -1)) continue;
-      if (!preferred || Math.max(...matches.map(item => item.latest)) - at > PAIR_SPREAD_MS ||
-        (ambiguousTargets && matches.some(item => item.point))) {
+      if (!preferred || Math.max(...matches.map(item => item.latest)) - at > PAIR_SPREAD_MS) {
         this.#close(gate, 'conflict', now);
         continue;
       }
