@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {existsSync} from 'node:fs';
 import {test} from 'node:test';
 import {checkDesktop, desktopCoverage, isDesktopExecutionHelper, type DesktopLaunch} from '../src/read-receipts/codex-dock.js';
 
@@ -125,13 +126,13 @@ void test('the Mac role filter returns only a unique execution helper under the 
   };
   const valid = ['exec-server', ...flags];
   await run(valid, async pid => {
-    assert.equal(isDesktopExecutionHelper(parent, pid, executable), true);
+    assert.equal(isDesktopExecutionHelper(parent, pid, executable), existsSync('/Library/Developer/CommandLineTools/usr/bin/python3'));
     assert.equal(isDesktopExecutionHelper(parent, parent, executable), false);
     assert.equal(isDesktopExecutionHelper(pid, pid, executable), false);
     assert.equal(isDesktopExecutionHelper(parent, pid, executable.replace('[1]+', '1')), false);
     await run(valid, () => assert.equal(isDesktopExecutionHelper(parent, pid, executable), false));
   });
-  for (const args of [['app-server', ...flags], ['app-server', ...valid], [...valid, 'extra'], [...valid.slice(0, -1), 'app-server']]) {
+  for (const args of [[valid.join(' ')], ['app-server', ...flags], ['app-server', ...valid], [...valid, 'extra'], [...valid.slice(0, -1), 'app-server']]) {
     await run(args, pid => assert.equal(isDesktopExecutionHelper(parent, pid, executable), false));
   }
 });

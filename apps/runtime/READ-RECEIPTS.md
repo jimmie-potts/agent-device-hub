@@ -298,13 +298,22 @@ Desktop can start an execution helper (`exec-server`) directly alongside
 the observed `app-server`. Both use the same executable. If the active
 observer has exactly one running server and Desktop has one extra direct
 candidate, the launcher asks macOS `pgrep` to match the helper’s full
-launch form under that parent. Only the single expected process ID can
-confirm the helper. A changed flag layout, another server, an ambiguous
-match or a failed check leaves coverage degraded.
+launch form under that parent. The only match must be that candidate.
+A positional argument containing the same words can look identical to
+`pgrep`, so the launcher also checks the process’s argument count.
 
-The launcher reads process names and IDs. The OS checks the role pattern
-locally and returns no argument text. The result is advisory and can
-change immediately. Releases without the lifecycle observer's status signal
+For this two-process layout, the Mac needs the Python executable in
+`/Library/Developer/CommandLineTools/usr/bin`. The isolated helper asks
+[Darwin](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sysctl.c#L1286-L1295)
+only for the count and one padding byte. It returns an exit status.
+Neither check gives the launcher argument text. Missing tools, different
+flags, an extra app server or an ambiguous result leave coverage degraded.
+No installer runs.
+
+This check describes the supported launch pattern. A fabricated process
+can imitate it, for example by padding a joined argument with empty ones.
+The result is advisory and can change immediately. Releases without the
+lifecycle observer's status signal
 report `degraded` even when read collection works. Receipt enrollment stays
 independent. Never infer a session state or approval from this check.
 

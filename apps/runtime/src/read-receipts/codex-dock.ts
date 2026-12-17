@@ -1,5 +1,6 @@
 import {spawnSync} from 'node:child_process';
 import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
 
 type Coverage = 'observing' | 'published' | 'degraded';
@@ -19,7 +20,13 @@ export function isDesktopExecutionHelper(parent: string, candidate: string, exec
     ' --environment-id [[:alnum:]_-]{11,}$';
   const result = spawnSync('/usr/bin/pgrep', ['-P', parent, '-f', '-x', pattern],
     {encoding: 'utf8', timeout: 500, maxBuffer: 256, stdio: ['ignore', 'pipe', 'ignore']});
-  return result.status === 0 && !result.error && result.stdout.trim() === candidate;
+  if (result.status !== 0 || result.error || result.stdout.trim() !== candidate) return false;
+  // A positional prompt can contain the entire apparent command. Check the
+  // kernel's count separately. Avoid Apple's tool-install prompt if absent.
+  const check = fileURLToPath(new URL('../../../bin/codex-execution-argc.py', import.meta.url));
+  const count = spawnSync('/Library/Developer/CommandLineTools/usr/bin/python3', ['-I', '-B', '-S', check, candidate],
+    {timeout: 750, env: {}, stdio: 'ignore'});
+  return count.status === 0 && !count.error;
 }
 
 /** Only advisory. The observer owns its title. No title or process identity authorizes a lifecycle event. */
