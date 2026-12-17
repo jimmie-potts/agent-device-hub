@@ -2,6 +2,8 @@
 
 [Hub #2](https://github.com/jimmie-potts/agent-device-hub/issues/2) owns this source contract. [Provider qualification](provider-qualification.md) owns the version/evidence matrix and required-client stops. The `agent-lifecycle-contract` OpenSpec capability defines the observable requirements. This package validates metadata; it implements no reducer, emitter, listener, storage or installation.
 
+The current runtime uses [versioned lifecycle observations](../packages/event-contracts/MAPPING.md#lifecycle-observation). Its Claude question card extension uses `lifecycle/2.5` for a request without an ID and its identified completion. This 1.x contract and the retained Hub keep their released rules.
+
 ## Artifact and validation
 
 `@jimmie-potts/agent-lifecycle-contracts` 1.2.0 contains the Draft 2020-12 schemas at `schemas/lifecycle-v1.schema.json`, `schemas/lifecycle-v1.1.schema.json` and `schemas/lifecycle-v1.2.schema.json`, their common TypeScript/Python fixture corpora, TypeScript exports and Python `agent_lifecycle_contracts`. `validateEvent` / `validate_event` return a detached `{ok:true,value}` or exactly `{ok:false,code:"invalid-event"}`. Errors expose no input, field names or provider exceptions. `deduplicationKey` / `deduplication_key` return `{kind,key}` or null for invalid input.

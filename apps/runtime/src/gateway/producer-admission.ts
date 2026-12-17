@@ -2,7 +2,7 @@ import {READ_RECEIPT_SCHEMA, type Lifecycle21Observation} from '@jimmie-potts/ev
 import {isReadReceipt, receiptQualification} from '../read-receipts/qualification.js';
 import {SCHEMA_BASE, errorBody, type ErrorBody, type Message} from '@jimmie-potts/event-contracts/v2';
 import {DESKTOP_METADATA_SCHEMA, VOLCANO_OBSERVATION_SCHEMA, type DesktopMetadataSnapshot, type LifecycleObservation, type VolcanoObservation} from '@jimmie-potts/event-contracts/v2/families';
-import {LIFECYCLE_SCHEMA} from '../hook/observation.js';
+import {LIFECYCLE_SCHEMA, ownsQuestionDialog} from '../hook/observation.js';
 import {producerSource} from '../hook/producer.js';
 
 const PRODUCER = /^bunny\/parts\/hub-[0-9a-f]{32}$/;
@@ -29,6 +29,12 @@ const NATIVE_LIFECYCLE_SCHEMAS: readonly string[] = ['2.2', '2.3', '2.4'].map(ve
 export function checkNativeIdentity(message: Message): ErrorBody | undefined {
   return NATIVE_LIFECYCLE_SCHEMAS.includes(message.dataschema)
     ? errorBody('forbidden', {detail: 'the native assistant source is reported only by its in-process producer'}) : undefined;
+}
+
+/** A question dialog is a new hook contract. Bind it to the converted hook credential on either entry. */
+export function checkQuestionIdentity(message: Message): ErrorBody | undefined {
+  return ownsQuestionDialog(message) ? undefined
+    : errorBody('forbidden', {detail: 'the producer credential does not own this Claude dialog'});
 }
 
 /** Additional private-ingress admission; released local producer configuration stays unchanged. */

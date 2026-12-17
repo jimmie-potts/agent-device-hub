@@ -979,7 +979,7 @@ JSON on stdin. For each hook it:
 
 1. reads the client's existing lifecycle 1.x producer file, or an explicitly
    qualified private HTTPS producer;
-2. builds the 2.0 `lifecycle` observation that
+2. builds the versioned `lifecycle` observation that
    [MAPPING.md](../../packages/event-contracts/MAPPING.md#lifecycle-observation)
    describes with the runtime's own adapter (`src/hook/adapter.ts`, #1865):
    `normalizeHook`, or `enrichHook` for a producer that selected lifecycle 1.1
@@ -990,6 +990,9 @@ JSON on stdin. For each hook it:
    with the retained normalizers and mapping. A
    [Claude denial interrupt](../../docs/provider-qualification.md#claude-denial-interrupts)
    is a runtime extension that skips title, project and host session lookup.
+   [Claude question cards](../../docs/provider-qualification.md#claude-question-cards)
+   use `lifecycle/2.5` for the request and its tool completion. Other hook
+   events keep `lifecycle/2.0`. A question answer leaves permissions intact.
 3. publishes it as `org.bunny.lifecycle.observed` on
    `bunny.event.lifecycle.<session ID>` in one call to the gateway's SDK edge,
    with no stream, through the SDK's
@@ -2572,11 +2575,11 @@ The catalog holds:
   Line; a write whose answer is lost is uncertain and shows the wall held and
   degraded, its `device/2.1` record's `held` naming that write (#975), until the
   next mode command;
-- agent hooks through the 2.0 hook script (#926), with an unchanged 1.x producer
-  file: a session, an approval prompt raised and cleared, a finished turn, the
-  producer's credential refused a command and a read, a hook while the runtime is
-  stopped exiting quietly within its budget, its observation lost, and the next
-  hook reaching the restarted runtime;
+- agent hooks through the 2.0 hook script (#926) with an unchanged 1.x producer
+  file. A question is answered while a permission stays pending. The permission
+  then clears and the turn finishes. The producer's credential cannot command
+  or read. A hook sent while the runtime is stopped exits quietly within its
+  budget and its observation is lost. The next hook reaches the restarted runtime.
 - the [Codex Desktop module](../../modules/codex-desktop/README.md) (#926) with a
   simulated marker: a top-level Desktop session reads unread while Desktop lists
   it and read once it does not, a subagent gets no read evidence, an unusable

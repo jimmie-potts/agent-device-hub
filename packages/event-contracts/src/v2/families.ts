@@ -142,6 +142,9 @@ export type LifecycleEvent =
   | {kind: 'turn-waiting' | 'turn-uncertain'}
   | {kind: 'turn-ended'; result: NoticeResult}
   | {kind: 'question-continuing' | 'attention-input' | 'attention-approval' | 'attention-resolved'; attention: KnownId}
+  /** Claude Code card only (lifecycle/2.5). PermissionRequest has no request ID. Completion names the tool use. */
+  | {kind: 'question-continuing'; dialog: 'question'; attention: {status: 'unknown'}}
+  | {kind: 'attention-resolved'; dialog: 'question'; attention: {status: 'known'; id: string}}
   | {kind: 'read-observed'; state: 'read' | 'unread'}
   | ({kind: 'evidence-unavailable'} & Unavailable);
 /**
@@ -515,6 +518,7 @@ export const coreFamilies: readonly CoreFamily[] = [
   define('lifecycle', 'occurrence', 'org.bunny.lifecycle.observed', checkLifecycle, '2.2'),
   define('lifecycle', 'occurrence', 'org.bunny.lifecycle.observed', checkLifecycle, '2.3'),
   define('lifecycle', 'occurrence', 'org.bunny.lifecycle.observed', checkLifecycle, '2.4'),
+  define('lifecycle', 'occurrence', 'org.bunny.lifecycle.observed', checkLifecycle, '2.5'),
   define('desktop-metadata', 'occurrence', 'org.bunny.desktop-metadata.observed', checkDesktopMetadata),
   define('volcano-observation', 'occurrence', 'org.bunny.volcano-observation.observed', checkVolcanoObservation),
   define('attention-raised', 'occurrence', 'org.bunny.attention.raised', checkRaised),

@@ -49,14 +49,17 @@ export const DEFAULT_CONSUMERS: readonly Consumer[] = Object.freeze([
 /** A session's activity as the logic holds it. */
 export type Activity = 'unknown' | 'active' | 'idle' | 'interrupted';
 
-/** One stored session. Everything up to `hostSessionId` is public; the rest is the logic's private bookkeeping. */
+/** A Claude card has no request ID. Keep its observation instant and any overlap private to the owner. */
+export type HeldAttention = Attention & {questionDialog?: {observedAtMs: number; overlap?: true}};
+
+/** One stored session. Its public record omits the owner's private bookkeeping. */
 export type StoredSession = {
   /** The session's entity ID, from its identity. */
   id: string;
   /** The core revision of the transaction that created it. */
   generation: number;
   identity: Identity; parent: Parent; turn: KnownId; activity: Activity;
-  attention: Attention[]; notices: Notice[];
+  attention: HeldAttention[]; notices: Notice[];
   /** Read evidence from the session's own observations. A kept read receipt shows the record as read. */
   read: 'unknown' | 'read' | 'unread';
   /** Explicit read provenance, published in the outcome claim and kept only while its generation, turn and notice still hold. */
@@ -90,6 +93,8 @@ export type StoredSession = {
   retiredTurns: string[];
   /** Root Claude denials and Stops received during other work. A Stop can be blocked and allow another request. */
   claudePromptEnds?: {id: string; kind: 'denial' | 'unselected-stop'}[];
+  /** Latest producer instant through which a card was actually retired on each retained Claude prompt. */
+  claudeCardRetirements?: {id: string; throughMs: number}[];
   /** Semantic duplicate keys: the observation's key and its content's, and collision markers. */
   seen: {key: string; content: string}[];
   /** Per-dimension ordering watermarks. */

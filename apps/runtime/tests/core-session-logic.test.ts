@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import type {DatabaseSync} from 'node:sqlite';
 import type {TestContext} from 'node:test';
 import type {Identity, Label, LifecycleEvent, LifecycleObservation, Parent, Session30Record, Title} from '@jimmie-potts/event-contracts/v2/families';
+import {lifecycleMessage as hookMessage} from '../src/hook/observation.js';
 import type {Deriver} from '../src/core/store.js';
 import {World, lifecycleMessage} from './fixtures/store-world.js';
 import {it, manualClock} from './support.js';
@@ -61,7 +62,9 @@ class Sessions {
 
   /** Takes one observation and gives its outcome word, or the refusal's code. */
   async take(observation: LifecycleObservation): Promise<string> {
-    const result = await this.world.take(lifecycleMessage(observation, this.now()));
+    const message = lifecycleMessage(observation, this.now());
+    const result = await this.world.take('dialog' in observation.event
+      ? {...message, dataschema: hookMessage(observation).draft.dataschema} : message);
     return result.ok ? result.outcome : result.code;
   }
 
@@ -355,6 +358,303 @@ it('a resolution for another request ID leaves a known-ID approval', async conte
   await s.observe('session', known('attention-resolved', 'tool-y'), {turn: 'p1'});
   await s.observe('session', ended, {turn: 'p1'});
   assert.deepEqual(approvals(s.record('session')), [['p1', 'request']]);
+});
+
+const card: LifecycleEvent = {kind: 'question-continuing', dialog: 'question', attention: {status: 'unknown'}};
+const completeCard = (id: string): LifecycleEvent => ({kind: 'attention-resolved', dialog: 'question', attention: {status: 'known', id}});
+
+it('a Claude card survives restart and only its later completion can remove it', async context => {
+  const s = await Sessions.open(context, claude);
+  for (const id of ['one', 'two']) {
+    await s.observe(id, started);
+    await s.observe(id, card);
+  }
+  await s.observe('one', known('attention-approval', 'tool'));
+  await s.observe('one', unknownApproval);
+  await s.observe('one', {kind: 'attention-input', attention: {status: 'unknown'}});
+  const held = s.record('one').attention.items;
+  await s.world.crashAndRestart();
+  s.advance(1000);
+  await s.observe('one', completeCard('stale'), {atMs: START - 1});
+  await s.observe('one', completeCard('late'), {turn: 'other'});
+  assert.deepEqual(s.record('one').attention.items, held);
+  await s.observe('one', completeCard('tool'));
+  assert.deepEqual(s.record('one').attention.items, held.filter(item => item.kind !== 'question'));
+  assert.deepEqual(s.record('two').attention.items.map(item => item.kind), ['question']);
+  const cleared = s.world.published.filter(item => item.message.type === 'org.bunny.attention.cleared');
+  assert.equal(cleared.length, 1);
+  assert.equal(JSON.stringify(s.world.published).includes('questionDialog'), false);
+  await s.observe('one', card);
+  s.advance(1000);
+  assert.equal(await s.observe('one', completeCard('tool')), 'duplicate');
+  assert.equal(s.record('one').attention.items.length, held.length);
+});
+
+for (const resolution of ['answer', 'denial']) {
+  it(`a Claude card after a blocked Stop survives restart and a repeated Stop until ${resolution}`, async context => {
+    const s = await Sessions.open(context, claude);
+    await s.observe('one', started);
+    await s.observe('one', ended);
+    const notices = s.record('one').outcome.notices;
+    assert.equal(notices.length, 1);
+    await s.world.crashAndRestart();
+    s.advance(1);
+    await s.observe('one', known('attention-approval', 'unrelated'));
+    await s.observe('one', card);
+    const waiting = s.record('one').attention.items;
+    assert.deepEqual(waiting.map(item => item.kind).sort(), ['approval', 'question']);
+    s.advance(1);
+    await s.observe('one', ended);
+    assert.deepEqual(s.record('one').attention.items, waiting);
+    await s.observe('one', resolution === 'answer' ? completeCard('answer') : {kind: 'turn-interrupted'});
+    assert.deepEqual(s.record('one').attention.items, waiting.filter(item => item.kind === 'approval'));
+    assert.deepEqual(s.record('one').outcome.notices, notices);
+    if (resolution === 'denial') {
+      await s.world.crashAndRestart();
+      assert.equal(await s.observe('one', card), 'stale');
+    }
+  });
+}
+
+it('a Claude card on another prompt survives a repeated Stop, then denial guards session reuse', async context => {
+  const s = await Sessions.open(context, claude);
+  const other = {turn: 'other'};
+  await s.observe('one', started);
+  await s.observe('one', unknownApproval);
+  await s.observe('one', ended, other);
+  s.advance(1);
+  await s.observe('one', card, other);
+  await s.world.crashAndRestart();
+  s.advance(1);
+  await s.observe('one', ended, other);
+  assert.deepEqual(s.record('one').attention.items.map(item => item.kind).sort(), ['approval', 'question']);
+  await s.observe('one', {kind: 'turn-interrupted'}, other);
+  assert.deepEqual(approvals(s.record('one')), [['turn-1', 'no-id']]);
+  assert.equal(s.record('one').attention.items.length, 1);
+  assert.equal(s.record('one').outcome.notices.length, 0);
+  await s.observe('one', {kind: 'runtime-ended'});
+  await s.world.crashAndRestart();
+  s.advance(1);
+  await s.observe('one', started, {turn: 'next'});
+  await s.observe('one', card, other);
+  assert.deepEqual(s.record('one').attention.items, []);
+  await s.observe('one', card, {turn: 'next'});
+  assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['question']);
+});
+
+it('Claude cards arriving after Interrupt cannot reopen a prompt across restart', async context => {
+  const s = await Sessions.open(context, claude);
+  await s.observe('one', started);
+  await s.observe('one', known('question-continuing', 'keep'));
+  await s.observe('one', {kind: 'attention-input', attention: {status: 'unknown'}});
+  await s.observe('one', card, {turn: 'other'});
+  await s.observe('two', started);
+  await s.observe('two', card);
+  const before = s.record('one').attention.items;
+  s.advance(1);
+  await s.observe('one', {kind: 'turn-interrupted'});
+  const raised = (): number => s.world.published.filter(item => item.message.type === 'org.bunny.attention.raised').length;
+  for (const restart of [false, true]) {
+    if (restart) await s.world.crashAndRestart();
+    const count = raised();
+    assert.equal(await s.observe('one', card, {atMs: START}), 'stale');
+    assert.deepEqual(s.record('one').attention.items, before);
+    assert.equal(raised(), count);
+    assert.equal(s.record('one').outcome.notices.length, 0);
+    assert.deepEqual(s.record('two').attention.items.map(item => item.kind), ['question']);
+  }
+  await s.observe('one', {kind: 'question-continuing', attention: {status: 'unknown'}});
+  assert.equal(s.record('one').attention.items.length, before.length + 1, 'the generic question is independent');
+  await s.observe('one', started, {turn: 'next'});
+  await s.observe('one', card, {turn: 'next'});
+  assert.ok(s.record('one').attention.items.some(item => item.kind === 'question' && item.turn.status === 'known' && item.turn.id === 'next'));
+});
+
+it('Claude cards with identical payloads and different message IDs remain ambiguous across restart', async context => {
+  const s = await Sessions.open(context, claude);
+  await s.observe('one', started);
+  await s.observe('one', unknownApproval);
+  const sameInstant = s.observation('one', card);
+  await s.take(sameInstant);
+  await s.take(structuredClone(sameInstant));
+  const held = s.record('one').attention.items;
+  assert.deepEqual(held.map(item => item.kind).sort(), ['approval', 'question']);
+  await s.world.crashAndRestart();
+  s.advance(1);
+  await s.observe('one', completeCard('old-tool'), {atMs: START - 1});
+  await s.observe('one', completeCard('new-tool'));
+  assert.deepEqual(s.record('one').attention.items, held);
+  assert.equal(s.world.published.some(item => item.message.type === 'org.bunny.attention.cleared'), false);
+  await s.observe('one', ended);
+  assert.deepEqual(s.record('one').attention.items, []);
+});
+
+for (const openedAt of [1, 2, 3, 4]) {
+  it(`a Claude card observed at +${String(openedAt)} after delivery of the +3 answer across two restarts`, async context => {
+    const s = await Sessions.open(context, claude);
+    s.advance(20);
+    await s.observe('one', started, {atMs: START});
+    await s.observe('one', unknownApproval, {atMs: START});
+    await s.observe('one', card, {atMs: START + 1});
+    await s.observe('one', completeCard('first'), {atMs: START + 3});
+    assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['approval']);
+    await s.world.crashAndRestart();
+    await s.observe('one', card, {atMs: START + openedAt,
+      ...(openedAt === 1 ? {title: {source: 'user', value: 'Changed'} as const} : {})});
+    const waiting = s.record('one').attention.items;
+    assert.deepEqual(waiting.map(item => item.kind).sort(), ['approval', 'question']);
+    await s.world.crashAndRestart();
+    await s.observe('one', completeCard('second'), {atMs: START + 5});
+    const after = s.record('one').attention.items;
+    assert.deepEqual(after, openedAt > 3 ? waiting.filter(item => item.kind === 'approval') : waiting);
+    assert.equal(JSON.stringify(s.world.published).includes('claudeCardRetirements'), false);
+    await s.observe('one', {kind: 'turn-interrupted'});
+    assert.deepEqual(s.record('one').attention.items, []);
+  });
+}
+
+it('an unpaired Claude card answer cannot resolve a future card or mark it as overlapping', async context => {
+  const s = await Sessions.open(context, claude);
+  s.advance(20);
+  await s.observe('one', started, {atMs: START});
+  await s.observe('one', completeCard('early'), {atMs: START + 3});
+  await s.world.crashAndRestart();
+  await s.observe('one', card, {atMs: START + 2});
+  assert.equal(await s.observe('one', completeCard('early'), {atMs: START + 4}), 'duplicate');
+  assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['question']);
+  await s.observe('one', completeCard('real'), {atMs: START + 5});
+  assert.deepEqual(s.record('one').attention.items, []);
+});
+
+it('a Claude card answer on a different prompt in the same session cannot mark a card as overlapping', async context => {
+  const s = await Sessions.open(context, claude);
+  s.advance(20);
+  await s.observe('one', started, {atMs: START});
+  await s.observe('one', card, {turn: 'other', atMs: START + 1});
+  await s.observe('one', completeCard('first'), {turn: 'other', atMs: START + 3});
+  await s.observe('one', card, {atMs: START + 2});
+  await s.observe('one', completeCard('second'), {atMs: START + 4});
+  assert.deepEqual(s.record('one').attention.items, []);
+});
+
+for (const openedAt of [2, 4, 5]) {
+  it(`a Claude card observed at +${String(openedAt)} remains independent of an earlier card retired by Stop at +4`, async context => {
+    const s = await Sessions.open(context, claude);
+    s.advance(20);
+    await s.observe('one', started, {atMs: START});
+    await s.observe('one', card, {atMs: START + 1});
+    await s.observe('one', ended, {atMs: START + 4});
+    assert.deepEqual(s.record('one').attention.items, []);
+    await s.world.crashAndRestart();
+    await s.observe('one', card, {atMs: START + openedAt});
+    await s.observe('one', completeCard('answer'), {atMs: START + openedAt + 1});
+    assert.deepEqual(s.record('one').attention.items.map(item => item.kind), openedAt > 4 ? [] : ['question']);
+  });
+}
+
+it('a Claude Stop without a card does not make a delayed card ambiguous', async context => {
+  const s = await Sessions.open(context, claude);
+  s.advance(20);
+  await s.observe('one', started, {atMs: START});
+  await s.observe('one', ended, {atMs: START + 4});
+  await s.observe('one', card, {atMs: START + 2});
+  await s.observe('one', completeCard('answer'), {atMs: START + 3});
+  assert.deepEqual(s.record('one').attention.items, []);
+});
+
+it('a delayed Claude Stop predating a newer overlapping card cannot clear it', async context => {
+  const s = await Sessions.open(context, claude);
+  s.advance(20);
+  await s.observe('one', started, {atMs: START});
+  await s.observe('one', card, {atMs: START + 1});
+  await s.observe('one', card, {atMs: START + 5});
+  await s.world.crashAndRestart();
+  await s.observe('one', ended, {atMs: START + 4});
+  assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['question']);
+  await s.observe('one', {kind: 'turn-interrupted'});
+  assert.deepEqual(s.record('one').attention.items, []);
+});
+
+it('a Claude card retirement cannot move backwards when Stop clears a delayed card', async context => {
+  const s = await Sessions.open(context, claude);
+  s.advance(20);
+  await s.observe('one', started, {atMs: START});
+  await s.observe('one', card, {atMs: START + 1});
+  await s.observe('one', completeCard('first'), {atMs: START + 8});
+  await s.observe('one', card, {atMs: START + 2});
+  await s.observe('one', ended, {atMs: START + 4});
+  assert.deepEqual(s.record('one').attention.items, []);
+  await s.world.crashAndRestart();
+  await s.observe('one', card, {atMs: START + 6});
+  await s.observe('one', completeCard('second'), {atMs: START + 9});
+  assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['question']);
+});
+
+it('only the newest 256 distinct Claude card retirements survive privately across restart', async context => {
+  const s = await Sessions.open(context, claude);
+  await s.observe('one', started);
+  for (let index = 0; index <= 256; index++) {
+    const turn = 'prompt-' + String(index);
+    await s.observe('one', card, {turn});
+    s.advance(1);
+    await s.observe('one', completeCard('answered'), {turn});
+  }
+  await s.world.crashAndRestart();
+  const session = s.world.store.sessions()[0];
+  assert.deepEqual(session?.claudeCardRetirements, Array.from({length: 256}, (_, i) =>
+    ({id: 'prompt-' + String(i + 1), throughMs: START + i + 2})));
+  assert.deepEqual(session.retiredTurns, []);
+  assert.equal(JSON.stringify(s.world.store.records()).includes('claudeCardRetirements'), false);
+  assert.equal(JSON.stringify(s.world.published).includes('claudeCardRetirements'), false);
+});
+
+it('a failed Claude card removal commits neither the retirement nor the answer', async context => {
+  let failing = false;
+  const s = await Sessions.open(context, claude, {derivers: [() => { if (failing) throw new Error('synthetic failure'); }]});
+  await s.observe('one', started);
+  await s.observe('one', card);
+  s.advance(1);
+  failing = true;
+  assert.equal(await s.observe('one', completeCard('answer')), 'storage-failed');
+  await s.world.crashAndRestart([]);
+  assert.equal(s.world.store.sessions()[0]?.claudeCardRetirements, undefined);
+  assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['question']);
+  await s.observe('one', completeCard('answer'));
+  assert.deepEqual(s.record('one').attention.items, []);
+});
+
+it('a Claude card with the same timestamp arriving after one answer remains ambiguous', async context => {
+  const s = await Sessions.open(context, claude);
+  await s.observe('one', started);
+  const sameInstant = s.observation('one', card);
+  await s.take(sameInstant);
+  s.advance(1);
+  await s.observe('one', completeCard('first'));
+  assert.deepEqual(s.record('one').attention.items, []);
+  await s.world.crashAndRestart();
+  await s.take(structuredClone(sameInstant));
+  s.advance(1);
+  await s.observe('one', completeCard('first'));
+  await s.observe('one', completeCard('second'));
+  assert.deepEqual(s.record('one').attention.items.map(item => item.kind), ['question']);
+});
+
+it('Claude card overlap waits for a terminal event, and a generic question always survives', async context => {
+  const s = await Sessions.open(context, claude);
+  const generic: LifecycleEvent = {kind: 'question-continuing', attention: {status: 'unknown'}};
+  for (const id of ['stop', 'interrupt', 'retire', 'generic-first', 'generic-last']) {
+    await s.observe(id, started);
+    await s.observe(id, id === 'generic-first' ? generic : card);
+    s.advance(1);
+    await s.observe(id, id === 'generic-last' ? generic : card);
+    s.advance(1);
+    await s.observe(id, completeCard('tool'));
+    assert.equal(s.record(id).attention.items.length, 1);
+    if (id === 'retire') await s.observe(id, started, {turn: 'next'});
+    else await s.observe(id, id === 'interrupt' ? {kind: 'turn-interrupted'} : ended);
+    assert.equal(s.record(id).attention.items.length, id.startsWith('generic') ? 1 : 0);
+  }
+  for (const id of ['interrupt', 'retire']) assert.equal(await s.observe(id, card), 'stale');
 });
 
 it('question and input markers survive tool completion and turn end', async context => {

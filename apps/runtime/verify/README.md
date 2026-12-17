@@ -504,6 +504,8 @@ The step also checks that the session
 appears, the approval prompt is raised and cleared, the producer's
 credential may not command or read, and a hook that runs while the supervisor holds the runtime stopped exits 0 quietly
 within its budget, its observation lost, before the next hook reaches the restarted runtime.
+While the first permission is pending, a Claude question opens on the same turn. The capture checks that the
+question's completion leaves the permission in place. Each cleared occurrence must identify the correct wait.
 The scenario waits for a newer session sync before judging the restarted state,
 with a ten-second bound for the reader's existing reconnect backoff and sync.
 Before sending the next live hook, it checks that the finished turn still has

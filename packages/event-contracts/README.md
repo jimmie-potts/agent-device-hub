@@ -344,6 +344,17 @@ a consumer with exactly the owner's entities. `tests/families.test.mjs` runs the
 `tests/mapping.test.mjs` converts the 1.x corpora and a real agent-state owner's
 expiry and retirement through MAPPING.md's rules.
 
+### Claude question dialogs (`lifecycle/2.5`)
+
+The current hook uses this version only for Claude Code's `AskUserQuestion`.
+The closed schema admits the client's identity and ordinary hook metadata,
+unknown ordering and one of two events. Both carry `dialog: "question"`.
+A `question-continuing` request has an unknown attention ID. An
+`attention-resolved` completion must identify its tool use and root turn.
+The edge and core require the producer source derived from this identity.
+The marker conveys no answer or permission and changes no session output schema.
+See [the retirement rules](MAPPING.md#lifecycle-observation).
+
 ### Explicit client read receipts (`lifecycle/2.1`, opt-in)
 
 `@jimmie-potts/event-contracts/v2/read-receipts` exports

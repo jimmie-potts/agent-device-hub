@@ -1634,6 +1634,13 @@ playback receipts, candidate references and endpoint-loss identity. The core
 fixture inventory includes all seven speech families. These checks use synthetic
 messages and produce no audio.
 
+For Claude question cards, `test:events:built` checks the closed lifecycle/2.5
+schema and compatibility. `test:runtime:built` includes the synthetic
+`AskUserQuestion` hook, gateway, core and restart cases in `hook.test.ts`,
+`core.test.ts` and `core-session-logic.test.ts`. The existing event and runtime
+CI jobs discover these files. Keep the SDK and shared checks above. No live
+client, bridge action or device is needed for the synthetic checks.
+
 `test:events:built` also runs the core and device payload family tests (Hub #842,
 #918):
 - `packages/event-contracts/tests/families.test.mjs` runs `fixtures/v2/families.json`: a valid message
