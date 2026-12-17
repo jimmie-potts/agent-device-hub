@@ -45,6 +45,7 @@ type CatalogIdentityRead = NonNullable<AssistantOptions['readCatalogIdentity']>;
 export const isCompanionsModule = (module: BunnyModule): module is CompanionsModule =>
   module.manifest.name === 'companions' && 'setArtCatalog' in module && typeof module.setArtCatalog === 'function';
 export type CompanionsModule = BunnyModule & {
+  kitchenOpportunity(): ReturnType<ActivityHistory['kitchenOpportunity']>;
   activityCandidate(zoneId: string): string | undefined;
   acceptPosture(zoneId: string, evidence: PostureEvidence): boolean;
   setArtCatalog(read: RetainedArtworkRead): void; setDeviceHistory(read: DeviceHistoryRead): void; setCatalogIdentity(read: CatalogIdentityRead): void; inspect(): CompanionState | undefined; inspectAssistant(): AssistantState | undefined; inspectSpeech(): SpeechState | undefined; inspectCoding(): CodingState | undefined; stopCodingJob(jobId: string, operationId: string): Promise<Reply>; pending(): number};
@@ -165,6 +166,7 @@ export function createCompanionsModule(options: CompanionsOptions = {}): Compani
     upload: {family: 'assistant-input', maxBytes: PREFERENCE_UPLOAD_BYTES, stage: request => (request.target === 'activity' ? engine.activity?.stage(request) : request.target === 'knowledge' ? engine.knowledge?.stage(request) : request.target === 'preferences' ? engine.preferences?.stage(request) : engine.assistant?.stage(request)) ?? errorBody('unavailable')}},
     setArtCatalog: read => {engine.retainedArtwork = read;},
     setDeviceHistory: read => {engine.deviceHistory = read;},
+    kitchenOpportunity: () => engine.activity?.kitchenOpportunity(),
     activityCandidate: zoneId => engine.activity?.candidate(zoneId),
     acceptPosture: (zoneId, evidence) => engine.activity?.posture(zoneId, evidence) ?? false,
     setCatalogIdentity: read => {engine.catalogIdentity = read;},

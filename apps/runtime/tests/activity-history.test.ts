@@ -7,7 +7,7 @@ import {createPresenceModule, presenceSchemas} from '@jimmie-potts/presence-pro'
 import {SimulatedPresence, SYNTHETIC_SECTION} from '@jimmie-potts/presence-pro/testing';
 import type {ApartmentZonesRecord} from '@jimmie-potts/event-contracts/v2/families';
 import {syntheticApartment} from './fixtures/apartment.js';
-import {createCompanionsModule, type ActivityDocument} from '@jimmie-potts/companions';
+import {createCompanionsModule, type ActivityDocument, type ActivityMeasures} from '@jimmie-potts/companions';
 import {createCoreModule} from './fixtures/core.js';
 import {contextOf, edgeConfig, fixture, flush, it, manualClock, run, stateDir, waitFor} from './support.js';
 
@@ -31,11 +31,18 @@ it('a local day without observations has full unknown coverage and requires read
   assert.equal(doc.totals.unknownMs, 23 * 3_600_000);
   assert.equal(doc.totals.sittingMs, 0);
   assert.deepEqual(doc.sessions, []);
+  const measures = new URL('/modules/companions/content/activity-measures?day=2026-03-08', runtime.url);
+  assert.equal((await fetch(measures)).status, 401);
+  assert.equal((await fetch(measures, {headers: {authorization: `Bearer ${ingester.token}`}})).status, 403);
+  const summary = await (await fetch(measures, {headers})).json() as {cooking: {unknownMs: number}};
+  assert.equal(summary.cooking.unknownMs, 23 * 3_600_000);
+  measures.searchParams.set('destination', 'assistant');
+  assert.equal((await fetch(measures, {headers})).status, 403);
   day.searchParams.set('destination', 'assistant');
   assert.equal((await fetch(day, {headers})).status, 403);
 });
 
-async function apartment(context: Parameters<Parameters<typeof it>[1]>[0], stock = false) {
+async function apartment(context: Parameters<Parameters<typeof it>[1]>[0], stock = false, kitchen = false) {
   const dir = await stateDir(context), model = syntheticApartment(), folder = join(dir, 'modules/core/apartment');
   await mkdir(folder, {recursive: true, mode: 0o700});
   await writeFile(join(folder, 'active.json'), JSON.stringify(model), {mode: 0o600});
@@ -48,7 +55,7 @@ async function apartment(context: Parameters<Parameters<typeof it>[1]>[0], stock
   }
   const reports = stock ? [{sensorId: 'presence-b', zoneId: 'zone-one'}] : [];
   const files = await edgeConfig(context, [reader, operator], {launcher: false, modules: {
-    'presence-pro': section, companions: {activity: {areas: [{area: 'couch', zoneId: 'sofa', reports}, {area: 'desk', zoneId: 'work'}], singleOccupant: true}},
+    'presence-pro': section, companions: {activity: {areas: [{area: 'couch', zoneId: 'sofa', reports}, {area: kitchen ? 'kitchen' : 'desk', zoneId: 'work'}], singleOccupant: true}},
   }});
   const device = new SimulatedPresence(), core = createCoreModule(), watcher = fixture('zone-viewer');
   const start = Date.now(), clock = manualClock(start);
@@ -417,4 +424,65 @@ it('a filtered client sees independent evidence and can review a correction afte
   assert.equal(edited.totals.presenceMs, 3000);
   assert.equal(edited.corrections?.[0]?.evidence.algorithm, 'zone-filter-v1');
   assert.doesNotMatch(JSON.stringify(logs), /Revised couch|zone-filter-v1|apartmentMeters/);
+});
+
+it('a private operator can separate cooking, time away and ordinary waiting without device or speech calls', async context => {
+  const {runtime, change, advance, start, logs} = await apartment(context, false, true);
+  const headers = {authorization: 'Bearer ' + reader.token};
+  const labels = await fetch(new URL('/modules/companions/content/activity-labels', runtime.url), {headers});
+  const {selection} = await labels.json() as {selection: object};
+  await advance(6000);
+  const base = {action: 'label', expectedRevision: 0, selection, zoneId: 'work', posture: 'standing',
+    association: 'confirmed-owner', purpose: 'calibration', uncertaintyMs: 0};
+  const first = {...base, id: 'synthetic-task', activity: 'cooking', fromAtMs: start, toAtMs: start + 2500};
+  const wait = {...base, id: 'synthetic-wait', activity: 'cooking-wait', zoneId: 'sofa', fromAtMs: start + 2500, toAtMs: start + 6000};
+  assert.equal((await change(operator.token, 'task', first)).status, 200);
+  assert.equal((await change(operator.token, 'simmer', wait)).status, 200);
+  const read = async () => {
+    const result = await fetch(new URL(`/modules/companions/content/activity-measures?fromAtMs=${start}&toAtMs=${start + 6000}&view=export`, runtime.url), {headers});
+    assert.equal(result.status, 200);
+    return await result.json() as {schema: string; revision: number; inputs: {id: string; revision: number}[];
+      kitchen: {presenceMs: number}; cooking: {activeMs: number; elapsedMs: number; ownerElapsedMs: number}};
+  };
+  const before = await read();
+  assert.equal(before.schema, 'activity-measures/1.0');
+  assert.equal(before.kitchen.presenceMs, 2500);
+  assert.equal(before.cooking.activeMs, 2500);
+  assert.equal(before.cooking.ownerElapsedMs, 6000);
+  const saved = before.inputs.find(row => row.id === wait.id); assert.ok(saved);
+  assert.equal((await change(operator.token, 'correct-wait', {...wait, activity: 'waiting', expectedRevision: saved.revision})).status, 200);
+  const after = await read();
+  assert.ok(after.revision > before.revision);
+  assert.equal(after.cooking.elapsedMs, 2500);
+  assert.doesNotMatch(JSON.stringify(logs), /synthetic-task|synthetic-wait|cooking-wait/);
+});
+
+it('one simulated Pro delivers three return trips through the runtime and a private correction breaks the path', async context => {
+  const {device, report, advance, start, runtime, change, select, revision, logs} = await apartment(context);
+  device.act({device: 'presence-pro', action: 'report', id: 'presence-b', key: 4, value: false});
+  await advance(500);
+  for (let zone = 0; zone < 7; zone++) {
+    for (let second = 0; second < 8; second++) {
+      await report('presence-a', zone % 2 === 0 ? 2000 : 500);
+      await advance(1000);
+    }
+  }
+  await select(revision, 'New mapping');
+  await advance(100);
+  const headers = {authorization: `Bearer ${reader.token}`};
+  const measure = async () => {
+    const result = await fetch(new URL(`/modules/companions/content/activity-measures?fromAtMs=${start}&toAtMs=${start + 60000}`,
+      runtime.url), {headers});
+    assert.equal(result.status, 200);
+    return await result.json() as ActivityMeasures;
+  };
+  const {pacing, cooking} = await measure();
+  assert.equal(pacing.estimatedMs, 50000);
+  assert.equal(cooking.status, 'unknown');
+  const path = pacing.paths[0];
+  assert.ok(path && path.ids[3] !== undefined);
+  const removal = {action: 'delete', id: path.ids[3], expectedRevision: path.revisions[3]};
+  assert.equal((await change(operator.token, 'retract-step', removal)).status, 200);
+  assert.equal((await measure()).pacing.estimatedMs, 0);
+  assert.ok(!JSON.stringify(logs).includes(path.ids[3]));
 });

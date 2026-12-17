@@ -13,8 +13,13 @@ export type Label = {
 };
 export type LabelInput = Period & {
   action: 'label'; id: string; expectedRevision: number; selection: MapSelection; zoneId: string;
-  activity: Activity; purpose: Purpose; uncertaintyMs: number; posture: Posture; association: Exclude<Association, 'assumed-owner'>;
+  activity: Activity | 'cooking-wait'; purpose: Purpose; uncertaintyMs: number; posture: Posture; association: Exclude<Association, 'assumed-owner'>;
 };
+export const cookingWait = 'manual-cooking-wait-v1';
+/** The existing stored waiting label remains readable by prior releases. */
+export function activityOf(row: LabelSummary): LabelInput['activity'] {
+  return row.label.activity === 'waiting' && row.evidence.algorithm === cookingWait ? 'cooking-wait' : row.label.activity;
+}
 export type LabelView = {
   schema: 'activity-labels/1.0'; revision: number; historyRevision: number; nowMs: number; timeZone: string;
   selection: MapSelection | null; zones: (Location & {name: string})[]; records: LabelSummary[]; more: boolean;
@@ -24,7 +29,9 @@ export type LabeledInterval = Interval & {label: Label};
 export type Coverage = Period & CoverageTotals & {schema: 'activity-coverage/1.0'; zoneId: string; selection: MapSelection};
 export type Area = typeof AREAS[number];
 export type Period = {fromAtMs: number; toAtMs: number};
-export type Selection = {area: Area; zoneId: string; reports: {sensorId: string; zoneId: string}[]};
+export const workAreas = ['preparation', 'sink', 'refrigerator', 'stove'] as const;
+export type WorkArea = typeof workAreas[number];
+export type Selection = {area: Area; zoneId: string; workArea?: WorkArea; reports: {sensorId: string; zoneId: string}[]};
 export type ActivityConfig = {areas: Selection[]; singleOccupant: boolean};
 export type Reference = {
   sensorId: string; revision: number; mappingRevision: number; calibrationRevision: number | null;
@@ -57,6 +64,26 @@ export type Totals = {
   ownerSittingMs: number; assumedOwnerSittingMs: number; unknownMs: number;
 };
 export type Session = Period & {id: string; ids: string[]; location: Location; totals: Totals};
+export type MeasuredSpan = Period & {ids: string[]};
+export type ActivityMeasures = Period & {
+  schema: 'activity-measures/1.0'; timeZone: string; revision: number;
+  places: Record<typeof BASE_AREAS[number], Totals>;
+  inputs: (Pick<Interval, 'id' | 'revision' | 'basis' | 'association'> &
+    {activity?: LabelInput['activity']; uncertaintyMs?: number})[];
+  kitchen: {
+    presenceMs: number; reportedMs: number; vacantMs: number; conflictingMs: number; unknownMs: number;
+    visits: (MeasuredSpan & {kind: 'passing' | 'lingering' | 'short-visit'})[];
+  };
+  cooking: {
+    activeMs: number; elapsedMs: number; ownerActiveMs: number; ownerElapsedMs: number;
+    status: 'supported' | 'unknown' | 'excluded'; conflictingMs: number; unknownMs: number;
+    sessions: (MeasuredSpan & {activeMs: number; waitMs: number})[];
+  };
+  pacing: {
+    algorithm: 'alternating-path-v1'; status: 'estimated' | 'no-pattern' | 'unknown';
+    paths: (MeasuredSpan & {revisions: number[]})[]; estimatedMs: number; coveredMs: number; unknownMs: number;
+  };
+};
 export type ActivityDocument = Period & {
   schema: 'activity-history/1.0'; mode?: 'filtered'; revision: number; timeZone: string; singleOccupant: boolean;
   totals: Totals; byArea: Record<Area, Totals>; sessions: Session[];

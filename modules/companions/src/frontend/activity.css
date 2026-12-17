@@ -62,3 +62,31 @@
 @media (max-width: 980px) {
   .activity-page { grid-template-columns: minmax(0, 1fr); }
 }
+.activity-day { grid-column: 1 / -1; }
+.activity-day label { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
+.activity-day input {
+  color: var(--text);
+  background: var(--inset);
+  border: 1px solid var(--edge-dense);
+  border-radius: .75rem;
+  font-size: 1rem;
+  padding: .55rem;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2.75rem;
+  box-sizing: border-box;
+}
+.activity-day h3 { margin: 0; font-size: 1rem; }
+.activity-sitting { display: grid; gap: .75rem; }
+.activity-day [aria-live]:empty { display: none; }
+.activity-day [aria-live] { display: grid; gap: .8rem; }
+.activity-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  margin: 0;
+  gap: .75rem;
+}
+.activity-totals div { display: grid; align-content: start; gap: .35rem; padding: 1rem; background: var(--inset); border-radius: 1rem; }
+.activity-totals dt { font-size: .9rem; color: var(--muted-dense); }
+.activity-totals dd { margin: 0; font-size: 1.4rem; font-variant-numeric: tabular-nums; font-weight: 600; }
+.activity-totals dd.hint { font-weight: 400; }

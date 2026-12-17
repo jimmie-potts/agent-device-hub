@@ -5,8 +5,10 @@ import {choices, coverage, reference, validLabel} from './labels.js';
 import type {ActivityConfig, Coverage, LabeledInterval, LabelInput, LabelView, Purpose} from './contract.js';
 import {exact, fail, id, integer, object} from '../preferences/validation.js';
 import {AREAS, endings, type ActivityEdit, type ActivityDocument, type Interval, type Period, type Reference} from './contract.js';
+import {pathLimitMs, type Step} from './movement.js';
+import {measurements} from './measures.js';
 import {algorithm, variants} from './filter.js';
-import {answer, clipped, compatible, queryOf, validInstant, validPeriod, visits} from './query.js';
+import {answer, clipped, compatible, currentContext, queryOf, validInstant, validPeriod, visits} from './query.js';
 
 const oneOf = (value: unknown, options: readonly string[]): boolean => typeof value === 'string' && options.includes(value);
 function validObservation(value: unknown): value is Reference {
@@ -107,6 +109,9 @@ export class ActivityStore {
       CREATE TABLE IF NOT EXISTS activity_prior (
         id TEXT NOT NULL, revision INTEGER NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
         record TEXT NOT NULL, continuity TEXT NOT NULL, PRIMARY KEY(id, revision)) STRICT;
+      CREATE TABLE IF NOT EXISTS activity_crossings (
+        arrival TEXT PRIMARY KEY, departure TEXT NOT NULL, departure_revision INTEGER NOT NULL) STRICT;
+      CREATE INDEX IF NOT EXISTS activity_departure ON activity_crossings(departure);
       CREATE TABLE IF NOT EXISTS activity_removed (id TEXT PRIMARY KEY) STRICT;
       CREATE TABLE IF NOT EXISTS activity_label_meta (id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL) STRICT;
       INSERT OR IGNORE INTO activity_label_meta VALUES (1, 0);`);
@@ -189,16 +194,16 @@ export class ActivityStore {
     const row = this.db.prepare('SELECT * FROM activity_intervals WHERE id=?').get(id);
     return row === undefined ? undefined : decode(row);
   }
-  #overlapping(period: Period, filtered = false): Interval[] {
+  #overlapping(period: Period, filtered: boolean | 'daily' = false): Interval[] {
     const rows = this.db.prepare(`SELECT * FROM activity_intervals
-      WHERE end_ms>? AND start_ms<? AND (json_type(record, '$.evidence.filter') IS NOT NULL = ?
+      WHERE end_ms>? AND start_ms<? AND (? OR json_type(record, '$.evidence.filter') IS NOT NULL = ?
         OR (? AND json_extract(record, '$.basis') IN ('reference','correction','conversation')))
-      ORDER BY end_ms, start_ms LIMIT 4097`).all(period.fromAtMs, period.toAtMs, Number(filtered), Number(filtered));
+      ORDER BY end_ms, start_ms LIMIT 4097`).all(period.fromAtMs, period.toAtMs, Number(filtered === 'daily'), Number(filtered === true), Number(filtered === true));
     if (rows.length > 4096) fail('capacity');
     return rows.map(decode);
   }
   /** Only current, internally measured records can be extended by the recorder. */
-  save(item: Interval): boolean {
+  save(item: Interval, previous?: string): boolean {
     if (!interval(item) || item.revision !== 0 || item.basis === 'correction' || item.toAtMs > item.recordedAtMs) fail('invalid-message');
     const recorded = oneOf(item.basis, ['point', 'stock-zone', 'combined']) ||
       item.basis === 'estimate' && item.evidence.filter !== undefined && !item.evidence.visual;
@@ -225,6 +230,12 @@ export class ActivityStore {
           next.receivedAtMs < source.receivedAtMs || next.firstRevision !== source.firstRevision || next.firstReceivedAtMs !== source.firstReceivedAtMs;
       }))) return false;
     this.#write({...item, revision: this.#advance()});
+    if (!prior && previous !== undefined && item.basis === 'estimate' && !item.evidence.visual) {
+      const before = this.#read(previous);
+      if (before?.basis === 'estimate' && before.evidence.filter?.reason === 'departure') {
+        this.db.prepare('INSERT INTO activity_crossings VALUES (?, ?, ?)').run(item.id, before.id, before.revision);
+      }
+    }
     return true;
   }
   #write(item: Interval): void {
@@ -237,6 +248,7 @@ export class ActivityStore {
     if (current.revision !== edit.expectedRevision) fail('revision-conflict');
     if (edit.action !== 'delete' && (current.label || edit.replacement.toAtMs > now)) fail('invalid-request');
     if (current.evidence.filter && !current.evidence.visual) {
+      this.db.prepare('DELETE FROM activity_crossings WHERE departure=? OR arrival=?').run(current.id, current.id);
       // Only unreviewed hints depend on this visit. Preserve separate operator corrections.
       this.db.prepare(`DELETE FROM activity_intervals WHERE continuity=? AND id<>?
         AND json_extract(record, '$.basis')='estimate' AND json_type(record, '$.evidence.visual') IS NOT NULL`)
@@ -250,6 +262,40 @@ export class ActivityStore {
       return;
     }
     this.#replace({...current, ...edit.replacement, basis: 'correction', recordedAtMs: now});
+  }
+  #evidence(period: Period, singleOccupant: boolean, filtered: boolean | 'daily', selected?: ReadonlySet<string>) {
+    let rows = this.#overlapping(period, filtered);
+    let attribution: Interval[] | undefined;
+    if (singleOccupant) {
+      // Assess the whole label even when the requested day cuts through it.
+      const evidenceWindow = {...period};
+      for (const row of rows) if (row.association === 'one-human' && (!selected || selected.has(row.id))) {
+        evidenceWindow.fromAtMs = Math.min(evidenceWindow.fromAtMs, row.fromAtMs);
+        evidenceWindow.toAtMs = Math.max(evidenceWindow.toAtMs, row.toAtMs);
+      }
+      if (evidenceWindow.fromAtMs !== period.fromAtMs || evidenceWindow.toAtMs !== period.toAtMs) rows = this.#overlapping(evidenceWindow, filtered);
+      // Raw contradictions still disqualify attribution. They never add time to the filtered view.
+      if (filtered === true && rows.some(row => row.association === 'one-human')) {
+        attribution = rows.concat(this.#overlapping(evidenceWindow).filter(row =>
+          row.basis === 'point' || row.basis === 'combined' || row.basis === 'stock-zone'));
+      }
+    }
+    return {rows, attribution};
+  }
+  measures(params: Readonly<Record<string, string>>, timeZone: string, singleOccupant = false) {
+    const {period} = queryOf(params, timeZone);
+    if (!period) fail('invalid-request');
+    const evidence = this.#evidence(period, singleOccupant, 'daily');
+    const rows = currentContext(period, evidence.rows.filter(row => row.label?.purpose !== 'evaluation'), singleOccupant);
+    const steps: Step[] = this.db.prepare(`SELECT i.*, p.id AS previous FROM activity_intervals i
+      LEFT JOIN activity_crossings c ON c.arrival=i.id
+      LEFT JOIN activity_intervals p ON p.id=c.departure AND p.revision=c.departure_revision
+      WHERE i.end_ms>? AND i.start_ms<? AND json_extract(i.record, '$.basis')='estimate'
+        AND json_type(i.record, '$.evidence.visual') IS NULL
+      ORDER BY i.start_ms, i.id LIMIT 4097`).all(period.fromAtMs - pathLimitMs, period.toAtMs + pathLimitMs)
+      .map(row => ({row: decode(row), ...(typeof row.previous === 'string' ? {previous: row.previous} : {})}));
+    if (steps.length > 4096) fail('capacity');
+    return measurements(period, rows, steps, this.revision(), timeZone);
   }
   document(params: Readonly<Record<string, string>>, timeZone: string, singleOccupant: boolean): ActivityDocument {
     const {mode, ...fields} = params;
@@ -269,22 +315,7 @@ export class ActivityStore {
     }
     if (!bounds) fail('invalid-request');
     const period = {fromAtMs: bounds.fromAtMs, toAtMs: bounds.toAtMs};
-    let rows = this.#overlapping(period, filtered);
-    let attribution: Interval[] | undefined;
-    if (singleOccupant) {
-      // Assess the whole label even when the requested day cuts through it.
-      const evidenceWindow = {...period};
-      for (const row of rows) if (row.association === 'one-human' && (!selected || selected.has(row.id))) {
-        evidenceWindow.fromAtMs = Math.min(evidenceWindow.fromAtMs, row.fromAtMs);
-        evidenceWindow.toAtMs = Math.max(evidenceWindow.toAtMs, row.toAtMs);
-      }
-      if (evidenceWindow.fromAtMs !== period.fromAtMs || evidenceWindow.toAtMs !== period.toAtMs) rows = this.#overlapping(evidenceWindow, filtered);
-      // Raw contradictions still disqualify attribution. They never add time to the filtered view.
-      if (filtered && rows.some(row => row.association === 'one-human')) {
-        attribution = rows.concat(this.#overlapping(evidenceWindow).filter(row =>
-          row.basis === 'point' || row.basis === 'combined' || row.basis === 'stock-zone'));
-      }
-    }
+    const {rows, attribution} = this.#evidence(period, singleOccupant, filtered, selected);
     const result = answer(period, rows, this.revision(), timeZone, singleOccupant, selected, attribution);
     if (filtered) result.mode = 'filtered';
     if (q.view !== 'summary') {

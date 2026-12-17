@@ -1,8 +1,8 @@
-import type {Activity, Association, LabelInput, LabelSummary, LabelView, MapSelection, Posture, Purpose} from '../activity/contract.js';
+import {activityOf, type Association, type LabelInput, type LabelSummary, type LabelView, type MapSelection, type Posture, type Purpose} from '../activity/contract.js';
 
-export const activities: Record<Activity, string> = {
+export const activities: Record<LabelInput['activity'], string> = {
   stationary: 'Staying in place', passing: 'Passing through', visiting: 'Visiting', preparing: 'Preparing food',
-  cooking: 'Cooking', waiting: 'Waiting', cleaning: 'Cleaning',
+  cooking: 'Cooking', 'cooking-wait': 'Waiting for food to cook', waiting: 'Waiting', cleaning: 'Cleaning',
 };
 export const postures: Record<Posture, string> = {unknown: 'Unspecified', sitting: 'Sitting', standing: 'Standing', other: 'Other'};
 export const people: Record<Exclude<Association, 'assumed-owner'>, string> = {
@@ -50,7 +50,7 @@ export function draft(view: LabelView, selection: MapSelection, row?: LabelSumma
     selection = {planId, floorId, zoneRevision};
   }
   return {action: 'label', id: row?.id ?? crypto.randomUUID(), expectedRevision: row?.revision ?? 0, selection,
-    zoneId: row?.location.zoneId ?? view.zones[0]?.zoneId ?? '', activity: row?.label.activity ?? 'stationary',
+    zoneId: row?.location.zoneId ?? view.zones[0]?.zoneId ?? '', activity: row ? activityOf(row) : 'stationary',
     posture: row?.posture ?? 'unknown', association: row?.association === 'assumed-owner' ? 'anonymous' : row?.association ?? 'anonymous',
     fromAtMs: row?.fromAtMs ?? 0, toAtMs: row?.toAtMs ?? 0, uncertaintyMs: row?.label.uncertaintyMs ?? 0,
     purpose: row?.label.purpose ?? 'calibration'};

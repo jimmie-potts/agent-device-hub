@@ -1,8 +1,10 @@
 import React, {useEffect, useRef, useState} from 'react';
 import type {FrontendCommand, FrontendContext} from '@jimmie-potts/sdk/frontend';
+import {activityOf} from '../activity/contract.js';
 import type {ActivityDocument, Coverage, CoverageTotals, LabelInput, LabelSummary, LabelView} from '../activity/contract.js';
 import {activities, draft, duration, instant, localInput, marginMs, people, postures, purposes, sameMap} from './activity-model.js';
 import {labelsPath, readLabels, useLabels} from './activity-feed.js';
+import {ActivityDay} from './activity-day.js';
 import './activity.css';
 
 type Editor = {value: LabelInput; from: string; to: string; margin: string; editing: boolean; review?: Coverage | undefined};
@@ -176,6 +178,7 @@ function Labeling({context, command}: Props): React.JSX.Element {
   };
   const review = selected ? form.review : undefined;
   return <section className="activity-page" aria-label="Activity journal">
+    {current && view && <ActivityDay api={context.api} view={view} key={view.revision}/>}
     <article className="card activity-panel" id="activity-editor" tabIndex={-1}>
       <div className="activity-line"><h2>{timer ? 'Timing a visit' : (value?.expectedRevision ?? 0) > 0 ? 'Edit observation' : 'Record an observation'}</h2>
         <span className="activity-tag">Private</span></div>
@@ -232,7 +235,7 @@ function Labeling({context, command}: Props): React.JSX.Element {
       {view?.records.map(row => <section className="activity-entry" key={row.id}>
         <div className="activity-line"><strong>{sameMap(row.evidence, view.selection) ? view.zones.find(zone => zone.zoneId === row.location.zoneId)?.name ?? row.location.zoneId : row.location.zoneId}</strong>
           <strong>{duration(row.toAtMs - row.fromAtMs)}</strong></div>
-        <p>{activities[row.label.activity]} · {postures[row.posture]} · {row.association === 'assumed-owner' ? 'Unconfirmed' : people[row.association]}</p>
+        <p>{activities[activityOf(row)]} · {postures[row.posture]} · {row.association === 'assumed-owner' ? 'Unconfirmed' : people[row.association]}</p>
         <p className="hint">{new Date(row.fromAtMs).toLocaleString()} · {purposes[row.label.purpose]} · Manual</p>
         {row.evidence.sources.length > 0 && <p className="hint">Sensor sources at save time · {row.evidence.sources.length}</p>}
         <div className="activity-coverage"><CoverageSummary review={row.label.coverage} length={row.toAtMs - row.fromAtMs}/></div>

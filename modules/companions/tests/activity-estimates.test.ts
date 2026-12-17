@@ -20,7 +20,7 @@ function setup(areas = config, options: {
 } = {}) {
   const db = new DatabaseSync(':memory:');
   const store = new ActivityStore(db), saved: Interval[] = [];
-  const estimates = new ZoneEstimates(row => {saved.push(row); store.save(row);});
+  const estimates = new ZoneEstimates((row, previous) => {saved.push(row); store.save(row, previous);});
   let sequence = 0;
   let previous: PresenceObservation[] = [];
   const frame = (at: number, xs = [.6], calibration = 3, map = plan) => {
@@ -119,6 +119,11 @@ void test('qualified visual posture is bounded, anonymous time needs no camera, 
   assert.equal(day.totals.estimatedPresenceMs, 4000);
   assert.equal(day.totals.estimatedSittingMs, 900);
   assert.equal(day.totals.assumedOwnerSittingMs, 900);
+  const place = store.measures({day: read.day}, 'UTC', true).places.couch;
+  assert.equal(place.estimatedSittingMs, 900);
+  assert.equal(place.assumedOwnerSittingMs, 900);
+  assert.equal(place.ownerSittingMs, 0);
+  assert.equal(place.sittingMs, 0);
   assert.equal(store.document(read, 'UTC', false).totals.assumedOwnerSittingMs, 0);
   assert.equal(day.totals.ownerSittingMs, 0);
   assert.equal(estimates.posture('sofa', {activity: () => cue}, 5200), false);
@@ -565,4 +570,124 @@ void test('an intermediate vacancy on a mapped report interrupts a point even be
       room === 'studio' ? [[1000, 4000], [5000, 7000]] : [[1000, 7000]], JSON.stringify({split, room}));
     db.close();
   }
+});
+
+function walk(options: {visits?: number; dwell?: number; interrupt?: number; conflict?: number;
+  skew?: boolean; change?: number; overlap?: boolean; kitchen?: boolean; stations?: boolean; gap?: number; offset?: number} = {}) {
+  const map: ApartmentZonesRecord = {...plan, zones: [
+    {id: 'left', roomId: 'studio', name: 'Left', start: [0, 0], end: [options.overlap === true ? 1.1 : 1, 1]},
+    {id: 'right', roomId: 'studio', name: 'Right', start: [1, 0], end: [2, 1]}]};
+  const world = setup({singleOccupant: true, areas: map.zones.map(zone => ({
+    area: options.kitchen === true ? 'kitchen' : 'floor', zoneId: zone.id, reports: [],
+    ...(options.stations === true ? {workArea: zone.id === 'left' ? 'sink' as const : 'preparation' as const} : {}),
+  }))}, {adjust(batch, sensor) {
+    if (options.skew !== true || batch.receivedAtMs !== 8000) return;
+    // The old point completed at 8000. A new position at 8400 is a jump,
+    // even if one axis of the old point arrived early.
+    batch.receivedAtMs = 7200;
+    const first = batch.readings.find(item => item.channel === 'target-1-x');
+    const raw = sensor.targets[0]?.rawMm;
+    assert.ok(first && raw);
+    first.receivedAtMs = 7200;
+    raw.xReceivedAtMs = known(7200);
+    batch.readings.sort((a, b) => a.receivedAtMs - b.receivedAtMs);
+  }});
+  let at = options.offset ?? 1000;
+  for (let visit = 0; visit < (options.visits ?? 7); visit++) {
+    if (visit === 1 && options.skew === true) at -= 600;
+    if (visit === options.interrupt) world.estimates.lost(at);
+    if (visit === options.gap) at += 3000;
+    const x = visit % 2 === 0 ? .5 : 1.5;
+    for (let second = 0; second <= (options.dwell ?? 7); second++) {
+      const xs = visit === options.conflict && second === 1 ? [x, 2 - x] : [x];
+      world.frame(at, xs, visit >= (options.change ?? Infinity) ? 4 : 3, map);
+      at += 1000;
+    }
+  }
+  return {...world, at};
+}
+
+void test('only continuous plausible turns on the same track give a pacing estimate, and removing a step breaks it', t => {
+  const {store, estimates, db, at} = walk();
+  t.after(() => db.close());
+  estimates.end('loss', at);
+  const measure = () => store.measures({day: '1970-01-01'}, 'UTC').pacing;
+  const result = measure();
+  assert.equal(result.estimatedMs, 50000);
+  assert.equal(result.paths.length, 1);
+  assert.equal(result.paths[0]?.ids.length, 7);
+  assert.equal(result.status, 'estimated');
+  assert.equal(result.coveredMs, 55000);
+  assert.equal(result.unknownMs, 86400000 - 55000);
+  const step = store.document(read, 'UTC', true).intervals[3]; assert.ok(step);
+  store.edit({action: 'delete', id: step.id, expectedRevision: step.revision}, at);
+  assert.equal(measure().estimatedMs, 0);
+  assert.equal(new ActivityStore(db).measures({day: '1970-01-01'}, 'UTC').pacing.paths.length, 0);
+});
+
+void test('ordinary trips, rapid turns, overlaps, pauses, a guest, and lost or reassigned tracks reset pacing', () => {
+  for (const options of [{visits: 6}, {dwell: 1}, {dwell: 6}, {dwell: 30}, {overlap: true},
+    {gap: 2}, {interrupt: 2}, {conflict: 2}, {change: 2}]) {
+    const {store, estimates, db, at} = walk(options);
+    estimates.end('departure', at);
+    const result = store.measures({day: '1970-01-01'}, 'UTC');
+    assert.equal(result.pacing.estimatedMs, 0, JSON.stringify(options));
+    if (options.visits === 6) assert.equal(result.pacing.status, 'no-pattern');
+    assert.equal(result.cooking.status, 'unknown');
+    db.close();
+  }
+});
+
+void test('cross-midnight overlapping pacing windows contribute each second only once', () => {
+  const {store, estimates, db, at} = walk({visits: 9, offset: 86400000 - 25000});
+  estimates.end('loss', at);
+  const query = (day: string) => store.measures({day}, 'UTC').pacing;
+  assert.equal(query('1970-01-01').estimatedMs, 25000);
+  assert.equal(query('1970-01-02').estimatedMs, 41000);
+  db.close();
+});
+
+void test('a fresh kitchen transition can suggest a question but has no speech, identity or cooking authority', () => {
+  const ordinary = walk({kitchen: true, visits: 4});
+  assert.equal(ordinary.estimates.kitchenOpportunity(ordinary.at), undefined);
+  ordinary.db.close();
+  const {store, estimates, db, at} = walk({kitchen: true, visits: 4, stations: true});
+  const hint = estimates.kitchenOpportunity(at);
+  assert.equal(hint?.reason, 'kitchen-work-area-change');
+  assert.equal(hint?.fromAtMs, 1000);
+  assert.equal(hint?.observedAtMs, at - 1000);
+  assert.equal(estimates.kitchenOpportunity(at + 2500), undefined);
+  const first = store.document(read, 'UTC', false).intervals[0];
+  assert.ok(first);
+  estimates.edited(first.id, at);
+  assert.equal(estimates.kitchenOpportunity(at), undefined);
+  estimates.end('loss', at);
+  assert.equal(estimates.kitchenOpportunity(at), undefined);
+  const result = store.measures({day: '1970-01-01'}, 'UTC');
+  assert.equal(result.cooking.status, 'unknown');
+  assert.equal(result.pacing.estimatedMs, 0);
+  db.close();
+});
+
+void test('the preferred point clock also limits movement across the boundary between zones', t => {
+  const {store, estimates, db, at} = walk({skew: true});
+  t.after(() => db.close());
+  estimates.end('departure', at);
+  const {pacing} = store.measures({day: '1970-01-01'}, 'UTC');
+  assert.equal(pacing.estimatedMs, 0);
+});
+
+void test('a visit with a revised track cannot be spliced into an existing path', t => {
+  const {store, estimates, db, at} = walk();
+  t.after(() => db.close());
+  estimates.end('loss', at);
+  const result = () => store.measures({day: '1970-01-01'}, 'UTC').pacing;
+  assert.equal(result().estimatedMs, 50000);
+  const step = store.document(read, 'UTC', false).intervals[3];
+  assert.ok(step);
+  const expectedRevision = step.revision;
+  store.edit({action: 'correct', id: step.id, expectedRevision, replacement: {
+    fromAtMs: step.fromAtMs, toAtMs: step.toAtMs, association: 'other', occupancy: 'occupied', posture: 'unknown'}}, at);
+  assert.equal(result().estimatedMs, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activity_crossings WHERE arrival=? OR departure=?').get(step.id, step.id)?.n, 0);
 });

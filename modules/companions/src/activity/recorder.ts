@@ -24,7 +24,7 @@ export class ActivityRecorder {
   readonly #zones: OwnerCopy<ApartmentZonesRecord>;
   readonly #presence: OwnerCopy<PresenceObservation>;
   readonly #loss: DiagnosticEpisodes;
-  readonly estimates = new ZoneEstimates(row => this.#write(row));
+  readonly estimates = new ZoneEstimates((row, previous) => this.#write(row, previous));
   #signals: Subscription | undefined;
   readonly #open = new Map<string, Open>();
   #window: ObservationWindow | undefined;
@@ -157,18 +157,18 @@ export class ActivityRecorder {
   }
 
   #save(entry: Open, now: number): void {
-    const {until, bindings: _bindings, ...evidence} = entry.support;
+    const {until, bindings: _bindings, workArea: _workArea, ...evidence} = entry.support;
     const end = Math.min(until, now);
     if (entry.from >= end) return;
     const item: Interval = {schema: 'activity-interval/1.0', ...evidence, id: entry.id, continuityId: entry.continuityId, fromAtMs: entry.from, toAtMs: end, revision: 0, recordedAtMs: this.context.clock.now()};
     this.#write(item);
   }
 
-  #write(item: Interval): void {
+  #write(item: Interval, previous?: string): void {
     if (this.#pending.size >= 32) {this.#lost('capacity'); return;}
     // A commit can finish publishing after a later transaction has already failed.
     const generation = this.#lossGeneration;
-    const write = this.outbox.transaction(() => this.store.save(item)).then(saved => {
+    const write = this.outbox.transaction(() => this.store.save(item, previous)).then(saved => {
       if (!saved || generation !== this.#lossGeneration) return;
       this.#failed = false;
       this.#loss.recovery({});

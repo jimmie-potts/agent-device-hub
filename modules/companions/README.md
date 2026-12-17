@@ -68,7 +68,8 @@ The couch also accepts one stock zone from a selected sensor. Omitting
       {"area": "couch", "zoneId": "sofa", "reports": [{"sensorId": "west", "zoneId": "zone-one"}]},
       {"area": "desk", "zoneId": "work"},
       {"area": "floor", "zoneId": "mat"},
-      {"area": "kitchen", "zoneId": "counter"}
+      {"area": "kitchen", "zoneId": "counter", "workArea": "preparation"},
+      {"area": "kitchen", "zoneId": "basin", "workArea": "sink"}
     ]
   }
 }
@@ -118,6 +119,55 @@ attribution. `assumedOwnerSittingMs` requires the option above, explicit
 one-human evidence and no conflicting occupant. The option defaults off.
 An anonymous target alone never qualifies. These answers cannot trigger
 a greeting, reminder or model call.
+
+### Daily activity
+
+In **Companions → Activity**, select the date and **Show totals**.
+The snapshot covers the full local day, including time still to come.
+Select it again for new readings. Editing an observation clears the
+snapshot. Only exact calibration entries support task durations. Keep
+independent test observations for checking the estimates.
+
+- **Sitting by place** covers the couch, desk and floor. Each total
+  includes supported sitting for everyone. Check the personal subtotal
+  and any separately marked estimates or single-occupant assumptions.
+  The sensor time only indicates presence. Missing posture evidence
+  leaves sitting unconfirmed even when the location is known.
+- Kitchen presence combines mapped reports with precise observations.
+  Sensor coverage is shown separately. A short visit needs an explicit
+  passing label to be called a pass. Thirty seconds or more is a longer
+  visit. Neither establishes a cooking task.
+- **Preparing food** and **Cooking** count as hands-on work.
+  **Waiting for food to cook** adds elapsed time, even at the desk.
+  Choose the place where the person waited. Ordinary **Waiting** leaves
+  cooking unknown. An uncovered gap ends the session. A new observation
+  can start another. Overlapping dishes count once. A contradictory
+  owner observation leaves that part of the owner's work uncertain.
+  The personal subtotal includes only work marked as the owner.
+- Pacing is an anonymous movement estimate. Look for three round trips
+  between two distinct, non-overlapping rectangles in 45 to 180 seconds,
+  with two seconds of supported dwell at every turn. Count from the first
+  supported point until two seconds into the final visit. Overlapping
+  paths count once. Losing the track, conflicting targets, jumps and
+  coverage gaps break the path. A stock zone alone cannot supply a turn.
+  Motion does not establish that the target is a person or why it moved.
+
+For a private breakdown, use
+`GET /modules/companions/content/activity-measures?day=2026-03-08`
+with the same grant and day or time ranges as history. Inspect and
+export use the same local result. The `activity-measures/1.0` response
+links visits, sessions and paths to current interval IDs and revisions.
+Paths may use up to three minutes either side of the requested period
+to verify a return across midnight. Only the requested portion counts.
+Corrections and deletions invalidate affected paths. Older visits
+without a saved crossing cannot establish a return trip.
+
+Optionally assign a kitchen zone one `workArea` of `preparation`, `sink`,
+`refrigerator` or `stove`. A supported change of work area in a continuous
+visit of at least thirty seconds can make `kitchenOpportunity()` return
+a visit ID, a reason and expiry. Moving between two counters with the
+same role is insufficient. The suggestion neither confirms a task nor
+starts a conversation.
 
 ### How the filtered answer is calculated
 

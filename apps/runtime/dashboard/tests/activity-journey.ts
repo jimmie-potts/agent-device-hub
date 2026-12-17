@@ -24,10 +24,15 @@ export async function activityJourney(browser: Browser): Promise<void> {
         await button('Start timer').waitFor();
         await page.getByRole('combobox', {name: 'Place', exact: true}).selectOption('work');
         await page.getByRole('combobox', {name: 'Posture', exact: true}).selectOption('sitting');
+        await page.getByRole('combobox', {name: 'Person', exact: true}).selectOption('confirmed-owner');
         await shot('start');
         await button('Start timer').click();
         await button('Cancel').click();
         assert.deepEqual(writes, []);
+        assert.equal(await page.getByRole('combobox', {name: 'Posture', exact: true}).inputValue(), 'unknown');
+        await page.getByRole('combobox', {name: 'Place', exact: true}).selectOption('work');
+        await page.getByRole('combobox', {name: 'Posture', exact: true}).selectOption('sitting');
+        await page.getByRole('combobox', {name: 'Person', exact: true}).selectOption('confirmed-owner');
         await button('Start timer').click();
         await page.locator('.activity-timer').filter({hasText: /^[1-9]\d*s$/}).waitFor();
         await button('Stop timer').click();
@@ -35,11 +40,20 @@ export async function activityJourney(browser: Browser): Promise<void> {
         await shot('review');
         await button('Save observation').click();
         await page.getByText('Observation saved.', {exact: true}).waitFor();
+        const sitting = page.getByRole('region', {name: 'Sitting by place'});
+        await button('Show totals').click();
+        const desk = sitting.locator('div').filter({has: page.getByText('Desk', {exact: true})});
+        await desk.getByText(/Marked as me · (?:<1|[1-9])/).waitFor();
+        assert.equal(await sitting.getByText('Unconfirmed', {exact: true}).count(), 2);
+        await shot('sitting');
         await button('Edit').click();
         await page.getByRole('combobox', {name: 'Posture', exact: true}).selectOption('standing');
         await button('Review').click();
         await button('Save changes').click();
         await page.getByText('Changes saved.', {exact: true}).waitFor();
+        assert.equal(await sitting.count(), 0);
+        await button('Show totals').click();
+        await desk.getByText('Unconfirmed', {exact: true}).waitFor();
         await shot('saved');
         const download = page.waitForEvent('download');
         await button('Export').click();
@@ -158,6 +172,32 @@ export async function activityJourney(browser: Browser): Promise<void> {
         await button('Delete').click(); await button('Confirm deletion').click();
         await page.getByText('Observation removed.', {exact: true}).waitFor();
         assert.equal(writes.length, 6);
+        await button('Add past visit').click();
+        await option('Place').selectOption('counter');
+        await option('Activity').selectOption('cooking-wait');
+        await option('Person').selectOption('confirmed-owner');
+        await option('Use for').selectOption('calibration');
+        await page.getByLabel('Start time').fill('2026-01-02T16:00');
+        await page.getByLabel('End time').fill('2026-01-02T16:35');
+        await button('Review').click();
+        await button('Save observation').click();
+        await page.getByText('Observation saved.', {exact: true}).waitFor();
+        await page.getByText(/Waiting for food to cook ·/).waitFor();
+        await button('Edit').click();
+        assert.equal(await option('Activity').inputValue(), 'cooking-wait');
+        await button('Cancel').click();
+        await page.getByLabel('Activity date').fill('2026-01-02');
+        await button('Show totals').click();
+        const daily = page.getByRole('region', {name: 'Daily activity'});
+        await daily.getByText('35m 0s', {exact: true}).first().waitFor();
+        await daily.getByText('0s', {exact: true}).first().waitFor();
+        await daily.getByText(/Pacing coverage · 0s/).waitFor();
+        assert.equal(writes.length, 7);
+        await shot('measures');
+        await button('Delete').click(); await button('Confirm deletion').click();
+        await page.getByText('Observation removed.', {exact: true}).waitFor();
+        assert.equal(await daily.getByText('35m 0s', {exact: true}).count(), 0);
+        assert.equal(writes.length, 8);
         if (width === 390) {
           const activityUrl = page.url();
           await page.goto('about:blank');
@@ -172,7 +212,7 @@ export async function activityJourney(browser: Browser): Promise<void> {
             await button('Cancel').click(); await button(control).click();
           }
           await button('Older').waitFor();
-          assert.equal(writes.length, 6);
+          assert.equal(writes.length, 8);
         }
       } finally {await context.close();}
     }

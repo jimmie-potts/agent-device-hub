@@ -3301,6 +3301,17 @@ scenarios on both transports. Inspect authenticated reads and exports,
 refused writes, clock changes, storage failures and the absence of model
 or device actions using synthetic records.
 
+For kitchen and pacing measures, the same CI suites discover
+`modules/companions/tests/activity-measures.test.ts` and the runtime
+activity, filter and label tests. After the shared build, run
+`node --test modules/companions/dist/tests/activity-*.test.js` and
+`node --test apps/runtime/dist/tests/activity-history.test.js`, then the
+browser checks below. Compare explicitly timed synthetic tasks, including
+a 25-minute cooking task and 35-minute wait. Check conflicting evidence,
+ordinary kitchen visits, interrupted paths, midnight, changing labels,
+deleted steps, fresh suggestions and denied reads. No live sensors,
+appliances, cameras, audio or speech services are involved.
+
 For filtered visits, also run `npm run test:runtime-dashboard:built` and
 `node --test modules/companions/dist/tests/activity-*.test.js`. The runtime
 test uses two simulated sources, an authenticated query, a map revision

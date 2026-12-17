@@ -147,9 +147,8 @@ function ambiguous(row: Interval, rows: Interval[]): boolean {
   return false;
 }
 
-export function answer(period: Period, rows: Interval[], revision: number, timeZone: string, singleOccupant: boolean,
-  selected?: ReadonlySet<string>, attribution = rows): ActivityDocument {
-  const context = rows.filter(row => row.toAtMs > period.fromAtMs && row.fromAtMs < period.toAtMs)
+export function currentContext(period: Period, rows: Interval[], singleOccupant: boolean, attribution = rows): Interval[] {
+  return rows.filter(row => row.toAtMs > period.fromAtMs && row.fromAtMs < period.toAtMs)
     .map(row => {
       const item = clipped(row, period);
       if (row.association === 'one-human' || row.association === 'assumed-owner') {
@@ -158,9 +157,18 @@ export function answer(period: Period, rows: Interval[], revision: number, timeZ
       return item;
     })
     .sort((a, b) => a.fromAtMs === b.fromAtMs ? a.id.localeCompare(b.id) : a.fromAtMs - b.fromAtMs);
-  const intervals = selected ? context.filter(row => selected.has(row.id)) : context;
-  const byArea = Object.fromEntries(AREAS.map(area =>
+}
+
+export function areaTotals(period: Period, context: Interval[], selected?: ReadonlySet<string>) {
+  return Object.fromEntries(AREAS.map(area =>
     [area, measure(period, context.filter(row => row.location.area === area), [area], selected)])) as Record<Area, Totals>;
+}
+
+export function answer(period: Period, rows: Interval[], revision: number, timeZone: string, singleOccupant: boolean,
+  selected?: ReadonlySet<string>, attribution = rows): ActivityDocument {
+  const context = currentContext(period, rows, singleOccupant, attribution);
+  const intervals = selected ? context.filter(row => selected.has(row.id)) : context;
+  const byArea = areaTotals(period, context, selected);
   return {schema: 'activity-history/1.0', revision, timeZone, ...period, singleOccupant, intervals,
     totals: measure(period, context, undefined, selected), byArea, sessions: visits(period, intervals, context)};
 }

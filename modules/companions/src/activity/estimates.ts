@@ -4,10 +4,11 @@ import {PAIR_DISTANCE_M, PAIR_SPREAD_MS, type PresenceObservation, type SignalBa
 import type {Ending, Interval, Link} from './contract.js';
 import {algorithm, variants, ZoneFilter, type Transition} from './filter.js';
 import type {Support} from './observations.js';
+import {crossing, opportunity, type Crossing} from './movement.js';
 import {SignalIndex, type Match} from './signals.js';
 
 type Point = {x: number; z: number};
-type Frame = {id: string; key: string; support: Support; links: Link[]; primary: string; point?: Point};
+type Frame = {pointAt: number; crossing?: Crossing; id: string; key: string; support: Support; links: Link[]; primary: string; point?: Point};
 type Gate = ZoneFilter<Frame>;
 type Cue = {camera: 'pc' | 'reachy'; candidate: string; sampledAtMs: number; receivedAtMs: number; expiresAtMs: number; hint: string};
 export type PostureEvidence = {activity(): Cue | undefined};
@@ -42,7 +43,12 @@ export class ZoneEstimates {
   readonly #gates = new Map<string, Gate>();
   readonly #cues = new Map<string, {evidence: PostureEvidence; admitted: Cue}>();
   readonly #earliestStart = new Map<string, number>();
-  constructor(private readonly save: (row: Interval) => void) {}
+  constructor(private readonly save: (row: Interval, previous?: string) => void) {}
+  kitchenOpportunity(now: number) {
+    const visits = [...this.#gates.values()].flatMap(gate => gate.pending?.last.point ? [gate.pending] : []);
+    const [visit] = visits;
+    return visits.length === 1 && visit ? opportunity(visit, now) : undefined;
+  }
   receive(batch: SignalBatch, now: number): boolean {
     const change = this.#signals.receive(batch, now);
     if (change === 'ignored') return false;
@@ -87,14 +93,14 @@ export class ZoneEstimates {
     if (visit.toAtMs <= cue.sampledAtMs) return;
     this.#cues.delete(zone);
     // Anchor the shorter hint to a reviewable visit even before the next regular checkpoint.
-    this.save(record({...visit, reason: 'continued'}, now));
+    this.save(record({...visit, reason: 'continued'}, now), visit.first.crossing?.previous);
     const row = record({...visit, reason: 'posture'}, now);
     this.save({...row, id: randomUUID(), fromAtMs: Math.max(row.fromAtMs, cue.sampledAtMs),
       posture: cue.hint, association: 'one-human', evidence: {...row.evidence, visual: {camera: cue.camera,
         sampledAtMs: cue.sampledAtMs, receivedAtMs: cue.receivedAtMs, expiresAtMs: cue.expiresAtMs}}});
   }
   #drain(gate: Gate, now: number): void {
-    for (const span of gate.take()) if (span.toAtMs <= now) this.save(record(span, now));
+    for (const span of gate.take()) if (span.toAtMs <= now) this.save(record(span, now), span.first.crossing?.previous);
   }
   #close(gate: Gate, reason: Ending, now: number): void {
     // A second source can complete the same instant after the first projection arrives.
@@ -115,6 +121,10 @@ export class ZoneEstimates {
   lost(now: number): void {this.end('loss', now);}
   discard(): void {this.#gates.clear(); this.#cues.clear(); this.#signals.clear();}
   edited(id: string, at: number): boolean {
+    for (const gate of this.#gates.values()) {
+      const kitchen = gate.pending?.first.crossing?.kitchen;
+      if (kitchen?.members.has(id) === true) kitchen.invalidated = true;
+    }
     for (const [zone, gate] of this.#gates) if (gate.pending?.first.id === id) {
       this.#gates.delete(zone);
       this.#cues.delete(zone);
@@ -175,11 +185,20 @@ export class ZoneEstimates {
         links.map(({sensorId, channel, runId, connection}) => [sensorId, channel, runId, connection]),
         sources.map(source => [source.mappingRevision, source.calibrationRevision])]);
       if (gate.pending && gate.pending.last.key !== key) this.#close(gate, 'revision', now);
-      const frame = {key, id: gate.pending?.first.id ?? randomUUID(), support, links, primary: preferred.link.sensorId,
+      const frame = {pointAt: preferred.latest, key, id: gate.pending?.first.id ?? randomUUID(), support, links, primary: preferred.link.sensorId,
         ...(preferred.point ? {point: preferred.point} : {})};
       gate.observe(at, preferred.point, frame, preferred.latest);
       this.#drain(gate, now);
       this.#hint(gate, now);
+    }
+    const points = [...this.#gates.values()].filter(gate => gate.pending?.last.point);
+    if (points.length === 2) {
+      const before = points.find(gate => !active.has(gate.zone.id));
+      const after = points.find(gate => active.has(gate.zone.id));
+      if (before?.pending && after?.pending) {
+        const link = crossing(before.pending, after.pending, before.zone, after.zone);
+        if (link) after.pending.first.crossing = link;
+      }
     }
     for (const [zone, gate] of this.#gates) if (!active.has(zone)) {
       this.#close(gate, 'departure', now);

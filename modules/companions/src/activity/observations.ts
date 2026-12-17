@@ -1,7 +1,7 @@
 import type {ApartmentZonesRecord, NamedFloorZone} from '@jimmie-potts/event-contracts/v2/families';
 import {POSITION_LIFETIME_MS, type PresenceObservation} from '@jimmie-potts/event-contracts/v2/presence-data';
 import {object, exact} from '../preferences/validation.js';
-import {AREAS, type ActivityConfig, type Area, type Evidence, type Finding, type Reference, type Selection} from './contract.js';
+import {AREAS, workAreas, type WorkArea, type ActivityConfig, type Area, type Evidence, type Finding, type Reference, type Selection} from './contract.js';
 
 const routing = (value: unknown): value is string =>
   typeof value === 'string' && value.length <= 128 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
@@ -13,8 +13,10 @@ export function activityConfig(value: unknown): ActivityConfig | undefined {
     value.singleOccupant !== undefined && typeof value.singleOccupant !== 'boolean') return undefined;
   const areas: Selection[] = [], mapped = new Set<string>();
   for (const entry of value.areas) {
-    if (!object(entry) || Object.keys(entry).some(key => key !== 'zoneId' && key !== 'area' && key !== 'reports')
+    if (!object(entry) || Object.keys(entry).some(key => key !== 'zoneId' && key !== 'area' && key !== 'reports' && key !== 'workArea')
       || !routing(entry.zoneId) || areas.some(item => item.zoneId === entry.zoneId) || !AREAS.some(area => area === entry.area)) return undefined;
+    const workArea = workAreas.find(item => item === entry.workArea);
+    if (entry.workArea !== undefined && (workArea === undefined || entry.area !== 'kitchen')) return undefined;
     const reports: Selection['reports'] = [];
     if (entry.reports !== undefined) {
       if (!Array.isArray(entry.reports) || entry.reports.length > 8) return undefined;
@@ -26,13 +28,13 @@ export function activityConfig(value: unknown): ActivityConfig | undefined {
         reports.push({sensorId: item.sensorId, zoneId: item.zoneId});
       }
     }
-    areas.push({area: entry.area as Area, zoneId: entry.zoneId, reports});
+    areas.push({area: entry.area as Area, zoneId: entry.zoneId, reports, ...(workArea !== undefined ? {workArea} : {})});
   }
   return {areas, singleOccupant: value.singleOccupant === true};
 }
 
 export type StockBinding = {sensorId: string; channel: string};
-export type Support = Finding & {evidence: Evidence; until: number; bindings: StockBinding[]};
+export type Support = Finding & {workArea?: WorkArea; evidence: Evidence; until: number; bindings: StockBinding[]};
 type Contribution = {until: number; source: Reference; occupied: boolean; point: boolean};
 function contains(zone: NamedFloorZone, x: number, z: number): boolean {
   return x > zone.start[0] && x < zone.end[0] && z > zone.start[1] && z < zone.end[1];
@@ -108,7 +110,7 @@ export function observations(config: ActivityConfig, map: ApartmentZonesRecord, 
   const kitchen = config.areas.some(entry => entry.area === 'kitchen') ? {kitchenSelected: true as const} : {};
   function at(time: number): Support[] {
     const results: Support[] = [];
-    for (const {zoneId, area} of config.areas) {
+    for (const {zoneId, area, workArea} of config.areas) {
       if ((blockedUntil.get(zoneId) ?? 0) > time) continue;
       const values = contributions.get(zoneId)?.filter(value => value.until > time), initial = values?.[0];
       if (!values || values.length > 16 || !initial || values.some(item => item.occupied !== initial.occupied)) continue;
@@ -118,7 +120,7 @@ export function observations(config: ActivityConfig, map: ApartmentZonesRecord, 
       const ambiguousTargets = targets.some(({sensorId, channels}) => channels.length > 1 ||
         channels.some(channel => !sources.some(source => source.sensorId === sensorId && source.channel === channel)));
       const areaZones = config.areas.filter(selection => selection.area === area).map(selection => selection.zoneId);
-      results.push({bindings: bindings.get(zoneId) ?? [], location: {area, zoneId}, occupancy: initial.occupied ? 'occupied' : 'vacant', posture: 'unknown', association: 'anonymous',
+      results.push({bindings: bindings.get(zoneId) ?? [], ...(workArea !== undefined ? {workArea} : {}), location: {area, zoneId}, occupancy: initial.occupied ? 'occupied' : 'vacant', posture: 'unknown', association: 'anonymous',
         basis: sources.length > 1 ? 'combined' : initial.point ? 'point' : 'stock-zone',
         until: Math.min(...values.map(item => item.until)),
         evidence: {sources, areaZones, ambiguousTargets, ...kitchen, zoneRevision, planId, floorId, algorithm: 'zone-v1'}});

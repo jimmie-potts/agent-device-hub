@@ -34,6 +34,10 @@ export class ActivityHistory {
     if (config && config.areas.length > 0) this.#recorder = new ActivityRecorder(context, outbox, this.store, config);
     this.#stages = new StagedInputs(context.database(), 'activity');
   }
+  kitchenOpportunity() {
+    if (this.#closed || this.context.signal.aborted || this.#recorder?.failed() === true) return;
+    return this.#recorder?.estimates.kitchenOpportunity(this.context.clock.now());
+  }
   candidate(zoneId: string): string | undefined {
     if (this.#closed || this.context.signal.aborted) return;
     return this.#recorder?.estimates.candidate(zoneId);
@@ -50,10 +54,11 @@ export class ActivityHistory {
   async stop(): Promise<void> {this.#closed = true; await this.#subscription?.close(); await this.#recorder?.stop();}
 
   content(ref: string, request?: ModuleContentRequest): ModuleContent | ErrorBody | undefined {
-    if (ref !== 'activity-history' && ref !== 'activity-labels') return undefined;
+    if (ref !== 'activity-history' && ref !== 'activity-labels' && ref !== 'activity-measures') return undefined;
     if (this.#closed || this.#recorder?.failed() === true || this.context.signal.aborted || request?.signal.aborted === true) return errorBody('unavailable');
     try {
-      const value = ref === 'activity-labels' ?
+      const value = ref === 'activity-measures' ? this.store.measures(request?.query ?? {}, this.timeZone, this.config?.singleOccupant ?? false) :
+        ref === 'activity-labels' ?
         this.store.labels(request?.query ?? {}, this.context.clock.now(), this.timeZone, this.config, this.#recorder?.map()) :
         this.store.document(request?.query ?? {}, this.timeZone, this.config?.singleOccupant ?? false);
       const bytes = Buffer.from(JSON.stringify(value));
