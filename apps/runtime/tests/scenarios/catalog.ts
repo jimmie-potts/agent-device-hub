@@ -785,6 +785,8 @@ export function hookProblem(ran: HookRun): string | undefined {
   return ran.elapsedMs < HOOK_EXIT_MS ? undefined : `the hook took ${Math.round(ran.elapsedMs)} ms`;
 }
 const hooked = (name: string, payload: HookPayload, options: {runtime?: 'running' | 'stopped'} = {}): Step => act(name, async h => {
+  // Each scripted hook follows the previous one. In particular, a same-millisecond answer cannot resolve a question.
+  await h.wait(1);
   const problem = hookProblem(await h.hook(payload, options));
   if (problem !== undefined) throw new StepFailure(problem);
 });

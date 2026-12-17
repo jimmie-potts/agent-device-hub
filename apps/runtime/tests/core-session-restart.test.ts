@@ -147,6 +147,24 @@ it('a delayed event from before the core\'s start does not confirm the work agai
   assert.equal(restarted(record(w, RUNNING)), false);
 });
 
+it('a fresh Claude prompt confirms work at the instant the store opens, but never before it', async context => {
+  const w = await open(context);
+  const cases = [-1, 0, 1].map(offset => ({offset, who: identity('claude', `finished-${offset}`)}));
+  for (const {who} of cases) {
+    assert.equal(await take(w, who, started, {turn: 'p1'}), 'applied');
+    assert.equal(await take(w, who, ended, {turn: 'p1'}), 'applied');
+  }
+  w.clock.advance(10_000);
+  await w.crashAndRestart();
+  const opened = w.clock.now();
+  w.clock.advance(1000); // Deliver all three after the restart.
+  for (const {offset, who} of cases) {
+    assert.equal(await take(w, who, started, {turn: 'p2', atMs: opened + offset}), 'applied');
+    const row = record(w, who);
+    assert.deepEqual([row.work.state, row.work.confidence, restarted(row)], ['active', offset < 0 ? 'unconfirmed' : 'confirmed', offset < 0]);
+  }
+});
+
 it('work that a delayed event from before the start sets running is unconfirmed until evidence from after the start', async context => {
   const w = await open(context);
   await three(w);

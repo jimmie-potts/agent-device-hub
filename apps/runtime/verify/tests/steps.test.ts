@@ -9,6 +9,7 @@ import {test, type TestContext} from 'node:test';
 import type {Page} from 'playwright';
 import {runCaptureStep, type CaptureContext, type CaptureStepResult} from '@jimmie-potts/app-verify';
 import type {Message} from '@jimmie-potts/event-contracts/v2';
+import type {Session30Record} from '@jimmie-potts/event-contracts/v2/families';
 import {SYNTHETIC_TOKEN} from '../../tests/fixtures/sign.js';
 import {SCENARIOS, TOKEN_PREFIX, runScenario, scenario} from '../../tests/scenarios/catalog.js';
 import {connectRun, readGrants} from '../adapter.js';
@@ -86,8 +87,11 @@ for (const stalled of [false, true]) {
     try {
       const hook = h.hook.bind(h), wait = h.wait.bind(h), states = h.reader.states.bind(h.reader), syncs = h.reader.syncs.bind(h.reader);
       let heldPolls = 0, oldSyncs = 0, oldStates: Message<unknown>[] = [], freshHooks = 0;
+      let sentAt: number | undefined;
       h.hook = async (payload, options) => {
         if (options?.runtime === 'stopped') {
+          // Move the next child's start well ahead of real time. Even a slow host must expose a wall-clock hook.
+          if (!stalled) await wait(120_000);
           oldStates = states('session'); oldSyncs = syncs('session');
           const result = await hook(payload, options);
           heldPolls = stalled ? 0 : 400;
@@ -95,6 +99,7 @@ for (const stalled of [false, true]) {
         }
         if (h.generation() === 2) {
           assert.equal(heldPolls, 0, 'the next live hook waits for the reader to catch up');
+          sentAt = h.now();
           freshHooks += 1;
         }
         return hook(payload, options);
@@ -110,6 +115,9 @@ for (const stalled of [false, true]) {
       if (stalled) {
         assert.equal(result.steps.at(-1)?.name, 'the reader syncs the restarted session');
         assert.match(result.steps.at(-1)?.detail ?? '', /^session syncs /);
+      } else {
+        const fresh = states<Session30Record>('session').find(({data: {turn}}) => turn.status === 'known' && turn.id === 'prompt-2');
+        assert.equal(fresh?.data.observedAtMs, sentAt, 'the restarted core and the hook share the run clock');
       }
       assert.equal(freshHooks, stalled ? 0 : 1, 'only a completed resync permits the next explicit live hook');
     } finally {await h.close(); assert.equal((await run.stop()).code, 0);}
