@@ -189,8 +189,11 @@ export async function activityJourney(browser: Browser): Promise<void> {
         await page.getByLabel('Activity date').fill('2026-01-02');
         await button('Show totals').click();
         const daily = page.getByRole('region', {name: 'Daily activity'});
-        await daily.getByText('35m 0s', {exact: true}).first().waitFor();
-        await daily.getByText('0s', {exact: true}).first().waitFor();
+        const total = (name: string) => daily.locator('.activity-totals > div').filter({has: page.getByText(name, {exact: true})}).locator('dd');
+        assert.equal(await total('Kitchen presence').innerText(), '35m 0s');
+        assert.equal(await total('Hands-on cooking').innerText(), '0s');
+        assert.equal(await total('Cooking including waits').innerText(), '35m 0s');
+        assert.equal(await total('Estimated pacing').innerText(), 'Unknown');
         await daily.getByText(/Pacing coverage · 0s/).waitFor();
         assert.equal(writes.length, 7);
         await shot('measures');

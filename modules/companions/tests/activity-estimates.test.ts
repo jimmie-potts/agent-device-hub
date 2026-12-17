@@ -16,6 +16,8 @@ const known = <T>(value: T) => ({status: 'known' as const, value});
 const read = {mode: 'filtered', day: '1970-01-01'};
 function setup(areas = config, options: {
   skipProjectionAt?: number;
+  projectionFirst?: number | 'always';
+  dropAt?: number;
   adjust?: (batch: SignalBatch, sensor: PresenceObservation) => void; first?: number; late?: boolean;
 } = {}) {
   const db = new DatabaseSync(':memory:');
@@ -41,7 +43,10 @@ function setup(areas = config, options: {
         targets: [{slot: 1, active: {value: known(true), receivedAtMs}, rawMm: {x: known(x * 1000), y: known(500),
           xReceivedAtMs: receivedAtMs, yReceivedAtMs: receivedAtMs}, calibrationRevision: known(calibration), apartmentMeters: known({x, z: .5})}]};
       options.adjust?.(batch, sensor);
-      estimates.receive(batch, at);
+      if (options.projectionFirst === at || options.projectionFirst === 'always') {
+        estimates.update(map, [sensor], observations(areas, map, [sensor], at, 0, new Map()).at(at), at);
+      }
+      if (options.dropAt !== at) estimates.receive(batch, at);
       if (previous.length > 0 && options.first === index) {
         const interim = [...previous]; interim[index] = sensor;
         estimates.update(map, interim, observations(areas, map, interim, at, 0, new Map()).at(at), at);
@@ -573,14 +578,15 @@ void test('an intermediate vacancy on a mapped report interrupts a point even be
 });
 
 function walk(options: {visits?: number; dwell?: number; interrupt?: number; conflict?: number;
-  skew?: boolean; change?: number; overlap?: boolean; kitchen?: boolean; stations?: boolean; gap?: number; offset?: number} = {}) {
+  projectionFirst?: number | 'always'; dropAt?: number; skew?: boolean; change?: number; overlap?: boolean; kitchen?: boolean; stations?: boolean; gap?: number; offset?: number} = {}) {
   const map: ApartmentZonesRecord = {...plan, zones: [
     {id: 'left', roomId: 'studio', name: 'Left', start: [0, 0], end: [options.overlap === true ? 1.1 : 1, 1]},
     {id: 'right', roomId: 'studio', name: 'Right', start: [1, 0], end: [2, 1]}]};
   const world = setup({singleOccupant: true, areas: map.zones.map(zone => ({
     area: options.kitchen === true ? 'kitchen' : 'floor', zoneId: zone.id, reports: [],
     ...(options.stations === true ? {workArea: zone.id === 'left' ? 'sink' as const : 'preparation' as const} : {}),
-  }))}, {adjust(batch, sensor) {
+  }))}, {...(options.projectionFirst !== undefined ? {projectionFirst: options.projectionFirst} : {}),
+    ...(options.dropAt !== undefined ? {dropAt: options.dropAt} : {}), adjust(batch, sensor) {
     if (options.skew !== true || batch.receivedAtMs !== 8000) return;
     // The old point completed at 8000. A new position at 8400 is a jump,
     // even if one axis of the old point arrived early.
@@ -690,4 +696,50 @@ void test('a visit with a revised track cannot be spliced into an existing path'
     fromAtMs: step.fromAtMs, toAtMs: step.toAtMs, association: 'other', occupancy: 'occupied', posture: 'unknown'}}, at);
   assert.equal(result().estimatedMs, 0);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM activity_crossings WHERE arrival=? OR departure=?').get(step.id, step.id)?.n, 0);
+});
+
+void test('projection first and matching signal first preserve the same supported crossings', () => {
+  for (const projectionFirst of [9000, 'always'] as const) {
+    const {estimates, db, store, at} = walk({projectionFirst, kitchen: true, stations: true});
+    assert.equal(estimates.kitchenOpportunity(at)?.fromAtMs, 1000);
+    estimates.end('loss', at);
+    assert.equal(store.measures({day: read.day}, 'UTC').pacing.estimatedMs, 50000);
+    db.close();
+  }
+  for (const interruption of [{dropAt: 9000}, {gap: 1}, {change: 1}, {interrupt: 1}, {conflict: 1}]) {
+    const {estimates, db, store, at} = walk({projectionFirst: 'always', ...interruption});
+    estimates.end('loss', at);
+    assert.equal(store.measures({day: read.day}, 'UTC').pacing.estimatedMs, 0, JSON.stringify(interruption));
+    db.close();
+  }
+});
+
+void test('a second counter does not erase either kitchen continuity or an earlier role change', () => {
+  for (const roles of [['sink', 'preparation', 'preparation'], ['sink', 'sink', 'stove'], ['sink', 'sink', 'sink'],
+    ['sink', undefined, 'stove'], ['sink', undefined, 'sink'], [undefined, 'sink', 'stove']] as const) {
+    const map: ApartmentZonesRecord = {...plan, zones: roles.map((name, i) =>
+      ({id: 'area' + String(i), name: name ?? 'Kitchen', roomId: 'studio', start: [i, 0], end: [i + 1, 1]}))};
+    const {db, frame, estimates} = setup({singleOccupant: true, areas: roles.map((workArea, i) =>
+      ({area: 'kitchen', zoneId: 'area' + String(i), ...(workArea !== undefined ? {workArea} : {}), reports: []}))});
+    for (let step = 0; step <= 31; step++) frame((step + 1) * 1000, [Math.min(2, Math.floor(step / 10)) + .5], 3, map);
+    assert.equal(estimates.kitchenOpportunity(32000)?.fromAtMs, new Set(roles.filter(role => role !== undefined)).size > 1 ? 1000 : undefined, roles.join('/'));
+    db.close();
+  }
+});
+
+void test('a raw vacancy correction breaks the whole path before clipping and rules out coverage at the correction', t => {
+  const {store, estimates, db, at} = walk();
+  t.after(() => db.close());
+  estimates.end('loss', at);
+  const step = store.document(read, 'UTC', false).intervals[3]; assert.ok(step);
+  const {filter: _filter, ...evidence} = step.evidence;
+  store.save({...step, evidence: {...evidence, algorithm: 'reported'}, basis: 'point', revision: 0,
+    id: 'raw-step', continuityId: 'raw-step'});
+  store.edit({action: 'correct', id: 'raw-step', expectedRevision: store.revision(), replacement: {fromAtMs: step.fromAtMs,
+    toAtMs: step.toAtMs, posture: 'unknown', association: 'anonymous', occupancy: 'vacant'}}, at);
+  assert.equal(store.measures({day: read.day}, 'UTC').pacing.estimatedMs, 0);
+  assert.equal(store.measures({fromAtMs: '1000', toAtMs: '5000'}, 'UTC').pacing.estimatedMs, 0);
+  const {pacing} = store.measures({fromAtMs: String(step.fromAtMs), toAtMs: String(step.toAtMs)}, 'UTC');
+  assert.equal(pacing.coveredMs, 0);
+  assert.equal(pacing.unknownMs, 7000);
 });

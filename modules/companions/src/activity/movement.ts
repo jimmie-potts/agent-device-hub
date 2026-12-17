@@ -5,7 +5,7 @@ import {compatible} from './query.js';
 
 export const pathLimitMs = 180000;
 const minDurationMs = 45000, dwellMs = 2000, turns = 7, kitchenMs = 30000;
-export type Crossing = {previous: string; kitchen?: {id: string; fromAtMs: number; members: Set<string>; invalidated: boolean}};
+export type Crossing = {previous: string; kitchen?: {id: string; fromAtMs: number; members: Set<string>; initial: WorkArea | undefined; changed: boolean; invalidated: boolean}};
 type Sample = {id: string; pointAt: number; key: string; primary: string; point?: {x: number; z: number};
   support: {workArea?: WorkArea; location: Interval['location']; evidence: Interval['evidence']}; crossing?: Crossing};
 type Visit = Period & {first: Sample; last: Sample};
@@ -15,7 +15,7 @@ function separate(a: NamedFloorZone, b: NamedFloorZone): boolean {
     a.end[1] <= b.start[1] || b.end[1] <= a.start[1]);
 }
 
-/** The last point and the next one must both be supported in the same update.
+/** A matched destination must follow a supported departure without an intervening break.
  * Never join separate visits by matching their slot numbers after the fact. */
 export function crossing(before: Visit, after: Visit, left: NamedFloorZone, right: NamedFloorZone): Crossing | undefined {
   const a = before.last, b = after.first;
@@ -28,10 +28,11 @@ export function crossing(before: Visit, after: Visit, left: NamedFloorZone, righ
     before.toAtMs - before.fromAtMs < dwellMs || after.fromAtMs !== after.toAtMs ||
     Math.hypot(a.point.x - b.point.x, a.point.z - b.point.z) > jumpMeters + speedMps * motionMs / 1000) return;
   const previous = before.first.id;
-  if (a.support.location.area !== 'kitchen' || b.support.location.area !== 'kitchen' ||
-    a.support.workArea === undefined || b.support.workArea === undefined || a.support.workArea === b.support.workArea) return {previous};
+  if (a.support.location.area !== 'kitchen' || b.support.location.area !== 'kitchen') return {previous};
   const kitchen = before.first.crossing?.kitchen ??
-    {id: previous, fromAtMs: before.fromAtMs, members: new Set<string>(), invalidated: false};
+    {id: previous, fromAtMs: before.fromAtMs, members: new Set<string>(), initial: a.support.workArea, invalidated: false, changed: false};
+  kitchen.initial ??= b.support.workArea;
+  if (b.support.workArea !== undefined && kitchen.initial !== b.support.workArea) kitchen.changed = true;
   if (kitchen.members.size >= 64) kitchen.invalidated = true;
   else kitchen.members.add(previous);
   return {previous, kitchen};
@@ -40,7 +41,7 @@ export function crossing(before: Visit, after: Visit, left: NamedFloorZone, righ
 export function opportunity(visit: Visit, now: number) {
   const entered = visit.first.crossing?.kitchen;
   const expiresAtMs = Math.min(visit.toAtMs + variants.robust.maxGapMs, visit.fromAtMs + kitchenMs);
-  if (!entered || entered.invalidated || visit.toAtMs - entered.fromAtMs < kitchenMs || visit.toAtMs - visit.fromAtMs < dwellMs ||
+  if (entered?.changed !== true || entered.invalidated || visit.toAtMs - entered.fromAtMs < kitchenMs || visit.toAtMs - visit.fromAtMs < dwellMs ||
     now < visit.toAtMs || now >= expiresAtMs) return;
   return {reason: 'kitchen-work-area-change' as const, visitId: entered.id, fromAtMs: entered.fromAtMs,
     observedAtMs: visit.toAtMs, expiresAtMs};
@@ -63,13 +64,26 @@ function union(period: Period, spans: Period[]): number {
   return total;
 }
 
-export function pacing(period: Period, steps: Step[]): ActivityMeasures['pacing'] {
+export function pacing(period: Period, steps: Step[], context: Interval[]): ActivityMeasures['pacing'] {
   const coverage: Period[] = [];
+  const vacancies = new Map<string, Period[]>();
+  for (const row of context) if (row.occupancy === 'vacant') {
+    const key = row.location.zoneId;
+    const breaks = vacancies.get(key) ?? [];
+    const last = breaks.at(-1);
+    if (last && last.toAtMs >= row.fromAtMs) last.toAtMs = Math.max(last.toAtMs, row.toAtMs);
+    else breaks.push({fromAtMs: row.fromAtMs, toAtMs: row.toAtMs});
+    vacancies.set(key, breaks);
+  }
   const known = new Map<string, Step>();
   const paths: Path[] = [];
   for (const step of steps) {
     const {row} = step;
     if (!qualified(row)) continue;
+    // A corrected vacancy anywhere in the supporting step invalidates
+    // both adjacent links, including the part outside this day's view.
+    const gaps = vacancies.get(row.location.zoneId);
+    if (gaps?.some(gap => gap.toAtMs > row.fromAtMs && gap.fromAtMs < row.toAtMs) === true) continue;
     const chain = [row];
     let cursor = step;
     while (chain.length < turns && cursor.previous !== undefined) {

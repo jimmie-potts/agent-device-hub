@@ -1,6 +1,6 @@
-import {activityOf, type ActivityMeasures, type MeasuredSpan as Span, type Interval, type LabeledInterval, type Period} from './contract.js';
-import {areaTotals} from './query.js';
-import {pacing, type Step} from './movement.js';
+import {BASE_AREAS, activityOf, type ActivityMeasures, type MeasuredSpan as Span, type Interval, type LabeledInterval, type Period} from './contract.js';
+import {countSegment, emptyTotals} from './query.js';
+import {pacing, pathLimitMs, type Step} from './movement.js';
 import {fail} from '../preferences/validation.js';
 
 type Visit = ActivityMeasures['kitchen']['visits'][number];
@@ -35,7 +35,7 @@ function extend<T extends Span>(spans: T[], from: number, to: number, items: Int
 }
 
 function kitchenSegment(all: Interval[]) {
-  const rows = all.filter(row => row.location.area === 'kitchen' && row.basis !== 'estimate' && (!row.label || precise(row)));
+  const rows = all.filter(row => row.location.area === 'kitchen' && row.basis !== 'estimate');
   const empty = rows.filter(row => row.occupancy === 'vacant');
   const vacant = new Set(empty.map(row => row.location.zoneId));
   const occupied = rows.filter(row => row.occupancy === 'occupied');
@@ -47,14 +47,23 @@ function kitchenSegment(all: Interval[]) {
 }
 
 /** Task support and room coverage are independent. A wait can be confirmed from another room. */
-function tasks(all: Interval[]) {
+function ownerDisagrees(all: Interval[]): boolean {
+  const personal = all.filter(row => owner(row) && row.occupancy === 'occupied');
+  const first = personal[0];
+  return !!first && (personal.some(row => row.location.zoneId !== first.location.zoneId ||
+    row.evidence.planId !== first.evidence.planId || row.evidence.floorId !== first.evidence.floorId ||
+    row.evidence.zoneRevision !== first.evidence.zoneRevision) ||
+    new Set(personal.map(row => row.posture).filter(posture => posture !== 'unknown')).size > 1);
+}
+
+function tasks(all: Interval[], disputed: boolean) {
   const labels = all.filter(precise);
   const negatives = labels.filter(other);
   const work = labels.filter(explicitWork);
   const waits = labels.filter(row => activityOf(row) === 'cooking-wait');
   // The same cook cannot be both passing through and doing hands-on work. Another
   // person's task and an explicitly confirmed simmer can continue independently.
-  const conflict = work.some(owner) && negatives.some(owner);
+  const conflict = work.some(owner) && (disputed || negatives.some(owner));
   const supported = conflict ? work.filter(row => !owner(row)) : work;
   return {supported, waits, conflict, excluded: !conflict && negatives.some(row => row.location.area === 'kitchen')};
 }
@@ -63,32 +72,41 @@ export function measurements(period: Period, rows: Interval[], steps: Step[], re
   const kitchen = {presenceMs: 0, reportedMs: 0, vacantMs: 0, conflictingMs: 0, unknownMs: length(period), visits: [] as Visit[]};
   const cooking = {activeMs: 0, elapsedMs: 0, ownerActiveMs: 0, ownerElapsedMs: 0, conflictingMs: 0,
     unknownMs: length(period), sessions: [] as Session[]};
+  const places = {couch: emptyTotals(period), desk: emptyTotals(period), floor: emptyTotals(period)};
   const active = new Set<Interval>();
-  let prior = period.fromAtMs;
-  for (const {at, row, start} of edges(period, rows)) {
+  const window = {fromAtMs: Math.max(0, period.fromAtMs - pathLimitMs), toAtMs: period.toAtMs + pathLimitMs};
+  let prior = window.fromAtMs;
+  for (const {at, row, start} of edges(window, rows)) {
     if (at > prior && active.size > 0) {
       if (active.size > 64) fail('capacity');
-      const all = [...active], ms = at - prior;
-      const {present, reported, clear, conflict} = kitchenSegment(all);
+      const all = [...active].filter(item => !item.label || precise(item));
+      const disputed = ownerDisagrees(all);
+      const reliable = disputed ? all.filter(item => !owner(item)) : all;
+      const from = Math.max(period.fromAtMs, prior), to = Math.min(period.toAtMs, at);
+      const ms = Math.max(0, to - from);
+      if (ms > 0) for (const area of BASE_AREAS) {
+        countSegment(places[area], reliable.filter(item => item.location.area === area), ms, [area]);
+      }
+      const {present, reported, clear, conflict} = kitchenSegment(reliable);
       if (reported) kitchen.reportedMs += ms;
       if (clear) kitchen.vacantMs += ms;
       if (conflict) kitchen.conflictingMs += ms;
       if (clear || present.length > 0) kitchen.unknownMs -= ms;
       if (present.length > 0) {
         kitchen.presenceMs += ms;
-        const visit = extend(kitchen.visits, prior, at, present, () => ({
+        const visit = extend(kitchen.visits, prior, at, ms > 0 ? present : [], () => ({
           fromAtMs: prior, toAtMs: at, ids: [], kind: 'short-visit' as const}));
         if (length(visit) >= 30000) visit.kind = 'lingering';
         else if (present.some(item => item.label?.activity === 'passing')) visit.kind = 'passing';
       }
-      const task = tasks(all);
+      const task = tasks(all, disputed);
       if (task.conflict) cooking.conflictingMs += ms;
       const work = task.supported;
       const supported = work.concat(task.waits);
       if (supported.length > 0 || task.excluded) cooking.unknownMs -= ms;
-      if (supported.length > 0) {
-        const session = extend(cooking.sessions, prior, at, supported, () => ({
-          fromAtMs: prior, toAtMs: at, ids: [], activeMs: 0, waitMs: 0}));
+      if (ms > 0 && supported.length > 0) {
+        const session = extend(cooking.sessions, from, to, supported, () => ({
+          fromAtMs: from, toAtMs: to, ids: [], activeMs: 0, waitMs: 0}));
         cooking.elapsedMs += ms;
         if (supported.some(owner)) cooking.ownerElapsedMs += ms;
         if (work.length > 0) {
@@ -101,11 +119,12 @@ export function measurements(period: Period, rows: Interval[], steps: Step[], re
     if (start) active.add(row); else active.delete(row);
     prior = at;
   }
-  const inputs = rows.filter(row => row.label?.purpose !== 'evaluation').map(row => ({
+  kitchen.visits = kitchen.visits.filter(visit => visit.ids.length > 0).map(visit => ({...visit,
+    fromAtMs: Math.max(visit.fromAtMs, period.fromAtMs), toAtMs: Math.min(visit.toAtMs, period.toAtMs)}));
+  const inputs = rows.filter(row => row.toAtMs > period.fromAtMs && row.fromAtMs < period.toAtMs).map(row => ({
     id: row.id, revision: row.revision, basis: row.basis, association: row.association,
     ...(row.label ? {activity: activityOf(row as Label), uncertaintyMs: row.label.uncertaintyMs} : {})}));
-  const {couch, desk, floor} = areaTotals(period, rows);
-  return {schema: 'activity-measures/1.0' as const, ...period, timeZone, revision, inputs, kitchen, places: {couch, desk, floor},
+  return {schema: 'activity-measures/1.0' as const, ...period, timeZone, revision, inputs, kitchen, places,
     cooking: {...cooking, status: cooking.elapsedMs > 0 ? 'supported' : cooking.unknownMs > 0 ? 'unknown' : 'excluded'},
-    pacing: pacing(period, steps)};
+    pacing: pacing(period, steps, rows)};
 }

@@ -145,3 +145,53 @@ void test('daily answers keep confirmed sitting, assumptions and unknown coverag
   assert.equal(query().couch.ownerSittingMs, 0);
   assert.equal(query().couch.presenceMs, minute);
 });
+
+void test('a kitchen visit has one category on both sides of midnight, including adjacent contributions', t => {
+  const {store, add} = setup(t);
+  add('before-midnight', 'stationary', 1439.75, 1440);
+  add('after-midnight', 'stationary', 1440, 1440.25);
+  for (const [day, id] of [['1970-01-01', 'before-midnight'], ['1970-01-02', 'after-midnight']] as const) {
+    const {kitchen, inputs} = store.measures({day}, 'UTC');
+    assert.equal(kitchen.presenceMs, 15000);
+    assert.equal(kitchen.visits[0]?.kind, 'lingering');
+    assert.deepEqual(kitchen.visits[0]?.ids, [id]);
+    assert.deepEqual(inputs.map(row => row.id), [id]);
+  }
+  const day = 86400000;
+  assert.equal(store.measures({fromAtMs: String(day - 3000), toAtMs: String(day - 1000)}, 'UTC').kitchen.visits[0]?.kind, 'lingering');
+});
+
+void test('incompatible observations for one owner suppress personal work but allow another cook and a confirmed wait', t => {
+  const {store, add, answer} = setup(t);
+  const desk = {area: 'desk' as const, zoneId: 'work', reports: []};
+  const zones: ApartmentZonesRecord = {...map, zones: [...map.zones,
+    {id: 'work', roomId: 'studio', name: 'Desk', start: [2, 2], end: [3, 3]}]};
+  add('counter', 'cooking', 0, 20);
+  const atDesk = {...label, purpose: 'calibration' as const, id: 'desk', zoneId: 'work', fromAtMs: 5 * minute,
+    toAtMs: 15 * minute, activity: 'stationary' as const, posture: 'sitting' as const, association: 'confirmed-owner' as const};
+  store.label(atDesk, 60 * minute, {...config, areas: [...config.areas, desk]}, zones);
+  assert.equal(answer().cooking.ownerActiveMs, 10 * minute);
+  assert.equal(answer().cooking.conflictingMs, 10 * minute);
+  assert.equal(answer().places.desk.ownerSittingMs, 0);
+  add('guest', 'preparing', 7, 10, {association: 'other'});
+  store.label({...atDesk, activity: 'cooking-wait', id: 'oven'}, 60 * minute, {...config, areas: [...config.areas, desk]}, zones);
+  assert.equal(answer().cooking.activeMs, 13 * minute);
+  assert.equal(answer().cooking.ownerElapsedMs, 20 * minute);
+  assert.equal(answer().cooking.ownerActiveMs, 10 * minute);
+});
+
+void test('a held-out label cannot expand a daily read into unrelated history', t => {
+  const {store, add} = setup(t);
+  add('independent', 'visiting', 0, 1441, {purpose: 'evaluation', association: 'one-human'});
+  const original = store.document({day: '1970-01-01'}, 'UTC', false).intervals[0];
+  assert.ok(original);
+  const {label: _removed, ...sample} = original;
+  for (let i = 0; i < 4096; i++) {
+    const id = 'previous-' + String(i);
+    store.save({...sample, fromAtMs: i, toAtMs: i + 1, id, continuityId: id, association: 'anonymous', revision: 0,
+      posture: 'unknown', basis: 'point', evidence: {...sample.evidence, algorithm: 'reported',
+        sources: [{sensorId: 'west', channel: 'target-1', mappingRevision: 1, calibrationRevision: 1,
+          firstReceivedAtMs: i, receivedAtMs: i, firstRevision: 1, revision: 1}]}});
+  }
+  assert.deepEqual(store.measures({day: '1970-01-02'}, 'UTC', true).inputs, []);
+});

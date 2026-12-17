@@ -10,6 +10,18 @@ import {SignalIndex, type Match} from './signals.js';
 type Point = {x: number; z: number};
 type Frame = {pointAt: number; crossing?: Crossing; id: string; key: string; support: Support; links: Link[]; primary: string; point?: Point};
 type Gate = ZoneFilter<Frame>;
+type Departure = {visit: NonNullable<Gate['pending']>; zone: NamedFloorZone; projection: string};
+
+/** An unmatched projection can name a destination. Only its own receipts can prove the move. */
+function projectedStep(supports: Support[], sensors: readonly PresenceObservation[]): string | undefined {
+  const destinations = supports.filter(item => item.occupancy === 'occupied' && !item.evidence.ambiguousTargets &&
+    item.evidence.sources.some(source => source.channel.startsWith('target-')));
+  const [only] = destinations;
+  if (!only || destinations.length !== 1) return;
+  const points = only.evidence.sources.map(source => sensors.find(sensor => sensor.sensorId === source.sensorId)
+    ?.targets.find(target => 'target-' + String(target.slot) === source.channel)?.rawMm);
+  return JSON.stringify([only.location, only.evidence, points]);
+}
 type Cue = {camera: 'pc' | 'reachy'; candidate: string; sampledAtMs: number; receivedAtMs: number; expiresAtMs: number; hint: string};
 export type PostureEvidence = {activity(): Cue | undefined};
 
@@ -40,6 +52,7 @@ function record(span: Transition<Frame>, now: number): Interval {
 /** Bounded live state only. Raw state and individual receipts must agree before a location can advance. */
 export class ZoneEstimates {
   readonly #signals = new SignalIndex();
+  #departure: Departure | undefined;
   readonly #gates = new Map<string, Gate>();
   readonly #cues = new Map<string, {evidence: PostureEvidence; admitted: Cue}>();
   readonly #earliestStart = new Map<string, number>();
@@ -52,6 +65,12 @@ export class ZoneEstimates {
   receive(batch: SignalBatch, now: number): boolean {
     const change = this.#signals.receive(batch, now);
     if (change === 'ignored') return false;
+    const previous = this.#departure?.visit;
+    if (previous && (this.#signals.contested(previous.last.links, previous.toAtMs) ||
+      this.#signals.vacancy(previous.last.support.bindings, previous.toAtMs, now) ||
+      previous.last.links.some(link => link.sensorId === batch.sensorId && this.#signals.interrupted(link.channel)))) {
+      this.#departure = undefined;
+    }
     for (const gate of this.#gates.values()) {
       const pending = gate.pending;
       if (!pending) continue;
@@ -114,13 +133,16 @@ export class ZoneEstimates {
     this.#drain(gate, now);
   }
   end(reason: Ending, now: number): void {
+    this.#departure = undefined;
     for (const gate of this.#gates.values()) this.#close(gate, reason, now);
     this.#gates.clear();
     if (reason === 'loss') this.#signals.clear();
   }
   lost(now: number): void {this.end('loss', now);}
-  discard(): void {this.#gates.clear(); this.#cues.clear(); this.#signals.clear();}
+  discard(): void {this.#departure = undefined; this.#gates.clear(); this.#cues.clear(); this.#signals.clear();}
   edited(id: string, at: number): boolean {
+    const previous = this.#departure?.visit.first;
+    if (previous && (previous.id === id || previous.crossing?.kitchen?.members.has(id) === true)) this.#departure = undefined;
     for (const gate of this.#gates.values()) {
       const kitchen = gate.pending?.first.crossing?.kitchen;
       if (kitchen?.members.has(id) === true) kitchen.invalidated = true;
@@ -133,10 +155,15 @@ export class ZoneEstimates {
     }
     return false;
   }
-  get deadline(): number {return Math.min(...Array.from(this.#gates.values(), gate => gate.expiry ?? Infinity));}
+  get deadline(): number {
+    const expiry = this.#departure ? this.#departure.visit.toAtMs + variants.robust.maxGapMs : Infinity;
+    return Math.min(expiry, ...Array.from(this.#gates.values(), gate => gate.expiry ?? Infinity));
+  }
   update(map: ApartmentZonesRecord, sensors: readonly PresenceObservation[], supports: Support[], now: number): void {
     this.#signals.project(sensors, now);
     const active = new Set<string>();
+    let awaiting: Support | undefined;
+    let landing: Gate | undefined;
     // An intermediate projection may enter, leave or overlap a zone. Keep
     // the previous visit unchanged until both axes advance or support expires.
     for (const [id, gate] of this.#gates) {
@@ -164,9 +191,11 @@ export class ZoneEstimates {
         continue;
       }
       const matches: Match[] = [];
+      let incompatible = false;
       for (const source of sources) {
         const sensor = sensors.find(item => item.sensorId === source.sensorId);
         if (sensor && this.#signals.incompatible(source, sensor)) {
+          incompatible = true;
           this.#close(gate, 'conflict', now);
           break;
         }
@@ -174,7 +203,10 @@ export class ZoneEstimates {
         if (match) matches.push(match);
       }
       // The stream and the coalesced projection arrive separately. Never count an unaligned pair.
-      if (matches.length === 0 || matches.length !== sources.length) continue;
+      if (matches.length === 0 || matches.length !== sources.length) {
+        if (!gate.pending && !incompatible && sources.some(source => source.channel.startsWith('target-'))) awaiting = support;
+        continue;
+      }
       const preferred = primary(zone, matches);
       if (!preferred || Math.max(...matches.map(item => item.latest)) - at > PAIR_SPREAD_MS) {
         this.#close(gate, 'conflict', now);
@@ -188,16 +220,24 @@ export class ZoneEstimates {
       const frame = {pointAt: preferred.latest, key, id: gate.pending?.first.id ?? randomUUID(), support, links, primary: preferred.link.sensorId,
         ...(preferred.point ? {point: preferred.point} : {})};
       gate.observe(at, preferred.point, frame, preferred.latest);
+      if (preferred.point && gate.pending?.first === frame) landing = gate;
       this.#drain(gate, now);
       this.#hint(gate, now);
     }
-    const points = [...this.#gates.values()].filter(gate => gate.pending?.last.point);
-    if (points.length === 2) {
-      const before = points.find(gate => !active.has(gate.zone.id));
-      const after = points.find(gate => active.has(gate.zone.id));
-      if (before?.pending && after?.pending) {
-        const link = crossing(before.pending, after.pending, before.zone, after.zone);
-        if (link) after.pending.first.crossing = link;
+    const leaving = [...this.#gates.values()].filter(gate => gate.pending?.last.point !== undefined && !active.has(gate.zone.id));
+    const [from] = leaving;
+    const prior = this.#departure;
+    this.#departure = undefined;
+    if (landing || awaiting) {
+      const projection = projectedStep(supports, sensors);
+      const move = from?.pending && leaving.length === 1 && projection !== undefined ?
+        {visit: from.pending, zone: from.zone, projection} : prior;
+      if (move && move.projection === projection && now >= move.visit.toAtMs &&
+        now - move.visit.toAtMs < variants.robust.maxGapMs) {
+        if (landing?.pending) {
+          const link = crossing(move.visit, landing.pending, move.zone, landing.zone);
+          if (link) landing.pending.first.crossing = link;
+        } else if (awaiting) this.#departure = move;
       }
     }
     for (const [zone, gate] of this.#gates) if (!active.has(zone)) {

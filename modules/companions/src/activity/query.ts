@@ -38,7 +38,7 @@ export function queryOf(query: Query, zone: string): {view: 'summary' | 'inspect
   return {period, view};
 }
 
-const empty = (period: Period): Totals => ({presenceMs: 0, reportedPresenceMs: 0, estimatedPresenceMs: 0, sittingMs: 0, estimatedSittingMs: 0,
+export const emptyTotals = (period: Period): Totals => ({presenceMs: 0, reportedPresenceMs: 0, estimatedPresenceMs: 0, sittingMs: 0, estimatedSittingMs: 0,
   ownerSittingMs: 0, assumedOwnerSittingMs: 0, unknownMs: period.toAtMs - period.fromAtMs});
 
 export function clipped(row: Interval, period: Period): Interval {
@@ -55,9 +55,37 @@ function fullyVacant(rows: Interval[], area: Area): boolean {
   return reports.length > 0 && reports.every(row => row.evidence.areaZones.every(id => covered.has(id)));
 }
 
+export function countSegment(totals: Totals, all: Interval[], duration: number, areas: readonly Area[] | undefined,
+  selected?: ReadonlySet<string>): void {
+  const vacant = new Set(all.filter(value => value.occupancy === 'vacant').map(value => value.location.zoneId));
+  const included = selected ? all.filter(value => selected.has(value.id)) : all;
+  const positive = included.filter(value => value.occupancy === 'occupied');
+  const occupied = positive.filter(value => !vacant.has(value.location.zoneId));
+  const supported = occupied.some(value => value.basis !== 'estimate');
+  const required = areas ?? (all.some(value => value.location.area === 'kitchen' || value.evidence.kitchenSelected === true) ? AREAS : BASE_AREAS);
+  if (supported || positive.length === 0 && required.every(area => fullyVacant(included, area))) totals.unknownMs -= duration;
+  if (occupied.length > 0) {
+    if (supported) totals.presenceMs += duration;
+    else totals.estimatedPresenceMs += duration;
+    if (occupied.some(value => value.basis === 'point' || value.basis === 'stock-zone' || value.basis === 'combined')) {
+      totals.reportedPresenceMs += duration;
+    }
+    const incompatible = new Set(all.filter(value => value.posture === 'standing' || value.posture === 'other')
+      .map(value => value.location.zoneId));
+    const sitting = occupied.filter(value => value.posture === 'sitting' && !incompatible.has(value.location.zoneId));
+    if (sitting.length > 0) {
+      const confirmed = sitting.filter(value => value.basis !== 'estimate');
+      if (confirmed.length > 0) totals.sittingMs += duration;
+      else totals.estimatedSittingMs += duration;
+      if (confirmed.some(value => value.association === 'confirmed-owner')) totals.ownerSittingMs += duration;
+      else if (sitting.some(value => value.association === 'assumed-owner')) totals.assumedOwnerSittingMs += duration;
+    }
+  }
+}
+
 /** Other visits may contradict a session. Only the selected intervals contribute time to it. */
 function measure(period: Period, rows: Interval[], areas: readonly Area[] | undefined, selected?: ReadonlySet<string>): Totals {
-  const totals = empty(period);
+  const totals = emptyTotals(period);
   // A rough reference remains useful for review, but cannot prove an exact duration.
   const edges = rows.filter(row => !row.label || row.label.uncertaintyMs === 0).flatMap(row => [
     {at: Math.max(period.fromAtMs, row.fromAtMs), start: true, row},
@@ -68,31 +96,7 @@ function measure(period: Period, rows: Interval[], areas: readonly Area[] | unde
   for (const {at, start, row} of edges) {
     const duration = at - prior;
     if (duration > 0 && active.size > 0) {
-      const all = [...active];
-      const vacant = new Set(all.filter(value => value.occupancy === 'vacant').map(value => value.location.zoneId));
-      const included = selected ? all.filter(value => selected.has(value.id)) : all;
-      const positive = included.filter(value => value.occupancy === 'occupied');
-      const occupied = positive.filter(value => !vacant.has(value.location.zoneId));
-      const supported = occupied.some(value => value.basis !== 'estimate');
-      const required = areas ?? (all.some(value => value.location.area === 'kitchen' || value.evidence.kitchenSelected === true) ? AREAS : BASE_AREAS);
-      if (supported || positive.length === 0 && required.every(area => fullyVacant(included, area))) totals.unknownMs -= duration;
-      if (occupied.length > 0) {
-        if (supported) totals.presenceMs += duration;
-        else totals.estimatedPresenceMs += duration;
-        if (occupied.some(value => value.basis === 'point' || value.basis === 'stock-zone' || value.basis === 'combined')) {
-          totals.reportedPresenceMs += duration;
-        }
-        const incompatible = new Set(all.filter(value => value.posture === 'standing' || value.posture === 'other')
-          .map(value => value.location.zoneId));
-        const sitting = occupied.filter(value => value.posture === 'sitting' && !incompatible.has(value.location.zoneId));
-        if (sitting.length > 0) {
-          const confirmed = sitting.filter(value => value.basis !== 'estimate');
-          if (confirmed.length > 0) totals.sittingMs += duration;
-          else totals.estimatedSittingMs += duration;
-          if (confirmed.some(value => value.association === 'confirmed-owner')) totals.ownerSittingMs += duration;
-          else if (sitting.some(value => value.association === 'assumed-owner')) totals.assumedOwnerSittingMs += duration;
-        }
-      }
+      countSegment(totals, [...active], duration, areas, selected);
     }
     if (start) active.add(row); else active.delete(row);
     prior = at;
@@ -159,7 +163,7 @@ export function currentContext(period: Period, rows: Interval[], singleOccupant:
     .sort((a, b) => a.fromAtMs === b.fromAtMs ? a.id.localeCompare(b.id) : a.fromAtMs - b.fromAtMs);
 }
 
-export function areaTotals(period: Period, context: Interval[], selected?: ReadonlySet<string>) {
+function areaTotals(period: Period, context: Interval[], selected?: ReadonlySet<string>) {
   return Object.fromEntries(AREAS.map(area =>
     [area, measure(period, context.filter(row => row.location.area === area), [area], selected)])) as Record<Area, Totals>;
 }

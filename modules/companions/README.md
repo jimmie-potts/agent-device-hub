@@ -167,7 +167,9 @@ Optionally assign a kitchen zone one `workArea` of `preparation`, `sink`,
 visit of at least thirty seconds can make `kitchenOpportunity()` return
 a visit ID, a reason and expiry. Moving between two counters with the
 same role is insufficient. The suggestion neither confirms a task nor
-starts a conversation.
+starts a conversation. Restore the earlier private configuration before
+rolling back to a release without `workArea` support. That release can
+still read existing intervals and treats a cooking wait as ordinary waiting.
 
 ### How the filtered answer is calculated
 

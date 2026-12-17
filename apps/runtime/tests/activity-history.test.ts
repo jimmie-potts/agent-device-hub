@@ -42,7 +42,7 @@ it('a local day without observations has full unknown coverage and requires read
   assert.equal((await fetch(day, {headers})).status, 403);
 });
 
-async function apartment(context: Parameters<Parameters<typeof it>[1]>[0], stock = false, kitchen = false) {
+async function apartment(context: Parameters<Parameters<typeof it>[1]>[0], stock = false, kitchen = false, stations = false) {
   const dir = await stateDir(context), model = syntheticApartment(), folder = join(dir, 'modules/core/apartment');
   await mkdir(folder, {recursive: true, mode: 0o700});
   await writeFile(join(folder, 'active.json'), JSON.stringify(model), {mode: 0o600});
@@ -55,7 +55,9 @@ async function apartment(context: Parameters<Parameters<typeof it>[1]>[0], stock
   }
   const reports = stock ? [{sensorId: 'presence-b', zoneId: 'zone-one'}] : [];
   const files = await edgeConfig(context, [reader, operator], {launcher: false, modules: {
-    'presence-pro': section, companions: {activity: {areas: [{area: 'couch', zoneId: 'sofa', reports}, {area: kitchen ? 'kitchen' : 'desk', zoneId: 'work'}], singleOccupant: true}},
+    'presence-pro': section, companions: {activity: {areas: stations ?
+      [{area: 'kitchen', zoneId: 'sofa', workArea: 'sink'}, {area: 'kitchen', zoneId: 'work', workArea: 'preparation'}] :
+      [{area: 'couch', zoneId: 'sofa', reports}, {area: kitchen ? 'kitchen' : 'desk', zoneId: 'work'}], singleOccupant: true}},
   }});
   const device = new SimulatedPresence(), core = createCoreModule(), watcher = fixture('zone-viewer');
   const start = Date.now(), clock = manualClock(start);
@@ -110,7 +112,7 @@ async function apartment(context: Parameters<Parameters<typeof it>[1]>[0], stock
   const change = async (token: string, requestId: string, input: object) => fetch(new URL(
     '/api/v2/modules/companions/upload?' + new URLSearchParams({family: 'assistant-input', target: 'activity', requestId, name: 'activity.json'}).toString(), runtime.url),
   {method: 'POST', headers: {authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream'}, body: JSON.stringify(input)});
-  return {device, start, clock, runtime, logs, db, route, query, advance, report, dir, files, change, select, revision, syncGap};
+  return {device, start, clock, runtime, logs, db, companions, route, query, advance, report, dir, files, change, select, revision, syncGap};
 }
 
 it('two Pros, the private zone owner and a replacement activity client agree on one anonymous visit', async context => {
@@ -485,4 +487,31 @@ it('one simulated Pro delivers three return trips through the runtime and a priv
   assert.equal((await change(operator.token, 'retract-step', removal)).status, 200);
   assert.equal((await measure()).pacing.estimatedMs, 0);
   assert.ok(!JSON.stringify(logs).includes(path.ids[3]));
+});
+
+it('the public kitchen suggestion and path cannot start a turn, grant permission or assert posture', async context => {
+  const {companions, device, report, advance, runtime, start} = await apartment(context, false, true, true);
+  device.act({device: 'presence-pro', action: 'report', id: 'presence-b', key: 4, value: false});
+  await advance(500);
+  const state = () => structuredClone([companions.inspect(), companions.inspectAssistant(), companions.inspectSpeech()]);
+  const baseline = state();
+  for (let zone = 0; zone < 7; zone++) {
+    for (let second = 0; second < 8; second++) {
+      await report('presence-a', zone % 2 === 0 ? 2000 : 500);
+      await advance(1000);
+    }
+  }
+  const hint = companions.kitchenOpportunity();
+  assert.equal(hint?.reason, 'kitchen-work-area-change');
+  assert.deepEqual(companions.kitchenOpportunity(), hint);
+  await advance(3500);
+  assert.equal(companions.kitchenOpportunity(), undefined);
+  const response = await fetch(new URL(`/modules/companions/content/activity-measures?fromAtMs=${start}&toAtMs=${start + 65000}`,
+    runtime.url), {headers: {authorization: `Bearer ${reader.token}`}});
+  assert.equal(response.status, 200);
+  const value = await response.json() as ActivityMeasures;
+  assert.equal(value.pacing.estimatedMs, 50000);
+  assert.equal(value.cooking.status, 'unknown');
+  assert.ok(Object.values(value.places).every(place => place.sittingMs === 0 && place.estimatedSittingMs === 0));
+  assert.deepEqual(state(), baseline);
 });

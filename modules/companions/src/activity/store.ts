@@ -196,9 +196,13 @@ export class ActivityStore {
   }
   #overlapping(period: Period, filtered: boolean | 'daily' = false): Interval[] {
     const rows = this.db.prepare(`SELECT * FROM activity_intervals
-      WHERE end_ms>? AND start_ms<? AND (? OR json_type(record, '$.evidence.filter') IS NOT NULL = ?
-        OR (? AND json_extract(record, '$.basis') IN ('reference','correction','conversation')))
-      ORDER BY end_ms, start_ms LIMIT 4097`).all(period.fromAtMs, period.toAtMs, Number(filtered === 'daily'), Number(filtered === true), Number(filtered === true));
+      WHERE end_ms>? AND start_ms<? AND CASE WHEN ?
+        THEN json_extract(record, '$.label.purpose') IS NOT 'evaluation'
+        ELSE (json_type(record, '$.evidence.filter') IS NOT NULL) = ?
+          OR (? AND json_extract(record, '$.basis') IN ('reference','correction','conversation'))
+        END
+      ORDER BY end_ms, start_ms LIMIT 4097`).all(period.fromAtMs, period.toAtMs,
+      Number(filtered === 'daily'), Number(filtered === true), Number(filtered === true));
     if (rows.length > 4096) fail('capacity');
     return rows.map(decode);
   }
@@ -285,14 +289,17 @@ export class ActivityStore {
   measures(params: Readonly<Record<string, string>>, timeZone: string, singleOccupant = false) {
     const {period} = queryOf(params, timeZone);
     if (!period) fail('invalid-request');
-    const evidence = this.#evidence(period, singleOccupant, 'daily');
-    const rows = currentContext(period, evidence.rows.filter(row => row.label?.purpose !== 'evaluation'), singleOccupant);
+    // Classify visits and paths before clipping to the requested day. Exclude
+    // held-out labels in SQL, before deciding how far attribution can reach.
+    const window = {fromAtMs: Math.max(0, period.fromAtMs - pathLimitMs), toAtMs: period.toAtMs + pathLimitMs};
+    const evidence = this.#evidence(window, singleOccupant, 'daily');
+    const rows = currentContext(window, evidence.rows, singleOccupant);
     const steps: Step[] = this.db.prepare(`SELECT i.*, p.id AS previous FROM activity_intervals i
       LEFT JOIN activity_crossings c ON c.arrival=i.id
       LEFT JOIN activity_intervals p ON p.id=c.departure AND p.revision=c.departure_revision
       WHERE i.end_ms>? AND i.start_ms<? AND json_extract(i.record, '$.basis')='estimate'
         AND json_type(i.record, '$.evidence.visual') IS NULL
-      ORDER BY i.start_ms, i.id LIMIT 4097`).all(period.fromAtMs - pathLimitMs, period.toAtMs + pathLimitMs)
+      ORDER BY i.start_ms, i.id LIMIT 4097`).all(window.fromAtMs, window.toAtMs)
       .map(row => ({row: decode(row), ...(typeof row.previous === 'string' ? {previous: row.previous} : {})}));
     if (steps.length > 4096) fail('capacity');
     return measurements(period, rows, steps, this.revision(), timeZone);
