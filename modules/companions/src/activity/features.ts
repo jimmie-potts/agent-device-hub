@@ -6,7 +6,7 @@ export const groups = ['point', 'stock', 'secondPro', 'pir', 'static', 'mmwave',
 export type Group = typeof groups[number];
 export type Features = Partial<Record<Group, boolean>>;
 export type Slice = Period & {raw: boolean | undefined; settled: boolean | undefined; features: Features};
-export type Example = {label: LabeledInterval; rows: Interval[]};
+export type Example = {label: LabeledInterval; rows: Interval[]; visualConflicts?: Period[]};
 export const resolutionMs = 1000;
 export const sourceGroups = ['point', 'stock', 'secondPro'] as const;
 type SourceGroup = typeof sourceGroups[number];
@@ -16,11 +16,13 @@ type SourceGroup = typeof sourceGroups[number];
 export function reduced(example: Example, group: SourceGroup, firstPro: string | undefined): Example {
   const rows: Interval[] = [];
   const last = new Map<string, Interval>();
+  const visualConflicts: Period[] = [];
   for (const row of [...example.rows].sort((a, b) => a.fromAtMs - b.fromAtMs)) {
     if (row.basis === 'estimate') {
       if (row.evidence.visual) rows.push(row);
       continue;
     }
+    if (row.evidence.ambiguousTargets) visualConflicts.push({fromAtMs: row.fromAtMs, toAtMs: row.toAtMs});
     const sources = row.evidence.sources.filter(source => group === 'secondPro' ? source.sensorId === firstPro :
       !source.channel.startsWith(group === 'point' ? 'target-' : 'zone-'));
     if (sources.length === 0) continue;
@@ -28,7 +30,7 @@ export function reduced(example: Example, group: SourceGroup, firstPro: string |
     // Never join across a true gap, different track, mapping or visit.
     const identity = sources.map(source => JSON.stringify([source.sensorId, source.channel,
       source.mappingRevision, source.calibrationRevision])).sort();
-    const key = JSON.stringify([row.continuityId, row.occupancy, row.evidence.ambiguousTargets, identity]);
+    const key = JSON.stringify([row.continuityId, row.occupancy, identity]);
     const prior = last.get(key);
     if (prior && prior.toAtMs === row.fromAtMs) prior.toAtMs = row.toAtMs;
     else {
@@ -37,7 +39,7 @@ export function reduced(example: Example, group: SourceGroup, firstPro: string |
       last.set(key, selected);
     }
   }
-  return {label: example.label, rows};
+  return {label: example.label, rows, visualConflicts};
 }
 
 function features(rows: Interval[], signals: SignalBatch[], period: Period): Features {
@@ -95,7 +97,7 @@ function features(rows: Interval[], signals: SignalBatch[], period: Period): Fea
 }
 
 /** Cut at evidence boundaries as well as whole seconds. Features never include label fields or elapsed label time. */
-export function slices({label, rows}: Example, signals: SignalBatch[]): Slice[] {
+export function slices({label, rows, visualConflicts}: Example, signals: SignalBatch[]): Slice[] {
   const {fromAtMs, toAtMs} = label;
   const sensors = new Set(rows.filter(row => row.basis !== 'estimate').flatMap(row => row.evidence.sources.map(source => source.sensorId)));
   const bySecond = new Map<number, Set<SignalBatch>>();
@@ -109,6 +111,12 @@ export function slices({label, rows}: Example, signals: SignalBatch[]): Slice[] 
   }
   const edges = new Set([fromAtMs, toAtMs]);
   const rawEdges = new Set([fromAtMs, toAtMs]);
+  // Ambiguity still blocks posture at its exact boundaries, but cannot split
+  // two readings of a retained anonymous track in the same second.
+  for (const conflict of visualConflicts ?? []) {
+    edges.add(Math.max(fromAtMs, conflict.fromAtMs));
+    edges.add(Math.min(toAtMs, conflict.toAtMs));
+  }
   const changes = new Map<number, Interval[]>();
   for (const row of rows) {
     const start = Math.max(fromAtMs, row.fromAtMs);
@@ -142,7 +150,11 @@ export function slices({label, rows}: Example, signals: SignalBatch[]): Slice[] 
       toAtMs: Math.min(boundaries[segment + 1] ?? end, (second + 1) * resolutionMs)};
     const input = raw === true ? features(original, [...(bySecond.get(second) ?? [])], bin) : {};
     const posture = new Set(estimates.filter(row => row.evidence.visual).map(row => row.posture));
-    if (posture.size === 1 && !original.some(row => row.evidence.ambiguousTargets)) input.visual = posture.has('sitting');
+    if (posture.size === 1) {
+      const ambiguous = visualConflicts ? visualConflicts.some(conflict => conflict.fromAtMs < end && conflict.toAtMs > start) :
+        original.some(row => row.evidence.ambiguousTargets);
+      if (!ambiguous) input.visual = posture.has('sitting');
+    }
     result.push({...period, raw, settled, features: input});
     start = end;
   }

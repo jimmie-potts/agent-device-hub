@@ -4,6 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import type {ApartmentZonesRecord} from '@jimmie-potts/event-contracts/v2/families';
 import type {SignalBatch} from '@jimmie-potts/event-contracts/v2/presence-data';
 import type {ActivityConfig, LabelInput, Period, Interval} from '../src/activity/contract.js';
+import {reduced, slices} from '../src/activity/features.js';
 import {ActivityStore} from '../src/activity/store.js';
 import {algorithm, variants} from '../src/activity/filter.js';
 import {compare, type SignalRead} from '../src/activity/comparison.js';
@@ -421,7 +422,7 @@ void test('declining part of a rule-covered negative is not an improvement with 
 });
 
 void test('an omitted Pro cannot split a retained distance pair, but real gaps and track changes still can', async t => {
-  for (const mode of ['continuous', 'gap', 'slot', 'session', 'revision']) {
+  for (const mode of ['continuous', 'omitted-ambiguity', 'gap', 'slot', 'session', 'revision']) {
     const {add, store, batches, run} = setup(t);
     for (const start of [a, a + 5000, b, b + 5000]) {
       add({...example(start, start % day === 0), toAtMs: start + 1000}, 0);
@@ -431,6 +432,10 @@ void test('an omitted Pro cannot split a retained distance pair, but real gaps a
       if (mode !== 'session') both.continuityId = first.continuityId;
       both.basis = 'combined';
       const source = both.evidence.sources[0]; assert.ok(source);
+      if (mode === 'omitted-ambiguity') {
+        both.evidence.ambiguousTargets = true;
+        for (const channel of ['target-1', 'target-2']) both.evidence.sources.push({...source, sensorId: 'west', channel});
+      }
       if (mode === 'slot') source.channel = 'target-2';
       if (mode === 'revision') source.mappingRevision++;
       both.evidence.sources.push({...source, sensorId: 'west', channel: 'zone-hall'});
@@ -443,7 +448,8 @@ void test('an omitted Pro cannot split a retained distance pair, but real gaps a
     }
     const row = (await run()).results[0]; assert.ok(row);
     for (const group of ['stock', 'secondPro'] as const) {
-      assert.equal(row.without[group].coveredMs, mode === 'continuous' ? 2000 : 0, mode + '/' + group);
+      if (mode === 'omitted-ambiguity' && group === 'stock') continue;
+      assert.equal(row.without[group].coveredMs, mode === 'continuous' || mode === 'omitted-ambiguity' ? 2000 : 0, mode + '/' + group);
     }
   }
 });
@@ -467,4 +473,21 @@ void test('all reference windows share one bounded lookup including evidence spa
   const report = await run();
   assert.equal(report.results[0]?.raw.coveredMs, 64 * 3000);
   assert.equal(reads.mock.callCount(), 1);
+});
+
+void test('omitting a target never removes the ambiguity veto on a visual posture cue', t => {
+  const {add, store} = setup(t);
+  add(example(a, true), 0);
+  const label = store.examples('calibration', {fromAtMs: a, toAtMs: b}).records[0]; assert.ok(label);
+  const first = visit('point', a, a + 500);
+  const second = {...visit('ambiguous', a + 500, a + 1000), continuityId: first.id};
+  second.evidence.ambiguousTargets = true;
+  const source = second.evidence.sources[0]; assert.ok(source);
+  second.evidence.sources.push({...source, sensorId: 'west'});
+  const cue = visit('visual', a, a + 1000, true);
+  cue.posture = 'sitting';
+  cue.evidence.visual = {camera: 'pc', sampledAtMs: a, receivedAtMs: a + 100, expiresAtMs: a + 1700};
+  const parts = slices(reduced({label, rows: [first, second, cue]}, 'secondPro', 'east'), []);
+  assert.deepEqual(parts.slice(0, 2).map(part => [part.fromAtMs, part.toAtMs, part.features.visual]),
+    [[a, a + 500, true], [a + 500, a + 1000, undefined]]);
 });
