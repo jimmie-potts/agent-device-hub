@@ -1,11 +1,12 @@
-import {PAIR_SPREAD_MS, type SignalBatch, type PresenceObservation, type Tagged} from '@jimmie-potts/event-contracts/v2/presence-data';
+import {PAIR_SPREAD_MS, POSITION_LIFETIME_MS, type SignalBatch, type PresenceObservation, type Tagged} from '@jimmie-potts/event-contracts/v2/presence-data';
 import type {Link, Reference} from './contract.js';
 import {TargetTimeline, type Channel} from './target-timeline.js';
 import {variants} from './filter.js';
+import type {StockBinding} from './observations.js';
 
 export type Match = {link: Link; latest: number; point?: {x: number; z: number}};
 type Feed = {runId: string; connection: number; sequence: number; mapping: number; calibration: number | null;
-  at: number; channels: Map<string, Channel>; connected: boolean; joinedAt: number | undefined};
+  at: number; channels: Map<string, Channel>; vacantAt: Map<string, number>; connected: boolean; joinedAt: number | undefined};
 const value = <T>(tag: Tagged<T>) => tag.status === 'known' ? tag.value : undefined;
 const reported = (item: Channel | undefined, expected: number | boolean | undefined, at: number | undefined): item is Channel =>
   item?.status === 'reported' && item.value === expected && item.receivedAtMs === at;
@@ -46,11 +47,11 @@ function slotOf(slots: Map<string, TargetTimeline>, id: string, channel: string)
 }
 
 /** Process changes of eligibility before simultaneous positions. Keep repeated flags in their original order. */
-function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, group: Channel[], endedZones: Set<string>): boolean {
+function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, group: Channel[], endedChannels: Set<string>): boolean {
   const {channels} = feed;
   let interrupted = false;
   const at = group[0]?.receivedAtMs;
-  if (at !== undefined) for (const slot of slots.values()) if (slot.finishBefore(at)) interrupted = true;
+  if (at !== undefined) for (const slot of slots.values()) if (!slot.inactive && slot.finishBefore(at)) endedChannels.add(slot.channel);
   const axes = new Map<string, Channel[]>();
   for (const item of group) {
     const {channel} = item;
@@ -62,7 +63,7 @@ function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, gro
         clearLocation(feed, slots);
         interrupted = true;
       } else if (!previous) clearLocation(feed, slots, true);
-    } else if (channel.endsWith('-active')) {
+    } else if (/^target-[123]-active$/.test(channel)) {
       const slot = slotOf(slots, id, channel.slice(0, -7));
       channels.set(channel, item);
       const loss = slot.eligibility(asserted, item.receivedAtMs);
@@ -70,7 +71,7 @@ function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, gro
         clearLocation(feed, slots);
         interrupted = true;
       } else if (!previous || !asserted) slot.reset(asserted);
-    } else if (/^target-\d-[xy]$/.test(channel)) {
+    } else if (/^target-[123]-[xy]$/.test(channel)) {
       const key = channel.slice(0, -2);
       const items = axes.get(key) ?? [];
       items.push(item);
@@ -80,12 +81,16 @@ function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, gro
   if (disabled(channels, 'held', false) || disabled(channels, 'occupancy', true)) return interrupted;
   for (const item of group) if (item.channel.startsWith('zone-')) {
     const previous = channels.get(item.channel);
+    if (item.status === 'reported' && item.value === false && !item.possiblyCached) {
+      feed.vacantAt.set(item.channel, item.receivedAtMs);
+    }
     if (previous?.status === 'reported' && previous.value === true &&
-      (item.status !== 'reported' || item.value !== true || item.possiblyCached)) endedZones.add(item.channel);
+      (item.status !== 'reported' || item.value !== true || item.possiblyCached)) endedChannels.add(item.channel);
     channels.set(item.channel, item);
   }
   for (const [key, readings] of axes) {
-    if (!disabled(channels, key + '-active', true) && slotOf(slots, id, key).sample(readings)) interrupted = true;
+    const slot = slotOf(slots, id, key);
+    if (!slot.inactive && !disabled(channels, key + '-active', true) && slot.sample(readings)) endedChannels.add(key);
   }
   return interrupted;
 }
@@ -93,10 +98,22 @@ function advance(feed: Feed, slots: Map<string, TargetTimeline>, id: string, gro
 /** Latest scalars and bounded target timelines for the two configured units. */
 export class SignalIndex {
   readonly #feeds = new Map<string, Feed>();
-  readonly #endedZones = new Set<string>();
+  readonly #endedChannels = new Set<string>();
 
-  /** A stock report only ends visits backed by that exact channel in this batch. */
-  endedZone(channel: string): boolean {return this.#endedZones.has(channel);}
+  #sourceBreak = false;
+  interrupted(channel: string): boolean {return this.#sourceBreak || this.#endedChannels.has(channel);}
+
+  /** Keep a fresh contradiction through coalescing, scoped to a mapped room and source. */
+  vacancy(bindings: readonly StockBinding[], at: number, now: number): boolean {
+    return bindings.some(({sensorId, channel}) => {
+      const feed = this.#feeds.get(sensorId);
+      const vacant = feed?.vacantAt.get(channel);
+      if (vacant === undefined) return false;
+      const latest = feed?.channels.get(channel);
+      return vacant >= at || latest?.receivedAtMs === vacant && latest.status === 'reported' &&
+        latest.value === false && vacant + POSITION_LIFETIME_MS > now;
+    });
+  }
   readonly #slots = new Map<string, Map<string, TargetTimeline>>();
   #targets(id: string) {
     const slots = this.#slots.get(id) ?? new Map<string, TargetTimeline>();
@@ -142,14 +159,15 @@ export class SignalIndex {
     return false;
   }
   #retire(sensorId: string, now: number): void {
-    for (const slot of this.#slots.get(sensorId)?.values() ?? []) slot.eligibility(false, now);
+    for (const slot of this.#slots.get(sensorId)?.values() ?? []) slot.retire(now);
   }
   clear(): void {
-    for (const feed of this.#feeds.values()) {feed.channels.clear(); feed.joinedAt = undefined;}
+    for (const feed of this.#feeds.values()) {feed.channels.clear(); feed.vacantAt.clear(); feed.joinedAt = undefined;}
     this.#slots.clear();
   }
   receive(batch: SignalBatch, now: number): 'ignored' | 'updated' | 'boundary' {
-    this.#endedZones.clear();
+    this.#endedChannels.clear();
+    this.#sourceBreak = true;
     const {sensorId, runId, connection, sequence, mappingRevision: mapping, receivedAtMs, event} = batch;
     const calibration = value(batch.calibrationRevision) ?? null;
     const prior = this.#feeds.get(sensorId);
@@ -158,6 +176,7 @@ export class SignalIndex {
     if (prior && prior.runId !== runId && sequence !== 1) {
       this.#retire(sensorId, now);
       prior.channels.clear();
+      prior.vacantAt.clear();
       prior.joinedAt = undefined;
       return 'boundary';
     }
@@ -170,6 +189,7 @@ export class SignalIndex {
     if (prior && (!same || invalid)) this.#retire(sensorId, now);
     const late = !prior && !invalid && event === 'readings' && sequence > 1;
     const feed: Feed = {runId, connection, sequence, mapping, calibration, at: batch.readings.at(-1)?.receivedAtMs ?? receivedAtMs,
+      vacantAt: same && !invalid ? prior.vacantAt : new Map<string, number>(),
       channels: same && !invalid ? prior.channels : new Map<string, Channel>(),
       joinedAt: late ? receivedAtMs : same && !invalid && event === 'readings' ? prior.joinedAt : undefined,
       connected: late || event === 'connected' || (same && prior.connected && event !== 'disconnected')};
@@ -177,8 +197,9 @@ export class SignalIndex {
     if (invalid) return 'boundary';
     let interrupted = !same;
     const slots = this.#targets(sensorId);
-    for (const group of groups(batch)) if (advance(feed, slots, sensorId, group, this.#endedZones)) interrupted = true;
-    return interrupted ? 'boundary' : 'updated';
+    for (const group of groups(batch)) if (advance(feed, slots, sensorId, group, this.#endedChannels)) interrupted = true;
+    this.#sourceBreak = interrupted;
+    return interrupted || this.#endedChannels.size > 0 ? 'boundary' : 'updated';
   }
 
   /** A known split in the projected pair differs from a raw batch still waiting for its map. */

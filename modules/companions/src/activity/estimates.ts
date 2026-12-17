@@ -51,8 +51,10 @@ export class ZoneEstimates {
       if (!pending) continue;
       const {links, point} = pending.last;
       if (point && this.#signals.contested(links, pending.toAtMs)) this.#close(gate, 'conflict', now);
-      else if (links.some(link => link.sensorId === batch.sensorId &&
-        (change === 'boundary' || this.#signals.endedZone(link.channel)))) this.#close(gate, 'source', now);
+      else if (this.#signals.vacancy(pending.last.support.bindings, pending.toAtMs, now) ||
+        links.some(link => link.sensorId === batch.sensorId && this.#signals.interrupted(link.channel))) {
+        this.#close(gate, 'source', now);
+      }
     }
     return true;
   }
@@ -145,7 +147,7 @@ export class ZoneEstimates {
       if (gate.expiry !== undefined && gate.expiry <= now) this.#close(gate, 'expiry', now);
       const {sources, ambiguousTargets} = support.evidence;
       const at = Math.min(...sources.map(source => source.receivedAtMs));
-      if (at < (this.#earliestStart.get(zoneId) ?? 0)) continue;
+      if (at < (this.#earliestStart.get(zoneId) ?? 0) || this.#signals.vacancy(support.bindings, at, now)) continue;
       if (sources.some(source => source.channel.startsWith('target-')) &&
           (ambiguousTargets || this.#signals.contested(sources, at))) {
         this.#close(gate, 'conflict', now);

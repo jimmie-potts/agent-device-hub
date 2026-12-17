@@ -157,7 +157,7 @@ export class ActivityRecorder {
   }
 
   #save(entry: Open, now: number): void {
-    const {until, ...evidence} = entry.support;
+    const {until, bindings: _bindings, ...evidence} = entry.support;
     const end = Math.min(until, now);
     if (entry.from >= end) return;
     const item: Interval = {schema: 'activity-interval/1.0', ...evidence, id: entry.id, continuityId: entry.continuityId, fromAtMs: entry.from, toAtMs: end, revision: 0, recordedAtMs: this.context.clock.now()};

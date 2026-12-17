@@ -504,3 +504,65 @@ void test('a bound stock report still breaks its own visit when a later reading 
   assert.deepEqual(store.document(read, 'UTC', true).sessions.map(row => [row.fromAtMs, row.toAtMs]), [[1000, 4000], [5000, 7000]]);
   db.close();
 });
+
+void test('stock channel suffixes cannot create a target or interrupt an unrelated measurement', () => {
+  for (const suffix of ['active', 'hall-active', 'target-2-active', 'hall-x', 'occupancy']) {
+    const {frame, estimates, db, store} = setup(config, {adjust(batch) {
+      batch.readings.push({channel: 'zone-' + suffix, status: 'reported', unit: 'binary', value: batch.receivedAtMs < 5000,
+        receivedAtMs: batch.receivedAtMs, possiblyCached: false});
+    }});
+    for (const time of [1000, 2000, 3000, 4000, 5000, 6000, 7000]) frame(time);
+    estimates.end('loss', 8000);
+    assert.equal(store.document(read, 'UTC', true).totals.estimatedPresenceMs, 6000, suffix);
+    db.close();
+  }
+});
+
+void test('a late subscriber ignores changed, invalid and delayed coordinates from an inactive spare', () => {
+  for (const mode of ['change', 'invalid', 'split']) {
+    const {frame, estimates, db, store} = setup(config, {late: true, adjust(batch, sensor) {
+      const at = batch.receivedAtMs;
+      const target = sensor.targets[0]; assert.ok(target);
+      sensor.targets.push({...target, slot: 2, active: {value: known(false), receivedAtMs: known(100)},
+        apartmentMeters: {status: 'unknown'}});
+      if (at < 2000) return;
+      const reading = {channel: 'target-2-x', receivedAtMs: at, unit: 'mm' as const, possiblyCached: false};
+      batch.readings.push(mode === 'invalid' ? {...reading, status: 'invalid'} :
+        {...reading, status: 'reported', value: 350 + at / 1000});
+      if (mode !== 'split' || at === 2000) batch.readings.push({...reading, channel: 'target-2-y', status: 'reported', value: 400});
+    }});
+    for (const time of [1000, 2000, 3000, 4000, 5000, 6000, 7000]) frame(time);
+    estimates.end('loss', 8000);
+    assert.equal(store.document(read, 'UTC', true).totals.estimatedPresenceMs, 6000, mode);
+    db.close();
+  }
+});
+
+void test('an intermediate vacancy on a mapped report interrupts a point even before the first occupied report', () => {
+  for (const room of ['studio', 'elsewhere']) for (const split of [false, true]) {
+    const areas: ActivityConfig = {areas: [{area: 'couch', zoneId: 'sofa', reports: [{sensorId: 'east', zoneId: 'hall'}]}],
+      singleOccupant: false};
+    let offset = 0;
+    const {frame, estimates, db, store} = setup(areas, {adjust(batch, sensor) {
+      const at = batch.receivedAtMs;
+      batch.sequence += offset;
+      sensor.zones.push({id: 'hall', roomId: room, value: 'unknown', receivedAtMs: known(at)});
+      if (at !== 5000) return;
+      const vacancy: SignalReading = {channel: 'zone-hall', status: 'reported', value: false, unit: 'binary',
+        receivedAtMs: 4900, possiblyCached: false};
+      if (split) {
+        estimates.receive({...batch, readings: [vacancy], receivedAtMs: 4900}, 4900);
+        batch.sequence++; offset++;
+      } else {
+        batch.receivedAtMs = 4900;
+        batch.readings.unshift(vacancy);
+      }
+      batch.readings.push({channel: 'zone-hall', status: 'missing', unit: 'binary', receivedAtMs: at, possiblyCached: false});
+    }});
+    for (const time of [1000, 2000, 3000, 4000, 5000, 6000, 7000]) frame(time);
+    estimates.end('loss', 8000);
+    assert.deepEqual(store.document(read, 'UTC', true).sessions.map(row => [row.fromAtMs, row.toAtMs]),
+      room === 'studio' ? [[1000, 4000], [5000, 7000]] : [[1000, 7000]], JSON.stringify({split, room}));
+    db.close();
+  }
+});

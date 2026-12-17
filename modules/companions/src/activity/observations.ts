@@ -31,7 +31,8 @@ export function activityConfig(value: unknown): ActivityConfig | undefined {
   return {areas, singleOccupant: value.singleOccupant === true};
 }
 
-export type Support = Finding & {evidence: Evidence; until: number};
+export type StockBinding = {sensorId: string; channel: string};
+export type Support = Finding & {evidence: Evidence; until: number; bindings: StockBinding[]};
 type Contribution = {until: number; source: Reference; occupied: boolean; point: boolean};
 function contains(zone: NamedFloorZone, x: number, z: number): boolean {
   return x > zone.start[0] && x < zone.end[0] && z > zone.start[1] && z < zone.end[1];
@@ -46,6 +47,7 @@ export function observations(config: ActivityConfig, map: ApartmentZonesRecord, 
   const zones = map.zones.filter(zone => config.areas.some(selection => selection.zoneId === zone.id));
   const contributions = new Map<string, Contribution[]>(), blockedUntil = new Map<string, number>();
   const deadlines = new Set<number>();
+  const bindings = new Map<string, StockBinding[]>();
   const usable = (zone: NamedFloorZone, at: number, latest: number): boolean => {
     if (!Number.isSafeInteger(at) || !Number.isSafeInteger(latest) || at < since || latest > now ||
       at <= (editedAt.get(zone.id) ?? -1) || at + POSITION_LIFETIME_MS <= now) return false;
@@ -74,7 +76,12 @@ export function observations(config: ActivityConfig, map: ApartmentZonesRecord, 
       for (const report of selection.reports) {
         if (report.sensorId !== sensor.sensorId) continue;
         const stock = sensor.zones.find(item => item.id === report.zoneId && item.roomId === zone.roomId);
-        if (!stock || stock.value === 'unknown' || stock.receivedAtMs.status !== 'known') continue;
+        if (!stock) continue;
+        // An explicitly bound report can contradict a point even before it contributes duration.
+        const selected = bindings.get(zone.id) ?? [];
+        selected.push({sensorId: sensor.sensorId, channel: 'zone-' + stock.id});
+        bindings.set(zone.id, selected);
+        if (stock.value === 'unknown' || stock.receivedAtMs.status !== 'known') continue;
         const at = stock.receivedAtMs.value;
         if (!usable(zone, at, at)) continue;
         if (sensor.occupancy.value === 'vacant' && stock.value === 'occupied') block(zone, at);
@@ -111,7 +118,7 @@ export function observations(config: ActivityConfig, map: ApartmentZonesRecord, 
       const ambiguousTargets = targets.some(({sensorId, channels}) => channels.length > 1 ||
         channels.some(channel => !sources.some(source => source.sensorId === sensorId && source.channel === channel)));
       const areaZones = config.areas.filter(selection => selection.area === area).map(selection => selection.zoneId);
-      results.push({location: {area, zoneId}, occupancy: initial.occupied ? 'occupied' : 'vacant', posture: 'unknown', association: 'anonymous',
+      results.push({bindings: bindings.get(zoneId) ?? [], location: {area, zoneId}, occupancy: initial.occupied ? 'occupied' : 'vacant', posture: 'unknown', association: 'anonymous',
         basis: sources.length > 1 ? 'combined' : initial.point ? 'point' : 'stock-zone',
         until: Math.min(...values.map(item => item.until)),
         evidence: {sources, areaZones, ambiguousTargets, ...kitchen, zoneRevision, planId, floorId, algorithm: 'zone-v1'}});

@@ -10,13 +10,25 @@ const numberOf = (tag: Target['rawMm']['x']) => tag.status === 'known' ? tag.val
 export class TargetTimeline {
   #activeAt = -1;
   active = false;
+  #retired = false;
+  get inactive(): boolean {return !this.#retired && this.#activeAt >= 0 && !this.active;}
   lostAt = -1;
   #axes: Partial<Record<Axis, Channel>> = {};
   #aligned: {x: number; y: number} | undefined;
   constructor(readonly sensorId: string, readonly channel: string) {}
 
+  /** A connection boundary costs continuity. It is not an independent inactive report. */
+  retire(at: number): void {
+    if (this.active) this.lostAt = Math.max(this.lostAt, at);
+    this.active = false;
+    this.#activeAt = at;
+    this.#retired = true;
+    this.reset();
+  }
+
   eligibility(active: boolean, at: number, projection = false): boolean {
-    if (at < this.#activeAt || projection && at === this.#activeAt) return false;
+    if (at < this.#activeAt || projection && at === this.#activeAt && !this.#retired) return false;
+    this.#retired = false;
     const loss = this.active && !active;
     if (loss) this.lostAt = Math.max(this.lostAt, at);
     this.active = active;
