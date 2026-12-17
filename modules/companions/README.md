@@ -273,7 +273,9 @@ time zone. Save the JSON privately if you want to compare runs.
    the comparison. Use separate days and visits. Include passes as well
    as stationary visits, and standing as well as sitting. Keep example
    windows separate. A shared day, overlapping examples or a continuous
-   visit crossing the split causes a revision conflict.
+   visit crossing the split causes a revision conflict. A reference that
+   crosses the requested date boundary still reserves its days and visits,
+   even though the comparison cannot score that partial example.
 2. Check the class counts and the time each method covered. A missing
    reading leaves time unknown. A guest or pet can support anonymous
    location. No method assigns a personal identity. Only a qualified
@@ -294,14 +296,21 @@ comparison uses standing. Unknown posture supplies neither class.
 
 - `raw` uses reported zone occupancy as a proxy for remaining there.
   It cannot establish posture. `rules` uses the saved settled intervals
-  and qualified posture observations. Lack of a saved estimate leaves
-  the prediction unknown unless the underlying report establishes vacancy.
+  and qualified posture observations on their own time boundaries, even
+  if a raw checkpoint was delayed or removed. Without a saved estimate,
+  the result stays unknown unless a report establishes vacancy.
 - `learned` fits a local Bernoulli classifier on calibration examples
   alone. Each second of available evidence has equal weight, clipped at
   observation and coverage boundaries. Each class has equal prior weight
   and one added count per binary outcome. Missing or contradictory
   features add no vote. Ties abstain.
-- `observedMs` reports available feature time during evaluation.
+- `observedMs` reports available feature time during evaluation. Point,
+  stock-zone and second-Pro support require actual evidence. PIR, static,
+  tracking and mmWave use their reported states. Speed uses zero versus
+  motion. Distance, angle and resolution use change versus no change
+  between distinct receipts within one second for the same slot, view,
+  run, connection and unit. One reading cannot establish change.
+  Missing inputs and features constant across both classes cast no vote.
   Each entry in `without` scores the candidate with that feature removed.
   Removing visual support disables posture scoring. The model cannot
   substitute stillness for a camera observation.
@@ -314,11 +323,17 @@ comparison uses standing. Unknown posture supplies neither class.
   worse misses, false positives, boundary errors or coverage. Otherwise
   the result is `no-improvement` or `insufficient-data`. This score
   describes the selected examples. It sets no home accuracy threshold.
+  The overall decision is `insufficient-data` when no outcome has enough
+  support, including when the selection contains no eligible examples.
 
 The service handles one comparison at a time. A request covers at most
 32 elapsed days, 64 exact references, eight hours of eligible labels,
-4,096 overlapping evidence records and 8,192 signal batches. A capacity
-refusal calls for a smaller set of whole days. The read creates no model
+4,096 overlapping evidence records and 8,192 matching signal batches.
+The runtime pages through the private source once, with a four-second
+read budget. It selects each reading by receipt time because a later
+commit can contain an earlier reading. An interrupted scan returns
+`unavailable` without scoring a partial result. A capacity refusal calls
+for a smaller set of whole days. The read creates no model
 file, writes no history, never promotes a candidate and sends no command.
 
 ## Reusable companion cards

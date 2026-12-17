@@ -3328,7 +3328,9 @@ After building, run
 `node --test modules/companions/dist/tests/activity-comparison.test.js` and
 `node --test apps/runtime/dist/tests/{activity-history,activity-signals}.test.js`.
 Check the held-out days, omitted signals, corrections and read-only behavior
-with synthetic input. In the timing fixture, the raw proxy counts one pass
+with synthetic input. Check delayed commits, partial date selections,
+cross-day visits, unrelated map revisions, independent raw and filtered
+timings, and missing optional signals. In the timing fixture, the raw proxy counts one pass
 and misses an unobserved visit. The saved filter misses that visit and
 clips the other by 250 ms at each end. Removing PIR from the example leaves
 the two calibration classes indistinguishable. This tests score accounting

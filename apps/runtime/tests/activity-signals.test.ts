@@ -27,7 +27,8 @@ void test('the comparison reads only permitted signal receipts across bounded as
     assert.equal(filter.beforeSeq, calls === 1 ? undefined : 2);
     assert.equal(filter.kind, 'occurrence');
     assert.equal(filter.source, PRESENCE_SOURCE);
-    assert.equal(filter.toAtMs, time + 1999);
+    assert.equal(filter.toAtMs, undefined);
+    assert.equal(filter.fromAtMs, undefined);
     return Promise.resolve({rows: calls === 1 ? Array.from({length: 500}, (_, i) => row(i + 2)) : [row(1)]});
   });
   const results = await read(windows, signal);
@@ -49,4 +50,16 @@ void test('malformed bindings, unqualified access and interrupted history leave 
   const controller = new AbortController();
   const interrupt = activitySignals(() => {controller.abort(); return Promise.resolve({rows: [row(2)]});});
   assert.deepEqual(await interrupt(windows, controller.signal), errorBody('unavailable'));
+});
+
+void test('one delayed history write contributes only matching scalar receipts to adjacent windows', async () => {
+  const retained = row(1999);
+  retained.atMs = time + 2001;
+  const read = activitySignals(filter => Promise.resolve({rows: retained.atMs >= (filter.fromAtMs ?? 0) &&
+    retained.atMs <= (filter.toAtMs ?? Number.MAX_SAFE_INTEGER) ? [retained] : []}));
+  for (const selected of [windows, [...windows, {fromAtMs: time + 2000, toAtMs: time + 3000}]]) {
+    const batches = await read(selected, signal);
+    assert.ok(!('error' in batches));
+    assert.deepEqual(batches.flatMap(batch => batch.readings.map(item => item.receivedAtMs)), [time + 1999]);
+  }
 });

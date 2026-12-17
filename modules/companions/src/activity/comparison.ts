@@ -5,7 +5,7 @@ import {localDate} from '../local-day.js';
 import {fail} from '../preferences/validation.js';
 import {queryOf} from './query.js';
 import {algorithm, variants} from './filter.js';
-import type {LabeledInterval, Period, Purpose} from './contract.js';
+import type {Interval, LabeledInterval, Period, Purpose} from './contract.js';
 import type {ActivityStore} from './store.js';
 import {evaluate, settings, type Example} from './evaluation.js';
 
@@ -25,6 +25,7 @@ function selection(params: Params, zone: string): Period {
 function inputs(store: ActivityStore, period: Period, zone: string) {
   const examples: Example[] = [];
   const split = new Map<string, Purpose>();
+  const visits = new Map<string, Purpose>();
   const assign = (key: string, purpose: Purpose) => {
     const prior = split.get(key);
     if (prior !== undefined && prior !== purpose) fail('revision-conflict');
@@ -34,19 +35,36 @@ function inputs(store: ActivityStore, period: Period, zone: string) {
   for (const label of store.comparisonLabels(period)) {
     if (!eligible(label)) continue;
     const {fromAtMs, toAtMs, label: {purpose}} = label;
+    // Partial references still reserve every selected day they touch.
+    assign('day/' + localDate(Math.max(period.fromAtMs, fromAtMs), zone), purpose);
+    assign('day/' + localDate(Math.min(period.toAtMs, toAtMs) - 1, zone), purpose);
+    if (fromAtMs < period.fromAtMs || toAtMs > period.toAtMs) continue;
     duration += toAtMs - fromAtMs;
     if (duration > 8 * 3600000) fail('capacity');
     if (fromAtMs < priorEnd) fail('revision-conflict');
     priorEnd = toAtMs;
-    assign('day/' + localDate(fromAtMs, zone), purpose);
-    assign('day/' + localDate(toAtMs - 1, zone), purpose);
-    const rows = store.comparisonEvidence({fromAtMs, toAtMs});
+    const rows = store.comparisonEvidence({fromAtMs, toAtMs}).filter(row => contributes(row, label));
     count += rows.length;
     if (count > 4096) fail('capacity');
-    for (const row of rows) assign('visit/' + row.continuityId, purpose);
+    for (const row of rows) if (row.occupancy === 'occupied') {
+      assign('visit/' + row.continuityId, purpose);
+      visits.set(row.continuityId, purpose);
+    }
     examples.push({label, rows});
   }
+  for (const row of store.comparisonExtensions([...visits.keys()], period)) {
+    const purpose = visits.get(row.continuityId);
+    for (const label of store.comparisonLabels(row)) {
+      if (eligible(label) && label.label.purpose !== purpose && contributes(row, label)) fail('revision-conflict');
+    }
+  }
   return examples;
+}
+
+function contributes(row: Interval, label: LabeledInterval): boolean {
+  const {floorId, planId, zoneRevision} = row.evidence;
+  return row.location.zoneId === label.location.zoneId && row.location.area === label.location.area &&
+    floorId === label.evidence.floorId && planId === label.evidence.planId && zoneRevision === label.evidence.zoneRevision;
 }
 
 function eligible(row: LabeledInterval): boolean {
@@ -73,5 +91,6 @@ export async function compare(store: ActivityStore, params: Params, zone: string
   const fingerprint = createHash('sha256').update(JSON.stringify({period, zone, methods, examples, signals})).digest('hex');
   if (params.expected !== undefined && params.expected !== fingerprint) fail('revision-conflict');
   const results = evaluate(examples, signals);
-  return {schema: 'activity-comparison/1.0', period, timeZone: zone, revision, fingerprint, evidence, methods, promoted: false, results};
+  const decision = results.every(result => result.decision === 'insufficient-data') ? 'insufficient-data' : 'scored';
+  return {schema: 'activity-comparison/1.0', period, timeZone: zone, revision, fingerprint, evidence, methods, promoted: false, decision, results};
 }

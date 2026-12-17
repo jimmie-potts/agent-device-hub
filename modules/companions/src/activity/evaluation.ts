@@ -3,7 +3,7 @@ import type {Area, Purpose} from './contract.js';
 import {groups, resolutionMs, slices, type Example, type Group, type Slice} from './features.js';
 
 export type {Example} from './features.js';
-export const settings = {model: 'bernoulli-v1', split: 'local-day-and-visit-v1', features: groups, resolutionMs,
+export const settings = {model: 'bernoulli-v1', detail: 'within-second-change-v1', split: 'local-day-and-visit-v1', features: groups, resolutionMs,
   smoothing: 1, prior: 'equal', threshold: .5, tie: 'unknown', score: 'episode-v1'} as const;
 type Outcome = 'stationary' | 'sitting';
 type Trial = {positive: boolean; purpose: Purpose; parts: Slice[]};
@@ -37,7 +37,8 @@ function fit(calibration: Trial[], outcome: Outcome, usable: boolean): (omit?: G
     }
     const probability = (tally: Counts, key: keyof Counts) =>
       (tally[key] + settings.smoothing) / (tally.on + tally.off + 2 * settings.smoothing);
-    const weight = (key: keyof Counts) => yes.on + yes.off === 0 || no.on + no.off === 0 ? 0 :
+    const weight = (key: keyof Counts) => yes.on + yes.off === 0 || no.on + no.off === 0 ||
+      yes.on + no.on === 0 || yes.off + no.off === 0 ? 0 :
       Math.log(probability(yes, key) / probability(no, key));
     return {group, on: weight('on'), off: weight('off')};
   });

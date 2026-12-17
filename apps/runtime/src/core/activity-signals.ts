@@ -16,33 +16,35 @@ export function activitySignals(page: CoreModule['history']['page']): ActivitySi
     }
     const batches: SignalBatch[] = [];
     const start = performance.now();
-    let scanned = 0;
     if (windows.length > 64) return errorBody('capacity');
-    for (const {fromAtMs, toAtMs} of windows) {
-      let beforeSeq: number | undefined;
-      for (;;) {
-        if (signal.aborted || performance.now() - start > 4000) return errorBody('unavailable');
-        const block = await page({source: PRESENCE_SOURCE, kind: 'occurrence', fromAtMs, toAtMs: toAtMs - 1, limit,
-          ...(beforeSeq === undefined ? {} : {beforeSeq})});
-        if ('error' in block) return errorBody(block.error.code);
-        if (signal.aborted || performance.now() - start > 4000) return errorBody('unavailable');
-        scanned += block.rows.length;
-        if (scanned > 8192) return errorBody('capacity');
-        for (const row of block.rows) {
-          if (row.type !== SIGNAL_TYPE) continue;
-          const result = validator.validate<SignalBatch>(row.record);
-          if (!result.ok || result.value.dataschema !== SIGNAL_SCHEMA || result.value.subject !== row.subject ||
-              result.value.id !== row.messageId || row.source !== PRESENCE_SOURCE || row.kind !== 'occurrence' ||
-              row.atMs < fromAtMs || row.atMs >= toAtMs) return errorBody('invalid-message');
-          const batch = result.value.data;
-          const readings = batch.readings.filter(item => item.receivedAtMs >= fromAtMs && item.receivedAtMs < toAtMs);
-          if (readings.length > 0) batches.push({...batch, readings});
-        }
-        if (block.rows.length < limit) break;
-        const first = block.rows[0]?.seq;
-        if (first === undefined || first < 1 || first >= (beforeSeq ?? Number.MAX_SAFE_INTEGER)) return errorBody('unavailable');
-        beforeSeq = first;
+    if (windows.length === 0) return [];
+    // Commit time cannot bound receipt time. Scan the source once in descending
+    // sequence order and keep only permitted scalars. A timeout or capacity
+    // refusal discards the entire comparison, never just the end of a window.
+    let beforeSeq: number | undefined;
+    for (;;) {
+      if (signal.aborted || performance.now() - start > 4000) return errorBody('unavailable');
+      const block = await page({source: PRESENCE_SOURCE, kind: 'occurrence', limit,
+        ...(beforeSeq === undefined ? {} : {beforeSeq})});
+      if ('error' in block) return errorBody(block.error.code);
+      if (block.rows.length > limit) return errorBody('invalid-message');
+      for (const row of block.rows) {
+        if (row.type !== SIGNAL_TYPE) continue;
+        const result = validator.validate<SignalBatch>(row.record);
+        if (!result.ok || result.value.dataschema !== SIGNAL_SCHEMA || result.value.subject !== row.subject ||
+            result.value.id !== row.messageId || row.source !== PRESENCE_SOURCE || row.kind !== 'occurrence') return errorBody('invalid-message');
+        const batch = result.value.data;
+        const readings = batch.readings.filter(({receivedAtMs}) =>
+          windows.some(({fromAtMs, toAtMs}) => receivedAtMs >= fromAtMs && receivedAtMs < toAtMs));
+        if (readings.length > 0) batches.push({...batch, readings});
+        if (batches.length > 8192) return errorBody('capacity');
       }
+      if (signal.aborted || performance.now() - start > 4000) return errorBody('unavailable');
+      if (block.rows.length < limit) break;
+      const first = block.rows[0]?.seq;
+      if (first === undefined || first < 1 || first >= (beforeSeq ?? Number.MAX_SAFE_INTEGER)) return errorBody('unavailable');
+      beforeSeq = first;
+      await new Promise<void>(resolve => setImmediate(resolve));
     }
     return batches.sort((a, b) => a.receivedAtMs !== b.receivedAtMs ? a.receivedAtMs - b.receivedAtMs :
       a.sensorId !== b.sensorId ? a.sensorId.localeCompare(b.sensorId) : a.sequence - b.sequence);

@@ -131,10 +131,20 @@ export class ActivityStore {
   /** A replay reads the current manual references first, then only their evidence windows. */
   comparisonLabels(period: Period): LabeledInterval[] {
     const rows = this.db.prepare(`SELECT * FROM activity_intervals WHERE json_type(record, '$.label') IS NOT NULL
-      AND start_ms>=? AND end_ms<=? AND json_extract(record, '$.basis')='reference'
+      AND end_ms>? AND start_ms<? AND json_extract(record, '$.basis')='reference'
       AND json_extract(record, '$.label.uncertaintyMs')=0 ORDER BY start_ms, id LIMIT 65`).all(period.fromAtMs, period.toAtMs);
     if (rows.length > 64) fail('capacity');
     return rows.map(decode).filter((row): row is LabeledInterval => row.label?.source === 'manual' && row.label.author === 'operator');
+  }
+  /** A visit may have adjacent checkpoints on a day excluded by the query. */
+  comparisonExtensions(ids: string[], period: Period): Interval[] {
+    if (ids.length === 0) return [];
+    const rows = this.db.prepare(`SELECT * FROM activity_intervals WHERE continuity IN (SELECT value FROM json_each(?))
+      AND (start_ms<? OR end_ms>?) AND json_extract(record, '$.occupancy')='occupied'
+      AND json_extract(record, '$.basis') IN ('point','stock-zone','combined','estimate')
+      ORDER BY start_ms, id LIMIT 4097`).all(JSON.stringify(ids), period.fromAtMs, period.toAtMs);
+    if (rows.length > 4096) fail('capacity');
+    return rows.map(decode);
   }
   comparisonEvidence(period: Period): Interval[] {
     return this.#overlapping(period).filter(row => oneOf(row.basis, ['point', 'stock-zone', 'combined']))

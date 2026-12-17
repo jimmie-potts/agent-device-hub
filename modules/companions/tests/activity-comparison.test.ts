@@ -197,3 +197,91 @@ void test('a held-out target never supplies a missing training class or upgrades
   assert.equal(result.results[0]?.learned.coveredMs, 0);
   assert.equal(result.results[0]?.decision, 'insufficient-data');
 });
+
+void test('a range cannot hide evaluation days or visits that extend beyond the selection', async t => {
+  for (const condition of ['day', 'visit', 'different'] as const) {
+    const {store, add, run} = setup(t);
+    const start = condition === 'day' ? a - 1500 : a - 6000;
+    add({...example(start, false), purpose: 'evaluation'});
+    add(example(a + 3000, true));
+    add(example(b, false));
+    if (condition === 'visit') store.save(visit('lasting', start, a + 6000));
+    if (condition === 'different') assert.equal((await run()).results[0]?.calibration.on, 1);
+    else await assert.rejects(run(), /revision-conflict/, condition);
+  }
+});
+
+void test('other zones, old map revisions and vacancies do not connect occupied desk visits', async t => {
+  const {store, add, run} = setup(t);
+  add(example(a, true)); add(example(b, false));
+  const baseline = await run();
+  for (const kind of ['other-zone', 'old-floor', 'old-zone']) {
+    const row = visit(kind, a, b + 3000);
+    if (kind === 'other-zone') {
+      row.location = {zoneId: 'floor', area: 'floor'};
+      row.evidence.areaZones = ['floor'];
+    } else if (kind === 'old-floor') row.evidence.floorId = 'b'.repeat(64);
+    else row.evidence.zoneRevision--;
+    store.save(row);
+    assert.equal((await run()).fingerprint, baseline.fingerprint, kind);
+  }
+  store.save({...visit('vacant', a, b + 3000), occupancy: 'vacant'});
+  assert.equal((await run()).results[0]?.raw.unknownMs, 3000);
+});
+
+void test('a saved deterministic visit is graded even when the raw checkpoint was delayed or deleted', async t => {
+  const {store, add, run} = setup(t);
+  add(example(b, true), 0);
+  store.save(visit('rules-only', b, b + 3000, true));
+  for (const lag of [3000, 250]) {
+    if (lag !== 3000) store.save(visit('delayed-raw', b + lag, b + 3000));
+    const outcome = (await run()).results[0]; assert.ok(outcome);
+    assert.equal(outcome.raw.unknownMs, lag);
+    assert.equal(outcome.rules.predictedMs, 3000);
+    assert.equal(outcome.rules.startErrorMs, 0);
+    assert.equal(outcome.rules.missed, 0);
+  }
+});
+
+void test('no eligible labels give an explicit outcome and unavailable inputs cast no votes', async t => {
+  const {add, batches, run} = setup(t);
+  const empty: {decision?: string; results: unknown[]} = await run();
+  assert.equal(empty.decision, 'insufficient-data');
+  add(example(a, true)); add(example(a + 5000, false), 1000);
+  add(example(b, true)); add(example(b + 5000, false));
+  batches.length = 0;
+  const result = (await run()).results[0]; assert.ok(result);
+  assert.equal(result.observedMs.point, 6000);
+  assert.equal(result.observedMs.stock, 0);
+  assert.equal(result.observedMs.secondPro, 0);
+  assert.equal(result.without.point.coveredMs, 0);
+});
+
+void test('target detail groups qualify independently by slot, unit, freshness and receipt time', async t => {
+  const {add, batches, run} = setup(t);
+  for (const start of [a, a + 5000, b, b + 5000]) add(example(start, start % day === 0));
+  for (const batch of batches) {
+    batch.readings = [];
+    const {receivedAtMs} = batch;
+    for (const [field, unit] of [['angle', 'deg'], ['resolution', 'mm'], ['distance', 'cm']] as const) {
+      for (const offset of [0, 100]) {
+        batch.readings.push({channel: 'target-1-' + field, value: 5 + (receivedAtMs % day >= 5000 ? offset / 100 : 0),
+          receivedAtMs: receivedAtMs + offset, status: 'reported', possiblyCached: false, unit});
+      }
+    }
+  }
+  const result = (await run()).results[0]; assert.ok(result);
+  for (const key of ['angle', 'distance', 'resolution']) {
+    assert.equal((result.observedMs as Record<string, number>)[key], 6000);
+    assert.ok(Object.hasOwn(result.without, key));
+  }
+  assert.equal(result.learned.durationErrorMs, 0);
+  for (const batch of batches) for (const item of batch.readings) {
+    if (item.channel.endsWith('-distance')) item.possiblyCached = true;
+    if (item.channel.endsWith('-angle')) item.unit = 'unknown';
+    if (item.channel.endsWith('-resolution')) item.channel = 'target-2-resolution';
+  }
+  const unavailable = (await run()).results[0]; assert.ok(unavailable);
+  for (const key of ['angle', 'distance', 'resolution']) assert.equal((unavailable.observedMs as Record<string, number>)[key], 0);
+  assert.equal(unavailable.learned.coveredMs, 0);
+});
