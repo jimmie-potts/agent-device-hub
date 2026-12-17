@@ -4,7 +4,7 @@ import {PAIR_DISTANCE_M, PAIR_SPREAD_MS, type PresenceObservation, type SignalBa
 import type {Ending, Interval, Link} from './contract.js';
 import {algorithm, variants, ZoneFilter, type Transition} from './filter.js';
 import type {Support} from './observations.js';
-import {crossing, opportunity, type Crossing, type ReadVacancies} from './movement.js';
+import {crossing, forgetStop, opportunity, type Crossing, type ReadVacancies} from './movement.js';
 import {SignalIndex, type Match} from './signals.js';
 
 type Point = {x: number; z: number};
@@ -143,11 +143,9 @@ export class ZoneEstimates {
   discard(): void {this.#departure = undefined; this.#gates.clear(); this.#cues.clear(); this.#signals.clear();}
   edited(id: string, at: number): boolean {
     const previous = this.#departure?.visit.first;
-    if (previous && (previous.id === id || previous.crossing?.kitchen?.members.has(id) === true)) this.#departure = undefined;
-    for (const gate of this.#gates.values()) {
-      const kitchen = gate.pending?.first.crossing?.kitchen;
-      if (kitchen?.members.has(id) === true) kitchen.invalidated = true;
-    }
+    if (previous?.id === id) this.#departure = undefined;
+    else forgetStop(previous?.crossing, id);
+    for (const gate of this.#gates.values()) forgetStop(gate.pending?.first.crossing, id);
     for (const [zone, gate] of this.#gates) if (gate.pending?.first.id === id) {
       this.#gates.delete(zone);
       this.#cues.delete(zone);

@@ -162,7 +162,10 @@ to verify a return across midnight. Only the requested portion counts.
 A vacancy correction splits a visit at the corrected times. Each
 remaining turn still needs two continuous seconds. A later vacancy
 leaves an earlier completed path intact. Corrections that break a
-kitchen suggestion withdraw it on the next read. Older visits
+kitchen suggestion withdraw it on the next read, even when the vacancy
+starts after the latest position. Only movement since the last break
+can support a new suggestion. It keeps the same visit ID so a caller
+can ask at most once during the visit. Older visits
 without a saved crossing cannot establish a return trip.
 
 Optionally assign a kitchen zone one `workArea` of `preparation`, `sink`,

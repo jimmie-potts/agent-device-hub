@@ -803,3 +803,46 @@ void test('daily pacing and coverage remain additive across a later correction a
   assert.equal(together.coveredMs, first.coveredMs + second.coveredMs);
   assert.equal(together.unknownMs, first.unknownMs + second.unknownMs);
 });
+
+void test('a corrected vacancy between the last point and the kitchen read cancels the suggestion', () => {
+  for (const from of [55999, 56000, 56500, 56999]) {
+    const world = walk({kitchen: true, stations: true});
+    assert.ok(world.estimates.kitchenOpportunity(world.at));
+    correctRaw(world, 4, from, world.at);
+    assert.equal(world.estimates.kitchenOpportunity(world.at), undefined, String(from));
+    world.db.close();
+  }
+});
+
+void test('kitchen evidence restarts after a corrected gap without creating another opener for the visit', () => {
+  for (const [index, from, to, restart] of [[1, 9000, 16000, 17000], [2, 19000, 21000, 21000],
+    [2, 19000, 23500, 25000], [3, 25000, 31000, undefined], [4, 33000, 34000, undefined]] as const) {
+    const world = walk({kitchen: true, stations: true});
+    const before = world.estimates.kitchenOpportunity(world.at);
+    assert.ok(before);
+    correctRaw(world, index, from, to);
+    const next = world.estimates.kitchenOpportunity(world.at);
+    assert.equal(next?.fromAtMs, restart, String(from));
+    if (next) assert.equal(next.visitId, before.visitId);
+    world.db.close();
+  }
+});
+
+void test('a past kitchen edit keeps the visit ID and uses only roles proven after the break', () => {
+  for (const freshChange of [true, false]) {
+    const roles = ['sink', 'preparation', freshChange ? 'stove' : 'preparation'] as const;
+    const map: ApartmentZonesRecord = {...plan, zones: roles.map((name, i) =>
+      ({id: 'area' + String(i), name, roomId: 'studio', start: [i, 0], end: [i + 1, 1]}))};
+    const {db, frame, estimates, store} = setup({singleOccupant: true, areas: roles.map((workArea, i) =>
+      ({area: 'kitchen', zoneId: 'area' + String(i), workArea, reports: []}))});
+    for (let step = 0; step < 50; step++) frame((step + 1) * 1000, [step < 10 ? .5 : step < 30 ? 1.5 : 2.5], 3, map);
+    const before = estimates.kitchenOpportunity(50000); assert.ok(before);
+    const initial = store.document(read, 'UTC', false).intervals[0]; assert.ok(initial);
+    estimates.edited(initial.id, 50000);
+    const after = estimates.kitchenOpportunity(50000);
+    assert.equal(after?.fromAtMs, freshChange ? 11000 : undefined);
+    if (after) assert.equal(after.visitId, before.visitId);
+    assert.deepEqual(estimates.kitchenOpportunity(50001), after);
+    db.close();
+  }
+});

@@ -6,10 +6,10 @@ import {compatible} from './query.js';
 export const pathLimitMs = 180000;
 export const kitchenMs = 30000;
 const minDurationMs = 45000, dwellMs = 2000, turns = 7;
-type Stop = Period & {zoneId: string};
+type Stop = Period & {zoneId: string; role: WorkArea | undefined};
 export type Vacancies = Map<string, Period[]>;
 export type ReadVacancies = (period: Period, zones: ReadonlySet<string>) => Vacancies;
-export type Crossing = {previous: string; kitchen?: {id: string; fromAtMs: number; members: Map<string, Stop>; initial: WorkArea | undefined; changed: boolean; invalidated: boolean}};
+export type Crossing = {previous: string; kitchen?: {id: string; members: Map<string, Stop>}};
 type Sample = {id: string; pointAt: number; key: string; primary: string; point?: {x: number; z: number};
   support: {workArea?: WorkArea; location: Interval['location']; evidence: Interval['evidence']}; crossing?: Crossing};
 type Visit = Period & {first: Sample; last: Sample};
@@ -33,27 +33,53 @@ export function crossing(before: Visit, after: Visit, left: NamedFloorZone, righ
     Math.hypot(a.point.x - b.point.x, a.point.z - b.point.z) > jumpMeters + speedMps * motionMs / 1000) return;
   const previous = before.first.id;
   if (a.support.location.area !== 'kitchen' || b.support.location.area !== 'kitchen') return {previous};
-  const kitchen = before.first.crossing?.kitchen ??
-    {id: previous, fromAtMs: before.fromAtMs, members: new Map<string, Stop>(), initial: a.support.workArea, invalidated: false, changed: false};
-  kitchen.initial ??= b.support.workArea;
-  if (b.support.workArea !== undefined && kitchen.initial !== b.support.workArea) kitchen.changed = true;
-  if (kitchen.members.size >= 64) kitchen.invalidated = true;
-  else kitchen.members.set(previous, {zoneId: left.id, fromAtMs: before.fromAtMs, toAtMs: before.toAtMs});
+  const kitchen = before.first.crossing?.kitchen ?? {id: previous, members: new Map<string, Stop>()};
+  kitchen.members.set(previous, {zoneId: left.id, role: a.support.workArea, fromAtMs: before.fromAtMs, toAtMs: before.toAtMs});
+  // Bound the live window without rotating the visit ID or granting a new opener.
+  if (kitchen.members.size > 64) {
+    const oldest = kitchen.members.keys().next();
+    if (!oldest.done) kitchen.members.delete(oldest.value);
+  }
   return {previous, kitchen};
+}
+
+/** An edited stop breaks the path. Later complete stops can still prove a fresh transition. */
+export function forgetStop(link: Crossing | undefined, id: string): void {
+  const members = link?.kitchen?.members;
+  if (!members?.has(id)) return;
+  for (const key of members.keys()) {
+    members.delete(key);
+    if (key === id) break;
+  }
 }
 
 export function opportunity(visit: Visit, now: number, readVacancies: ReadVacancies) {
   const entered = visit.first.crossing?.kitchen;
+  const first = entered?.members.values().next().value;
   const expiresAtMs = Math.min(visit.toAtMs + variants.robust.maxGapMs, visit.fromAtMs + kitchenMs);
-  if (entered?.changed !== true || entered.invalidated || visit.toAtMs - entered.fromAtMs < kitchenMs || visit.toAtMs - visit.fromAtMs < dwellMs ||
-    now < visit.toAtMs || now >= expiresAtMs) return;
-  const stops = [...entered.members.values(), {zoneId: visit.last.support.location.zoneId,
-    fromAtMs: visit.fromAtMs, toAtMs: visit.toAtMs}];
-  const gaps = readVacancies({fromAtMs: entered.fromAtMs, toAtMs: visit.toAtMs}, new Set(stops.map(stop => stop.zoneId)));
-  if (stops.some(stop => gaps.get(stop.zoneId)?.some(gap =>
-    gap.toAtMs > stop.fromAtMs && gap.fromAtMs < stop.toAtMs) === true)) return;
-  return {reason: 'kitchen-work-area-change' as const, visitId: entered.id, fromAtMs: entered.fromAtMs,
-    observedAtMs: visit.toAtMs, expiresAtMs};
+  if (!entered || !first || visit.toAtMs - first.fromAtMs < kitchenMs ||
+    visit.toAtMs - visit.fromAtMs < dwellMs || now < visit.toAtMs || now >= expiresAtMs) return;
+  const last: Stop = {zoneId: visit.last.support.location.zoneId, role: visit.last.support.workArea,
+    fromAtMs: visit.fromAtMs, toAtMs: visit.toAtMs};
+  const stops = [...entered.members.values(), last];
+  const gaps = readVacancies({fromAtMs: first.fromAtMs, toAtMs: now}, new Set(stops.map(stop => stop.zoneId)));
+  // Look for contradictions through the read, but never credit the unobserved tail as dwell.
+  let fromAtMs = visit.toAtMs;
+  const roles = new Set<WorkArea>();
+  for (const stop of stops.reverse()) {
+    const end = stop === last ? now : stop.toAtMs;
+    let start = stop.fromAtMs;
+    for (const gap of gaps.get(stop.zoneId) ?? []) {
+      if (gap.fromAtMs >= end) break;
+      start = Math.max(start, gap.toAtMs);
+    }
+    if (stop.toAtMs - start < dwellMs) break;
+    fromAtMs = start;
+    if (stop.role !== undefined) roles.add(stop.role);
+    if (start > stop.fromAtMs) break;
+  }
+  if (roles.size < 2 || visit.toAtMs - fromAtMs < kitchenMs) return;
+  return {reason: 'kitchen-work-area-change' as const, visitId: entered.id, fromAtMs, observedAtMs: visit.toAtMs, expiresAtMs};
 }
 
 export type Step = {row: Interval; previous?: string};
