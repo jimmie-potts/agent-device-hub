@@ -77,7 +77,7 @@ export class ZoneEstimates {
     const visits = [...this.#gates.values()].flatMap(gate => gate.pending?.last.point ? [gate.pending] : []);
     const [visit] = visits;
     const opener = this.#opener;
-    return visits.length === 1 && visit && opener && opener.key === kitchenTrack(visit.last).key && opener.at === visit.last.pointAt ?
+    return visits.length === 1 && visit && opener && opener.key === kitchenTrack(visit.last).key && opener.at >= visit.last.pointAt ?
       opportunity(visit, now, this.readVacancies, opener.id) : undefined;
   }
   receive(batch: SignalBatch, now: number): boolean {
@@ -240,13 +240,16 @@ export class ZoneEstimates {
       const frame = {pointAt: preferred.latest, key, id: gate.pending?.first.id ?? randomUUID(), support, links, primary: preferred.link.sensorId,
         ...(preferred.point ? {point: preferred.point} : {})};
       gate.observe(at, preferred.point, frame, preferred.latest);
-      if (gate.pending?.last === frame && preferred.point) {
+      // An unchanged stock reading can hold the combined time back. Use the
+      // matching point's own clock solely to deduplicate an opener. Dwell and
+      // movement still use the slower evidence clock in the filter.
+      if (gate.pending && preferred.point) {
         const prior = this.#opener;
         const track = kitchenTrack(frame);
-        const same = prior !== undefined && prior.key === track.key && track.at >= prior.at &&
-          track.at - prior.at < variants.robust.maxGapMs;
-        this.#opener = support.location.area === 'kitchen' ?
-          {id: same ? prior.id : randomUUID(), ...track} : undefined;
+        if (support.location.area !== 'kitchen') this.#opener = undefined;
+        else if (!prior || prior.key !== track.key || track.at - prior.at >= variants.robust.maxGapMs) {
+          this.#opener = {id: randomUUID(), ...track};
+        } else if (track.at > prior.at) this.#opener = {id: prior.id, ...track};
         if (gate.pending.first === frame) landing = gate;
       }
       this.#drain(gate, now);

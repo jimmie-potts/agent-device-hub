@@ -166,7 +166,9 @@ kitchen suggestion withdraw it on the next read, even when the vacancy
 starts after the latest position. Only movement since the last break
 can support a new suggestion. Editing the current stop or crossing a work area too quickly to count
 resets the movement evidence. The visit keeps its ID so a caller
-can ask at most once during the visit. Older visits
+can ask at most once during the visit. Fresh positions keep that ID
+active even when an older stock report limits measured time. A new
+position alone cannot extend the suggestion or confirm cooking. Older visits
 without a saved crossing cannot establish a return trip.
 
 Optionally assign a kitchen zone one `workArea` of `preparation`, `sink`,
