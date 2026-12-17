@@ -14,6 +14,112 @@ the [manual container guide](bunny-container.md) owns core operation.
 GitHub [#1183](https://github.com/jimmie-potts/agent-device-hub/issues/1183) owns
 delivery and installed acceptance.
 
+## Observed Desktop approvals
+
+To observe routed requests, append the Mac hook's **same absolute producer
+path** to the [Desktop launcher](../apps/runtime/READ-RECEIPTS.md#codex-desktop).
+Keep the separate read producer in its original position.
+
+```sh
+node /reviewed/release/apps/runtime/bin/codex-with-read.mjs /Applications/ChatGPT.app /private/codex-read/producer.json /private/codex-local/producer.json
+```
+
+Use a coordinated cold start. A running singleton can keep its old connection.
+The launcher never changes a permission policy. The read credential grants no
+lifecycle coverage. The observer checks the private loopback lifecycle producer
+before Desktop initialization finishes. If the client opts out of resolution
+notifications or enrollment finishes late, hooks keep reporting. Only a
+connection that passes both checks can yield its pre-routing hint. The hook checks
+the selected path and verifies the live observer and direct child within its
+existing deadline. A nested CLI, different producer, failed check or degraded
+observer retains the hook fallback. All other hook events continue normally.
+
+Check the public session record with two overlapping disposable requests.
+Command, file, permission and marked MCP tool approvals each get a distinct
+opaque ID. A blocking question or other MCP elicitation with a thread and
+turn requests input. An explicitly nonblocking question can coexist with
+ongoing work. A question without a blocking flag stays unclassified. An automatic
+review produces no human wait. After escalation, expect a wait only when the
+server routes a request. After answering one, check that only its matching
+wait disappeared, even on denial. `serverRequest/resolved` establishes that
+the request ended. It says nothing about the choice or tool success. Client
+replies, silence and later tool activity never substitute for that signal.
+
+The observer keeps up to 128 pending requests and 65,536 distinct server
+request IDs per connection. Read timeouts do not expire requests. A large
+snapshot can invalidate a read without losing a decision. An unreadable
+envelope, oversized server request, reused ID or lost connection can leave a
+wait visible. The observer queues up to 256 observations in memory and retries
+transient SDK failures in order for up to 30 seconds from observation with
+the same message and trace. While retrying, it remains the only producer for
+routed waits. If delivery fails permanently, becomes uncertain or exhausts
+the retry budget, new requests return to hooks until relaunch. The observer
+can still forward matching resolutions for requests it already admitted on
+an intact stream. It never delays native shutdown for delivery.
+
+If coverage degrades, check the selected producer and runtime before a
+coordinated relaunch. A fresh connection cannot reconstruct missed decisions.
+Verify a fresh request and resolution before claiming recovery. Preserve
+earlier waits without matching evidence. To return to hook-only approvals,
+quit normally, verify the old observer has ended and relaunch with the two
+original arguments. Keep the previous release until its processes have exited.
+
+## Observe one terminal launch
+
+Use Node 24, the absolute path to the official Mac CLI and the **same absolute
+producer path** as the local Codex hook. Keep the command local to the selected
+launch. It needs no shell alias, profile edit, separate service or new token.
+Select the native executable or a symlink to it, such as the Homebrew path
+below. The launcher checks for a single-architecture arm64 or x86-64 Mach-O
+executable before probing its version. An npm script can report the same
+version while starting the server in a grandchild, so scripts keep native
+hooks and receive the original arguments.
+
+```sh
+node /reviewed/release/apps/runtime/bin/codex-with-cli.mjs /opt/homebrew/bin/codex /private/codex-local/producer.json
+```
+
+| Launch | Coverage |
+| --- | --- |
+| Terminal on both stdin and stdout, Codex 0.163.0, no arguments or only `--no-alt-screen` | The launcher starts a private server from the same executable and connects the official terminal through its [Unix transport](https://developers.openai.com/codex/app-server). The observer checks the terminal's initialization, the matching successful server reply and support for resolution notifications. |
+| `exec`, `exec --ephemeral`, a prompt argument, other options, redirected input or output, an executable script, a universal Mac binary or a different version | The launcher passes the original arguments and streams to Codex. Ordinary hooks remain available. |
+| Direct `codex`, including a nested CLI | Native behavior and existing hooks. The observer attaches to no running client. |
+
+Native fallback inherits stdin, stdout and stderr. It passes each argument
+literally and preserves blocking pipes, termination signals and exit status.
+Choose a readable executable. A script needs an explicit interpreter line.
+If the command cannot start, the launcher exits 127 with a fixed message
+that contains no path or arguments.
+
+The selected terminal uses the same request matching, publication and hook
+handoff as [Desktop](#observed-desktop-approvals). Only the selected server
+inherits the handoff. The terminal retains its own input, output and permission
+controls. This launcher produces no read receipts.
+
+If the server cannot start within three seconds or its socket is unsafe, the
+launcher falls back before starting the UI. Cancellation during cleanup
+prevents that fallback. The launcher never retries a session once the UI starts.
+An incompatible handshake, late enrollment, invalid frame, message over 8 MiB
+or lost connection returns new approvals to hooks.
+A reconnected terminal cannot clear a wait from the earlier connection.
+Quit and use the command again for fresh coverage, or run `codex` directly to
+keep hook-only reporting. Normal exit stops the private server and removes
+the relay directory. After native exit, both observers give pending file or
+DNS work 250 ms to settle. If it stays blocked, the observer ends itself with
+`SIGKILL` after forwarding the native output.
+Codex owns its physical socket. A forced stop can leave
+stale files in its shared socket directory. Preserve other sessions' files.
+
+In the [disposable CLI exercise](https://github.com/jimmie-potts/agent-device-hub/issues/2296#issuecomment-7789144806),
+the SDK receiver saw two simultaneous identified approvals, two matching
+resolutions after cancellation and no anonymous duplicate. Disconnecting
+the relay with both approvals pending produced no resolution. A fresh launch
+reported two new approvals and their matching resolutions. The terminal
+exited with status 0 and restored the test shell’s terminal settings. Both
+execution modes emitted start, turn and end hooks. Neither emitted an approval
+in that exercise. This leaves the [historical MCP case](https://github.com/jimmie-potts/agent-device-hub/issues/1261)
+and installed-client acceptance separate.
+
 ## Input and publication
 
 Run the source wrapper with Node 24 and one private producer file:
@@ -45,7 +151,7 @@ child's PermissionRequest, is dropped whole. Compaction and tool events are
 excluded. SessionEnd reflects the client's emitted evidence; switching away
 from a Desktop chat does not establish that the client emitted it.
 
-A Codex approval carries no request ID. The core clears it when it accepts
+A hook-only Codex approval carries no request ID. The core clears it when it accepts
 Stop or Interrupt for that same known turn, when a newer turn retires it,
 or when the session ends. Interrupt leaves approvals with request IDs and
 requests on other turns alone. An unordered Interrupt can leave the work

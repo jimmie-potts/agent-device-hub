@@ -75,6 +75,15 @@ for disposable acceptance and proof. Scenario selection and full-suite triggers
 are in [runtime verification runs](../apps/runtime/DEVELOPMENT.md#runtime-verification-runs).
 The headings below preserve existing links and route component detail to its owner.
 
+## Codex terminal UI checks
+
+For changes to the Mac terminal launcher, use Node 24, run `npm ci` and
+`npm run build`, then run `node --test apps/runtime/dist/tests/codex-cli-*.test.js`.
+The Runtime unit tests CI job discovers them through `test:runtime:built`.
+Run the shared publisher, hook and contract checks listed below and the
+[Mac hook checks](#local-mac-codex-hook-checks). Keep real terminal acceptance
+separate from the synthetic tests.
+
 ## Codex explicit read receipts
 
 Use Node 24, build, and run the focused receipt commands in
@@ -1619,7 +1628,12 @@ identity, module schema registration and the error code registry. Profile 2.0
 has no Python mirror; `test:events:python` checks profile 1.0 only. Its
 sources follow the [strict profile](#strict-profile-for-new-code).
 
-The same command discovers `read-receipts.test.mjs` for opt-in lifecycle/2.1.
+For Claude denial hooks, run `npm run test:events:built` and
+`node --test --test-concurrency=2 apps/runtime/dist/tests/{core-claude-denial,hook,core-session-logic,core-session-retention}.test.js`
+after the build and typecheck. The event and runtime CI suites discover the
+source list, denial, late delivery, restart, retention and loopback session checks.
+
+`test:events:built` discovers `read-receipts.test.mjs` for opt-in lifecycle/2.1.
 It checks Codex and Claude identity preservation, closed receipt metadata,
 source qualification, generation/turn/notice binding, immutable decisions and
 unchanged default registration. Run `npm run test:sdk:built` after the shared
@@ -1650,6 +1664,13 @@ endpoint availability, live-card expiry, scenario and history refusal, closed
 playback receipts, candidate references and endpoint-loss identity. The core
 fixture inventory includes all seven speech families. These checks use synthetic
 messages and produce no audio.
+
+For Claude question cards, `test:events:built` checks the closed lifecycle/2.5
+schema and compatibility. `test:runtime:built` includes the synthetic
+`AskUserQuestion` hook, gateway, core and restart cases in `hook.test.ts`,
+`core.test.ts` and `core-session-logic.test.ts`. The existing event and runtime
+CI jobs discover these files. Keep the SDK and shared checks above. No live
+client, bridge action or device is needed for the synthetic checks.
 
 `test:events:built` also runs the core and device payload family tests (Hub #842,
 #918):
@@ -3291,6 +3312,16 @@ transport. Source success does not establish installation, current
 account/device compatibility or map attribution.
 
 ## Companions source checks
+
+The private activity history uses the existing Companions and runtime test
+discovery. Run the shared build, type, lint, event contract and workflow
+checks, then `npm run test:companions:built`,
+`node --test apps/runtime/dist/tests/activity-history.test.js` and
+`npm run test:presence-pro:built`. Use a private temporary directory outside
+any checkout. Exercise the activity history and companion knowledge catalog
+scenarios on both transports. Inspect authenticated reads and exports,
+refused writes, clock changes, storage failures and the absence of model
+or device actions using synthetic records.
 
 For the Conversation catalog, run the root build and type check, JavaScript lint,
 the Companions suite, and the workflow checks. After building, the catalog

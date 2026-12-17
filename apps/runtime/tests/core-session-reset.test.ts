@@ -180,7 +180,7 @@ it('a reset that falls on a full disk leaves the store unopened and unchanged, a
   const full = store(db);
   context.after(() => { full.close(); });
   await assert.rejects(full.open(AbortSignal.abort()), /storage-unavailable/);
-  assert.equal(full.takeFailure(), 'full', 'a full disk, so the core keeps running and refuses durable work');
+  assert.equal(full.writeHealth.status === 'refusing' && full.writeHealth.code, 'capacity', 'a full disk, so the core keeps running and refuses durable work');
   assert.equal(full.isOpen, false);
   assert.equal(hasState(db), true, 'nothing changed');
   assert.equal(revisionOf(db), 7);

@@ -7,3 +7,5 @@ export type {Preference, PreferenceHistory, PreferenceLibrary, PreferenceView, A
 export type {Archive as CompanionArchive, CompanionMessage, ContextDocument, Conversation, DuckWidget, HistoryPage, KnowledgeView, Meaning, Persona, PersonaId} from './knowledge/model.js';
 
 export type {CatalogIdentityRead} from './assistant/catalog-actions.js';
+
+export type {ActivityDocument, ActivityEdit, Interval as ActivityInterval, Totals as ActivityTotals} from './activity/contract.js';

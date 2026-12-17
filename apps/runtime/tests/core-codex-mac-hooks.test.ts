@@ -113,11 +113,10 @@ it('a subagent starts and stops as its own session under its known parent, witho
   assert.equal(started.title, undefined);
   assert.deepEqual(record(w, root).relationships.children, {working: 1, unconfirmed: 0});
   assert.deepEqual(record(w, root).turn, {status: 'known', id: 't1'}, 'the parent keeps its own turn');
-  // A child's stop has no turn to match its start, so the core reads the child's work as unknown; it no longer
-  // counts as working, and the child shows its finished notice.
-  assert.equal(await hook(w, subagent('SubagentStop', 'agent-1')), 'ambiguous');
-  assert.deepEqual(record(w, child('agent-1')).status, {class: 'finished', detail: 'turn-ended'});
-  assert.equal(record(w, root).relationships.children.working, 0);
+  // SubagentStop settles work for this child without inventing a user turn or reply (#1952).
+  assert.equal(await hook(w, subagent('SubagentStop', 'agent-1')), 'applied');
+  assert.deepEqual(record(w, child('agent-1')).status, {class: 'quiet', detail: 'idle'});
+  assert.deepEqual(record(w, root).relationships.children, {working: 0, unconfirmed: 0});
   assert.deepEqual(record(w, root).turn, {status: 'known', id: 't1'});
   assert.equal(record(w, root).work.state, 'active', 'a child\'s stop is not its parent\'s');
   // The root's runtime end removes it with its child.
@@ -164,11 +163,10 @@ it('repeated approvals, subagent starts and stops', async context => {
   assert.equal(w.store.records().length, 2);
   await hook(w, subagent('SubagentStop', 'agent-4'));
   await hook(w, subagent('SubagentStop', 'agent-4'));
-  assert.deepEqual(record(w, child('agent-4')).status, {class: 'finished', detail: 'turn-ended'});
-  // A child's stop carries no turn, and each hook run has its own observation time, so the core cannot tell a
-  // repeated stop from a second one: each keeps its own notice. Root stops on a known turn keep one.
-  assert.equal(record(w, child('agent-4')).outcome.notices.length, 2);
-  assert.equal(record(w, root).relationships.children.working, 0);
+  assert.deepEqual(record(w, child('agent-4')).status, {class: 'quiet', detail: 'idle'});
+  assert.deepEqual(record(w, child('agent-4')).outcome.notices, []);
+  assert.deepEqual(record(w, root).relationships.children, {working: 0, unconfirmed: 0});
+  assert.equal(occurrences(w, 'org.bunny.turn.ended').length, 0);
   await hook(w, stop('t1'));
   await hook(w, stop('t1'));
   assert.equal(record(w, root).outcome.notices.length, 1);

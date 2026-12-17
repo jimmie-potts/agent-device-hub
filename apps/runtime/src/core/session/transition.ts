@@ -14,7 +14,7 @@
 import type {
   AgentOccurrence, Attention, AttentionCleared, Identity, KnownId, LifecycleObservation, ReadProvenance, Title,
 } from '@jimmie-potts/event-contracts/v2/families';
-import {reduceSession} from './reducer.js';
+import {producedAt, reduceSession, subagentWork} from './reducer.js';
 import {desktop, eligibleStart, guarded, oldEnd, rememberRetirement} from './retirement.js';
 import {SESSION_LIMITS, entityOf, sameTurn, type Consumer, type RetirementGuard, type StoredSession} from './model.js';
 
@@ -198,7 +198,7 @@ function observed(observation: LifecycleObservation, session: StoredSession): Oc
 const sameItem = (a: Attention, b: Attention): boolean => JSON.stringify([a.kind, a.id, a.turn]) === JSON.stringify([b.kind, b.id, b.turn]);
 /** The attention items `after` holds that `before` did not. */
 export const attentionAdded = (before: readonly Attention[], after: readonly Attention[]): Attention[] =>
-  after.filter(item => !before.some(old => sameItem(old, item)));
+  after.filter(item => !before.some(old => sameItem(old, item))).map(({id, kind, turn}) => ({id, kind, turn}));
 
 /** Stop and Interrupt both end the approval wait on its own turn. Only Stop emits a turn-ended occurrence. */
 function causeOf(kind: string, item: Attention, turn: KnownId): AttentionCleared['cause'] {
@@ -215,15 +215,19 @@ function noticeOf(before: StoredSession['notices'], after: StoredSession['notice
 }
 
 /** The occurrences one observation's change publishes: attention raised and cleared, then the turn's end. */
-function occurrencesOf(observation: LifecycleObservation, before: StoredSession | undefined, after: StoredSession): Occurrence[] {
+function occurrencesOf(observation: LifecycleObservation, before: StoredSession | undefined, after: StoredSession, fresh: boolean): Occurrence[] {
   const base = observed(observation, after);
   const kind = observation.event.kind;
+  // A child work signal announces no user turn, raises no attention and answers no request.
+  if (subagentWork(observation)) return [];
   const occurrences: Occurrence[] = [];
   for (const attention of attentionAdded(before?.attention ?? [], after.attention)) occurrences.push({family: 'attention-raised', data: {...base, attention}});
   for (const attention of attentionAdded(after.attention, before?.attention ?? [])) {
     occurrences.push({family: 'attention-cleared', data: {...base, attention, cause: causeOf(kind, attention, observation.turn)}});
   }
-  if (kind === 'turn-ended') {
+  // A repeated Claude Stop can still update metadata. Only the original Stop can publish a finish.
+  const repeated = !fresh && observation.identity.provider === 'claude' && observation.ordering.status === 'unknown';
+  if (kind === 'turn-ended' && !repeated) {
     const noticeId = noticeOf(before?.notices ?? [], after.notices, observation.turn);
     occurrences.push({family: 'turn-ended', data: {...base, ...(noticeId === undefined ? {} : {noticeId})}});
   }
@@ -265,6 +269,8 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   const session = reduced.session;
   if (session === undefined) return empty(state, reduced.outcome);
   const outcome = reduced.outcome === 'ambiguous' ? 'ambiguous' : 'applied';
+  // A terminal hook naming an unselected Claude prompt can only change its own waits and private guard.
+  if (reduced.attentionOnly === true) return changedOne(state, session, outcome, occurrencesOf(observation, previous, session, reduced.fresh));
   let displaced: {removed: TransitionResult['removed']; guards: readonly RetirementGuard[]} | undefined;
   if (full) {
     // Hub #807: subagent records must not crowd a new root task out for a day. Only an observation that creates a root
@@ -281,11 +287,9 @@ function observe(state: SessionState, observation: LifecycleObservation, context
   else session.hostSessionId = observation.hostSessionId;
   if (previous !== undefined) keepReceipt(previous, session, kind === 'read-observed');
   confirm(previous, session, observation, reduced.fresh, context.startedAtMs);
-  return changedOne(state, session, outcome, occurrencesOf(observation, previous, session), displaced ?? {});
+  return changedOne(state, session, outcome, occurrencesOf(observation, previous, session, reduced.fresh), displaced ?? {});
 }
 
-/** The producer's own instant of an observation: the earlier of when it observed the event and when the event occurred. */
-const producedAt = (observation: LifecycleObservation): number => Math.min(observation.observedAtMs, observation.occurredAtMs ?? observation.observedAtMs);
 /** Work evidence that confirms running work (design decision 4); #1867 refines which provider events qualify. */
 const QUALIFYING = new Set<LifecycleObservation['event']['kind']>(['turn-started', 'activity-observed', 'attention-resolved']);
 

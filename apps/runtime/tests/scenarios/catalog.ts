@@ -789,6 +789,11 @@ const hooked = (name: string, payload: HookPayload, options: {runtime?: 'running
   if (problem !== undefined) throw new StepFailure(problem);
 });
 const hookedSession = (h: Harness): Session30Record | undefined => session(h, HOOKED_ID);
+const denialSession = 'hook-denial';
+const denialSessionId = sessionEntityId({...HOOKED_IDENTITY, sessionId: denialSession});
+const denialTurn = {session_id: denialSession, prompt_id: 'denied-turn'};
+const continuedTurn = {session_id: 'hook-continued', prompt_id: 'same-prompt'};
+const continuedSessionId = sessionEntityId({...HOOKED_IDENTITY, sessionId: continuedTurn.session_id});
 const hookRestartSyncs = new WeakMap<Harness, number>();
 
 /**
@@ -817,10 +822,26 @@ const agentHooks: Scenario = {
       const raised = occurrences(h, 'org.bunny.attention.raised').filter(message => message.subject === HOOKED_ID).length;
       return (show(attention) === show([{id: {status: 'unknown'}, kind: 'approval', turn: {status: 'known', id: 'prompt-1'}}]) && raised === 1) || `attention ${show(attention)}, raised ${raised}`;
     }),
+    hooked('a Claude question opens beside the permission', claudeHook('PermissionRequest',
+      {prompt_id: 'prompt-1', tool_name: 'AskUserQuestion', tool_input: {questions: [DROPPED]}})),
+    expect('the question has no ID and the approval still takes priority', h => {
+      const record = hookedSession(h), question = record?.attention.items.find(item => item.kind === 'question');
+      return (record?.attention.items.length === 2 && record.status.detail === 'approval' && question?.id.status === 'unknown' &&
+        question.turn.status === 'known' && question.turn.id === 'prompt-1') || show(record?.attention.items);
+    }),
+    hooked('the question is answered', claudeHook('PostToolUse',
+      {prompt_id: 'prompt-1', tool_name: 'AskUserQuestion', tool_use_id: 'answer-1', tool_response: {answers: [DROPPED]}})),
+    expect('only the approval remains', h => {
+      const attention = hookedSession(h)?.attention.items ?? [];
+      return (attention.length === 1 && attention[0]?.kind === 'approval') || show(attention);
+    }),
     hooked('the tool finishes', claudeHook('PostToolUse', {prompt_id: 'prompt-1', tool_use_id: 'tool-1', tool_response: {output: DROPPED}})),
     expect('the approval prompt is cleared as resolved', h => {
-      const cleared = occurrences(h, 'org.bunny.attention.cleared').filter(message => message.subject === HOOKED_ID).map(message => (message.data as {cause: string}).cause);
-      return (hookedSession(h)?.attention.items.length === 0 && show(cleared) === show(['resolved'])) || `attention ${show(hookedSession(h)?.attention.items)}, cleared ${show(cleared)}`;
+      const cleared = occurrences(h, 'org.bunny.attention.cleared').filter(message => message.subject === HOOKED_ID).map(message => {
+        const {attention, cause} = message.data as {attention: {kind: string}; cause: string};
+        return [attention.kind, cause];
+      });
+      return (hookedSession(h)?.attention.items.length === 0 && show(cleared) === show([['question', 'resolved'], ['approval', 'resolved']])) || `attention ${show(hookedSession(h)?.attention.items)}, cleared ${show(cleared)}`;
     }),
     hooked('the turn ends', claudeHook('Stop', {prompt_id: 'prompt-1'})),
     expect('the session is idle with its finished turn', h => (hookedSession(h)?.work.state === 'idle' && hookedSession(h)?.outcome.notices.length === 1) || show(hookedSession(h)?.work.state)),
@@ -830,6 +851,33 @@ const agentHooks: Scenario = {
     expect('nor read the sessions', answers({as: 'producer', method: 'GET', path: '/api/v2/families/session'}, answer => refusedWith(answer, 403, 'forbidden'))),
     expect('the gateway confirms it holds ingest', answers({as: 'producer', method: 'GET', path: '/api/v2/authority?scope=ingest'}, answer =>
       (answer.status === 200 && bodyOf<{scope?: string}>(answer)?.scope === 'ingest') || `${answer.status} ${answer.text.slice(0, 200)}`)),
+    hooked('a second Claude session starts a turn', claudeHook('UserPromptSubmit', denialTurn)),
+    hooked('the second session asks for approval', claudeHook('PermissionRequest', {...denialTurn, tool_name: 'Bash'})),
+    expect('the second session holds an approval on its prompt', h => {
+      const items = session(h, denialSessionId)?.attention.items;
+      return (items?.length === 1 && items[0]?.kind === 'approval' && items[0].turn.status === 'known' && items[0].turn.id === denialTurn.prompt_id) || show(items);
+    }),
+    hooked('a denial ends the second turn', claudeHook('Interrupt', {...denialTurn, reason: 'permission_denied', source: 'user', via: DROPPED})),
+    expect('the denied prompt clears without completion or changing the first session', h => {
+      const row = session(h, denialSessionId);
+      return (row?.attention.items.length === 0 && row.outcome.notices.length === 0 && hookedSession(h)?.outcome.notices.length === 1) ||
+        `pending ${show(row?.attention.items)}, notices ${show(row?.outcome.notices)}`;
+    }),
+    hooked('a delayed approval arrives for the denied prompt', claudeHook('PermissionRequest', {...denialTurn, tool_name: 'Bash'})),
+    hooked('a third prompt starts', claudeHook('UserPromptSubmit', continuedTurn)),
+    hooked('the third prompt emits Stop before a continuation', claudeHook('Stop', continuedTurn)),
+    hooked('a permission opens on that same prompt', claudeHook('PermissionRequest', {...continuedTurn, tool_name: 'Bash'})),
+    expect('the continued prompt keeps its approval visible', h => {
+      const row = session(h, continuedSessionId);
+      return (row?.attention.items.length === 1 && row.attention.items[0]?.kind === 'approval' && row.outcome.notices.length === 1) ||
+        `pending ${show(row?.attention.items)}, notices ${show(row?.outcome.notices)}`;
+    }),
+    hooked('the continued prompt ends in a denial', claudeHook('Interrupt', {...continuedTurn, reason: 'permission_denied', source: 'user'})),
+    expect('the denial clears the continued wait without another finish', h => {
+      const row = session(h, continuedSessionId);
+      return (row?.attention.items.length === 0 && row.outcome.notices.length === 1) ||
+        `pending ${show(row?.attention.items)}, notices ${show(row?.outcome.notices)}`;
+    }),
     act('remember the reader sync before stopping the runtime', h => {hookRestartSyncs.set(h, h.reader.syncs('session'));}),
     hooked('a hook while the runtime is stopped exits quietly within its budget', claudeHook('UserPromptSubmit', {prompt_id: 'prompt-2'}), {runtime: 'stopped'}),
     // The remote reader may still be in its existing backoff (up to 5 s), then needs its sync budget (5 s).
@@ -843,6 +891,11 @@ const agentHooks: Scenario = {
       return (h.generation() === 2 && show(record?.turn) === show({status: 'known', id: 'prompt-1'}) && record?.work.state === 'idle' &&
         record.outcome.notices.length === 1 && record.work.confidence === 'confirmed') ||
         `generation ${h.generation()}, turn ${show(record?.turn)}, work ${show(record?.work)}`;
+    }),
+    expect('the delayed request left the denied session clear after restart', h => {
+      const row = session(h, denialSessionId);
+      return (row?.attention.items.length === 0 && row.outcome.notices.length === 0) ||
+        `pending ${show(row?.attention.items)}, notices ${show(row?.outcome.notices)}`;
     }),
     hooked('the next hook reaches the restarted runtime', claudeHook('UserPromptSubmit', {prompt_id: 'prompt-2'})),
     expect('the next prompt starts a new turn, with its work confirmed', h => {

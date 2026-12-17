@@ -98,6 +98,14 @@ Profile 2.0 SHALL define core-owned playback-layout state and playback-layout-se
 - **WHEN** a request contains invalid or duplicate membership, lacks operator admission, expires before saving or fails storage before commit
 - **THEN** the existing typed refusal leaves committed state unchanged; a lost reply retains uncertainty until reconciled and never causes automatic resend
 
+### Requirement: Claude question dialog observations
+
+The lifecycle family SHALL carry the Claude question discriminator in version 2.5 on a question without a request ID or a root resolution with a known turn and tool-use ID. Only the matching Claude producer SHALL publish these through the gateway. Older versions SHALL keep their existing closed payloads.
+
+#### Scenario: Closed evidence
+- **WHEN** a producer publishes a question dialog under another provider, another producer's identity or an older version, supplies an unknown resolution ID, or includes a tool input
+- **THEN** the edge refuses the observation. A qualified matching observation reaches the core through the existing SDK.
+
 ### Requirement: Desktop metadata family
 
 The contract SHALL register the `desktop-metadata` occurrence family (Hub #567): type `org.bunny.desktop-metadata.observed`, dataschema `https://bunny.invalid/events/desktop-metadata/2.0`, on `bunny.event.desktop-metadata.<feed ID>`, where the feed ID is the lowercase hex SHA-256 of the feed's sorted `client`, `hostId`, `provider` and `sourceId` in UTF-8 JSON and the envelope's subject SHALL be that ID. Its payload SHALL be exactly `feed` (`provider: codex`, `client: desktop`, `hostId`, `sourceId`), `observedAtMs` (the collector's clock at its read), `stamp` (1 to 64 letters, digits, dots, colons, underscores or hyphens), `unread` (at most 4096 distinct IDs, or null), `archived` (at most 2048 distinct IDs, or null) and `titles` (at most 512 entries with distinct IDs, each a provider title). The TypeScript validator SHALL accept and refuse the family's fixtures; as for the other 2.0 families, no Python mirror exists, and the Python check covers the 1.x profile only. The core SHALL take no session change from the family.

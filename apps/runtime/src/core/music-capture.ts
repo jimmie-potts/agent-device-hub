@@ -6,7 +6,8 @@ import {coreValidator} from '@jimmie-potts/event-contracts/v2/families';
 import {CAPTURE_CLOCK_DRIFT_MS, CAPTURE_MAX_CLOCK_SKEW_MS, CAPTURE_VALIDITY_MS, MUSIC_PRODUCER_SOURCE,
   type CaptureCalibrationReason, type CaptureResponseBinding, type CaptureResponseState, type CaptureControl, type CaptureEndpointControl, type CaptureFeatures, type CaptureLost, type CaptureProgress, type CaptureSelection, type CaptureState, type CaptureWork,
 } from '@jimmie-potts/event-contracts/v2/music-capture';
-import {DiagnosticEpisodes, Outcome, fullDisk, recordLog, type Cancel, type Command, type ModuleScheduler, type Reply, type StateDraft} from '@jimmie-potts/sdk';
+import {DiagnosticEpisodes, Outcome, recordLog, type Cancel, type Command, type ModuleScheduler, type Reply, type StateDraft} from '@jimmie-potts/sdk';
+import {writeCode} from './write-health.js';
 import {Backoff} from './backoff.js';
 import {QuietCalibration, ResponseClock, calibrationDurationMs, responseDefaults, retireResponse, sameResponseBinding} from './music-calibration.js';
 import type {CoreHandle, CorePart} from './core.js';
@@ -218,7 +219,7 @@ export class MusicCapturePart implements CorePart {
         void this.#send(record);this.#schedule();
       }
       return answer;
-    });} catch (error) {return errorBody(fullDisk(error) ? 'capacity' : 'internal');}
+    });} catch (error) {return errorBody(writeCode(error));}
     finally {this.admission.end(command);}
   }
   #binding(state: CurrentState): CaptureResponseBinding | undefined {

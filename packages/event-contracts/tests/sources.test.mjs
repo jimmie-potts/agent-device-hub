@@ -24,6 +24,8 @@ const IDENTITIES = [
   ['session/2.1', '#/$defs/identity', 'hook'],
   ['session/3.0', '#/$defs/identity', 'hook'],
   ['lifecycle/2.0', '#/properties/identity', 'hook'],
+  // The question schema further narrows this identity to Claude in its whole-message constraints.
+  ['lifecycle/2.5', '#/properties/identity', 'hook'],
   ['lifecycle/2.1', '#/oneOf/1/properties/identity', 'hook'],
   ['session/2.0', '#/$defs/occurrence/properties/identity', 'hook'],
   ['session/3.1', '#/$defs/identity', 'all'],
@@ -61,11 +63,11 @@ test('the definition names each provider once, with its clients and the hooks it
   assert.deepEqual(SUPPORTED_SOURCES.bunny.hooks, []);
   assert.deepEqual({...NATIVE_SOURCE}, {provider: 'bunny', client: 'assistant', hostId: 'core', sourceId: 'companions', producer: 'bunny/modules/companions'});
   assert.ok(Object.isFrozen(NATIVE_SOURCE));
-  // Today's hook mapping (packages/agent-state/src/providers.ts): Interrupt is Codex's, tool results Claude's.
+  // The runtime maps both providers' interrupts and Claude's tool results.
   assert.deepEqual(sorted(SUPPORTED_SOURCES.codex.hooks),
     ['Interrupt', 'PermissionRequest', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
   assert.deepEqual(sorted(SUPPORTED_SOURCES.claude.hooks),
-    ['PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
+    ['Interrupt', 'PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
   assert.ok(Object.isFrozen(SUPPORTED_SOURCES) && Object.values(SUPPORTED_SOURCES).every(source =>
     Object.isFrozen(source) && Object.isFrozen(source.clients) && Object.isFrozen(source.hooks)));
 });
@@ -78,7 +80,7 @@ test('the source and hook checks follow the definition and nothing else', () => 
     }
   }
   assert.equal(supportedHook('codex', 'Interrupt'), true);
-  assert.equal(supportedHook('claude', 'Interrupt'), false);
+  assert.equal(supportedHook('claude', 'Interrupt'), true);
   assert.equal(supportedHook('claude', 'PostToolUse'), true);
   assert.equal(supportedHook('codex', 'PostToolUse'), false);
   assert.equal(supportedHook('gemini', 'Stop'), false);

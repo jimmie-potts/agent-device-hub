@@ -61,6 +61,12 @@ a public registry release and is not installed by source delivery.
 Import it as `@jimmie-potts/event-contracts/v2`. It is TypeScript only and
 follows the strict profile for new code.
 
+The browser-safe `@jimmie-potts/event-contracts/v2/presence-data` entry
+shares the stock observation types and the five-second position lifetime
+used by Rooms and the activity history. The Presence Pro owner still
+registers and validates the observation family. The shared types confer
+no new read or command access.
+
 - `schemas/v2/envelope.schema.json`: the envelope every message uses. It has
   a required `subject` and `traceparent`, an absolute `dataschema` URI and a
   `kind`. It defines no `tracestate` or baggage, so a message that carries
@@ -343,6 +349,17 @@ its scenarios show that removal, expiry and a sync that drops a held entity leav
 a consumer with exactly the owner's entities. `tests/families.test.mjs` runs them.
 `tests/mapping.test.mjs` converts the 1.x corpora and a real agent-state owner's
 expiry and retirement through MAPPING.md's rules.
+
+### Claude question dialogs (`lifecycle/2.5`)
+
+The current hook uses this version only for Claude Code's `AskUserQuestion`.
+The closed schema admits the client's identity and ordinary hook metadata,
+unknown ordering and one of two events. Both carry `dialog: "question"`.
+A `question-continuing` request has an unknown attention ID. An
+`attention-resolved` completion must identify its tool use and root turn.
+The edge and core require the producer source derived from this identity.
+The marker conveys no answer or permission and changes no session output schema.
+See [the retirement rules](MAPPING.md#lifecycle-observation).
 
 ### Explicit client read receipts (`lifecycle/2.1`, opt-in)
 

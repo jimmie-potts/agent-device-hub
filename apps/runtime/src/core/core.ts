@@ -47,9 +47,11 @@ import type {ModeParticipant} from './mode-participants.js';
 import type {Operation} from './operations.js';
 import {Tracker, type Action, type ActionAnswer, type CoreActions, type CoreOperatorActions, type Tracked} from './tracker.js';
 import {CORE_MODULE} from '../host.js';
+import {databaseError, writeCode, writeReplies} from './write-health.js';
 import {StorageLifecycle, type StorageAccess} from './storage-lifecycle.js';
 import {Backoff} from './backoff.js';
 import {LIFECYCLE_TYPE} from './schemas.js';
+import {ownsQuestionDialog} from '../hook/observation.js';
 import {sessionSchemaOf} from '@jimmie-potts/event-contracts/v2/session';
 import {DEFAULT_CONSUMERS, type Consumer} from './session/model.js';
 import {CoreStore, type CoreTransaction, type Deriver, type SessionOutcome} from './store.js';
@@ -64,10 +66,7 @@ export {CORE_MODULE, DEFAULT_CONSUMERS, type Consumer};
  */
 export const REFRESH_RETRY_MS = 1000;
 export const RETRY_MAX_MS = 60_000;
-/** While the store keeps failing, the core summarizes the condition at most this often (ADR 0012, "Repetition"). */
-export const SUMMARY_MS = 60_000;
 const MAX_DELAY_MS = 2_147_483_647;
-const MAX_DURATION_MS = 86_400_000;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 /** What the core gives one of its parts. */
@@ -373,11 +372,8 @@ class Core {
       try {
         await this.#publishDevices();
       } catch (error) {
-        const failure = this.#store.takeFailure();
-        if (failure === undefined) throw error;
-        const reason = failure === 'full' ? 'capacity' : 'unavailable';
-        this.#storage.targetsRefused(reason);
-        this.#degraded(reason);
+        if (!databaseError(error)) throw error;
+        this.#storage.targetsRefused(writeReplies[writeCode(error)].access);
         this.#schedule();
       }
     });
@@ -413,11 +409,6 @@ class Core {
   readonly #storage: StorageLifecycle;
   /** When to try again after a refresh the store refused. */
   readonly #due = new Backoff(REFRESH_RETRY_MS, RETRY_MAX_MS);
-  /** Since when the store has refused durable work, and when that was last summarized. */
-  #degradedSince: number | undefined;
-  #summarizedAt = 0;
-  /** The refusals since the condition was last recorded. */
-  #unrecorded = 0;
   /** The core's own operations run one at a time, so each commit is the reduction of the one observation under way. */
   #queue: Promise<unknown> = Promise.resolve();
   #timer: Cancel | undefined;
@@ -456,7 +447,7 @@ class Core {
       complete: (tx, command, result) => this.#tracker.completeCore(tx, command, result),
       end: command => this.#tracker.endOperator(command),
     }, () => this.#automation.artShow,
-    () => recordLog(context.log, 'operation.failed', {'bunny.operation': 'storage', 'bunny.outcome': OutcomeWord.failed, 'bunny.code': 'internal'}));
+    () => recordLog(context.log, 'operation.failed', {'bunny.operation': 'automation', 'bunny.outcome': OutcomeWord.failed, 'bunny.code': 'internal'}));
     const lightingLayout = new LightingLayoutPart({
       admit: command => this.#tracker.admitOperator(command),
       complete: (tx, command, result) => this.#tracker.completeCore(tx, command, result),
@@ -493,6 +484,7 @@ class Core {
     // A start that fails leaves the handlers waiting on the first attempt to fail with it, not an unhandled rejection.
     this.#initialAttempt.catch(() => {});
     this.#store = new CoreStore({
+      onWriteFailure: () => {if (this.#storage.available) this.#music.storageFailed();},
       hostSignal: context.signal,
       get database() { return context.database(); }, clock: context.clock, consumers,
       // Archive admission evidence stays specific to Codex Desktop conversations, and lapses when the module stops confirming it.
@@ -541,7 +533,6 @@ class Core {
       registeredDevice: id => this.#automation.registeredDevice(id),
       tracked: parts.flatMap(part => part.tracked ?? []),
       access: {initialAttempt: this.#initialAttempt, get available() {return storage.available;}},
-      storage: {failed: code => { this.#degraded(code); }, recovered: () => { this.#recovered(); }},
     });
   }
 
@@ -629,11 +620,12 @@ class Core {
       lighting: () => this.#lighting.recover(this.#maintenance),
       targets: () => this.#publishDevices(),
     }, (error, step) => {
-      const code = this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable';
+      // Recovery owns the only write while admission is closed. Session refresh can wrap a refused commit.
+      const health = this.#store.writeHealth;
+      const reason = step === 'sessions' && health.status === 'refusing' ? health.code : writeCode(error);
+      const code = writeReplies[reason].access;
       // An unreadable store or a conflicting lease still fails initial startup.
       if (initial && step === 'open' && code !== 'capacity') throw error;
-      this.#degraded(code);
-      this.#log.debug('operation.failed', {'bunny.operation': 'storage', 'bunny.outcome': 'unavailable', 'bunny.code': code});
       return code;
     });
     if (this.#storage.state.phase === 'preparation-required') {
@@ -641,7 +633,6 @@ class Core {
       return {code: 'unavailable', detail: 'the core requires offline history preparation'};
     }
     if (this.#storage.available) {
-      this.#recovered();
       this.#automation.resume();
       this.#lighting.resume();
       this.#tracker.resume();
@@ -663,25 +654,18 @@ class Core {
     const down = await this.#ensureStore();
     if (down !== undefined) return {ok: false, refusal: down};
     const result = await work();
-    if (result.ok) {
-      if (result.outcome === 'applied' || result.outcome === 'ambiguous') this.#recovered();
-      return result;
-    }
-    const guarded = saveRefusal?.();
-    const refusal = guarded ?? this.#refusal(result.code);
-    if (guarded !== undefined) this.#store.takeFailure();
-    if (result.code === 'storage-failed' && guarded === undefined && !this.#storage.stopping) this.#degraded(refusal.code);
-    return {ok: false, refusal};
+    if (result.ok) return result;
+    return {ok: false, refusal: saveRefusal?.() ?? this.#refusal(result)};
   }
 
   /** Why a refused session change was refused, in the registry's terms. */
-  #refusal(code: Extract<SessionOutcome, {ok: false}>['code']): Refusal {
-    switch (code) {
+  #refusal(result: Extract<SessionOutcome, {ok: false}>): Refusal {
+    switch (result.code) {
       case 'capacity':
         return {code: 'capacity', detail: 'the core holds as many sessions as it can'};
       case 'storage-failed':
         // Nothing committed: the store refused the change before anything reported it accepted.
-        return this.#store.takeFailure() === 'full' ? {code: 'capacity', detail: 'the core store is full'} : {code: 'internal', detail: 'the core store failed'};
+        return result.full === true ? {code: 'capacity', detail: 'the core store is full'} : {code: 'internal', detail: 'the core store failed'};
       case 'invalid-request':
         return {code: 'invalid-request', detail: 'the observation is not one the core admits'};
       case 'not-found':
@@ -694,51 +678,16 @@ class Core {
   }
 
   /**
-   * The store refused durable work. Repeated failures log their transition, then a summary at most once a minute
-   * (ADR 0012, "Repetition"), never a record per attempt above DEBUG.
-   */
-  #degraded(code: ErrorCode): void {
-    if (this.#storage.available) this.#music.storageFailed();
-    const now = this.#clock.now();
-    const fields = {'bunny.operation': 'storage', 'bunny.outcome': 'unavailable', 'bunny.code': code};
-    const record = (extra: LogFields = {}): void => {
-      if (code === 'internal') recordLog(this.#log, 'operation.failed', {...fields, ...extra});
-      else recordLog(this.#log, 'operation.failed', {...fields, ...extra});
-    };
-    if (this.#degradedSince === undefined) {
-      this.#degradedSince = now;
-      this.#summarizedAt = now;
-      this.#unrecorded = 0;
-      record();
-      return;
-    }
-    this.#unrecorded += 1;
-    if (now - this.#summarizedAt < SUMMARY_MS) return;
-    this.#summarizedAt = now;
-    record({'bunny.duration_ms': Math.min(MAX_DURATION_MS, Math.max(0, now - this.#degradedSince)), 'bunny.attempt_count': this.#unrecorded});
-    this.#unrecorded = 0;
-  }
-
-  /** A durable change committed again: the condition ends, with one record. */
-  #recovered(): void {
-    if (this.#degradedSince === undefined) return;
-    const duration = Math.min(MAX_DURATION_MS, Math.max(0, this.#clock.now() - this.#degradedSince));
-    this.#degradedSince = undefined;
-    recordLog(this.#log, 'operation.completed', {'bunny.operation': 'storage', 'bunny.outcome': 'current', 'bunny.duration_ms': duration});
-  }
-
-  /**
    * Commits what has fallen due: the start transaction and expiry (design decision 4). A refusal is not fatal: the next attempt waits
    * a capped, doubling backoff, and each one is logged at DEBUG only. True when the records are up to date.
    */
   async #refresh(): Promise<boolean> {
     try {
-      if (await this.#store.refresh()) this.#recovered();
+      await this.#store.refresh();
       this.#due.reset();
       return true;
     } catch {
       this.#due.failed(this.#clock.now());
-      this.#degraded(this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable');
       this.#log.debug('operation.failed', {'bunny.operation': 'status', 'bunny.outcome': 'unavailable'});
       return false;
     }
@@ -776,7 +725,7 @@ class Core {
         recordLog(this.#log, 'message.received', {...fields, ...refused(checked.ok ? 'invalid-message' : checked.error.code)});
         return;
       }
-      const binding = nativeBinding(message);
+      const binding = ownsQuestionDialog(message) ? nativeBinding(message) : 'forbidden';
       if (binding !== undefined) {
         recordLog(this.#log, 'message.received', {...fields, ...refused(binding)}, message);
         return;
@@ -795,7 +744,6 @@ class Core {
           recordLog(this.#log, 'message.received', {...fields, 'bunny.outcome': applied ? 'accepted' : 'stale',
             'bunny.state.revision': this.#store.revision, ...(!applied ? {'bunny.reason': 'stale'} : {})}, message);
         } catch {
-          this.#degraded(this.#store.takeFailure() === 'full' ? 'capacity' : 'unavailable');
           recordLog(this.#log, 'message.received', {...fields, ...refused('unavailable')}, message);
         }
         this.#schedule();
@@ -830,7 +778,7 @@ class Core {
         if (outcome === 'duplicate') this.#log.debug('message.received', record, message);
         else recordLog(this.#log, 'message.received', record, message);
       } else {
-        // A refusal is a domain outcome; a store that keeps refusing is the condition `#degraded` records.
+        // A refusal is a domain outcome; the store reports its own write failures.
         recordLog(this.#log, 'message.received', {...fields, ...refused(result.refusal.code)}, message);
       }
       this.#schedule();
@@ -850,7 +798,7 @@ class Core {
     const {requestId, consumerId, noticeId} = command.data;
     const fields: LogFields = {'bunny.participant': command.source, 'bunny.operation': 'status', ...requestField(requestId)};
     const refuse = (code: ErrorCode, detail: string): ErrorBody => {
-      // A correct consumer never sends one for another; the store's own condition is recorded by `#degraded`.
+      // A correct consumer never sends one for another; the store reports its own write failures.
       recordLog(this.#log, 'command.rejected', {...fields, ...refused(code)}, command);
       return errorBody(code, {detail});
     };
@@ -947,8 +895,8 @@ class Core {
         if ((label === null && record.label === undefined) || (record.label?.origin === 'user' && record.label.value === label)) {
           try {
             await this.#store.transaction(complete);
-          } catch {
-            return errorBody(this.#store.takeFailure() === 'full' ? 'capacity' : 'internal', {detail: 'the core could not complete the label action'});
+          } catch (error) {
+            return errorBody(writeCode(error), {detail: 'the core could not complete the label action'});
           }
         } else {
           let intervened: Refusal | undefined;
@@ -1000,7 +948,7 @@ class Core {
         const complete = (tx: CoreTransaction): void => { committed = this.#tracker.completeCore(tx, command, {result: OutcomeWord.succeeded, evidence: OutcomeWord.observed}); };
         if (noticeId === null || this.#consumers.every(consumer => notice?.acknowledgedBy.includes(consumer.id) === true)) {
           try { await this.#store.transaction(complete); }
-          catch { return errorBody(this.#store.takeFailure() === 'full' ? 'capacity' : 'internal', {detail: 'the core could not complete the notice action'}); }
+          catch (error) { return errorBody(writeCode(error), {detail: 'the core could not complete the notice action'}); }
         } else {
           let intervened: Refusal | undefined;
           const result = await this.#session(() => this.#store.acknowledgeAll(command, record.id, noticeId, (_change, tx) => {

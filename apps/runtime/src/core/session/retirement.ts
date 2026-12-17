@@ -1,7 +1,7 @@
 // Retirement guards (Hub #1865): agent-state's packages/agent-state/src/retirement.ts, ported to observations. A retired
 // session leaves a guard for a day, bounded in count, so its delayed events cannot bring it back.
 import type {Identity, LifecycleObservation} from '@jimmie-potts/event-contracts/v2/families';
-import {semanticKey} from './reducer.js';
+import {producedAt, semanticKey, subagentWork} from './reducer.js';
 import {SESSION_LIMITS, entityOf, type RetirementGuard, type StoredSession} from './model.js';
 
 /** Archive admission evidence stays specific to Codex Desktop conversations. */
@@ -24,9 +24,10 @@ const priorSequence = (observation: LifecycleObservation, values: {epoch: string
   return order.status === 'known' && values.some(value => value.epoch === order.epoch && order.sequence <= value.sequence);
 };
 
-/** Whether a guard covers an observation: its key, its turn or an earlier sequence of a retired epoch. */
+/** Whether a guard covers the key, turn, sequence or child work time of an observation. */
 export function guarded(observation: LifecycleObservation, guard: RetirementGuard | undefined): boolean {
   return guard !== undefined && (guard.keys.includes(semanticKey(observation)) ||
+    guard.childWorkAtMs !== undefined && subagentWork(observation) && producedAt(observation) <= guard.childWorkAtMs ||
     observation.turn.status === 'known' && guard.turns.includes(observation.turn.id) || priorSequence(observation, guard.ordering));
 }
 
@@ -37,14 +38,19 @@ export function oldEnd(observation: LifecycleObservation, session: StoredSession
 
 /** The guard a retired session leaves: its turns, keys and orders, with the end's own when the end is this session's. */
 export function rememberRetirement(session: StoredSession, old: RetirementGuard | undefined, atMs: number, end?: LifecycleObservation): RetirementGuard {
+  const childWorkAtMs = session.childWorkAtMs ?? old?.childWorkAtMs;
   const ownEnd = end !== undefined && entityOf(end.identity) === session.id;
-  const turns = [...session.retiredTurns, ...[session.turn, ...session.notices.map(notice => notice.turn), ...session.attention.map(item => item.turn),
-    ...(ownEnd ? [end.turn] : [])].flatMap(turn => turn.status === 'known' ? [turn.id] : [])];
+  const turns = [...(old?.turns ?? []), ...session.retiredTurns, ...(session.claudePromptEnds ?? []).map(item => item.id),
+    ...[session.turn, ...session.notices.map(notice => notice.turn), ...session.attention.map(item => item.turn),
+      ...(ownEnd ? [end.turn] : [])].flatMap(turn => turn.status === 'known' ? [turn.id] : [])];
   const endOrder = ownEnd && end.ordering.status === 'known' ? [{epoch: end.ordering.epoch, sequence: end.ordering.sequence}] : [];
   return {
     id: session.id, identity: structuredClone(session.identity), atMs,
-    turns: recent([...(old?.turns ?? []), ...turns], SESSION_LIMITS.retiredTurns),
+    // A Claude prompt may also be an older replay marker. Its last position protects the current and ending turns.
+    turns: session.claudePromptEnds === undefined ? recent(turns, SESSION_LIMITS.retiredTurns) :
+      [...new Set(turns.reverse())].slice(0, SESSION_LIMITS.retiredTurns).reverse(),
     keys: recent([...(old?.keys ?? []), ...session.seen.map(entry => entry.key), ...(ownEnd ? [semanticKey(end)] : [])], SESSION_LIMITS.seen),
     ordering: orders([...(old?.ordering ?? []), ...sessionOrders(session), ...endOrder]),
+    ...(childWorkAtMs === undefined ? {} : {childWorkAtMs}),
   };
 }

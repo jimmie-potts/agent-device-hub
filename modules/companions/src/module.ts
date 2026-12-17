@@ -1,5 +1,8 @@
 import {VisualEndpoints} from './vision/endpoints.js';
 import type {Trigger, Evidence} from './vision/owner.js';
+import type {ActivityConfig} from './activity/contract.js';
+import {activityConfig} from './activity/observations.js';
+import {ActivityHistory} from './activity/engine.js';
 import {REACHY_PROFILE} from './knowledge/model.js';
 import {codingRequirementsFromOwner, codingResourceGrants, type CodingResourceGrant} from './coding/resource-policy.js';
 import {readSpeechQualification} from './speech/qualification.js';
@@ -55,7 +58,7 @@ export const OPENAI_KEY_SECRET = 'openai-responses-api-key';
  * tool names, prices and local monthly spend guard; a hosted provider needs its key file under `secrets`. The one provider and model serve every profile,
  * B.U.N.N.Y., Reachy and MicroDuck (Hub #2026). An empty section keeps every default and makes no network call.
  */
-export type CompanionsConfig = {readonly codingResources?: readonly CodingResourceGrant[]; readonly sharing?: readonly SharingGrant[]; readonly assistant: {readonly tools: readonly string[]; readonly historyTimeZone?: string} &
+export type CompanionsConfig = {readonly activity?: ActivityConfig; readonly codingResources?: readonly CodingResourceGrant[]; readonly sharing?: readonly SharingGrant[]; readonly assistant: {readonly tools: readonly string[]; readonly historyTimeZone?: string} &
   ({readonly provider: 'synthetic'} | {readonly provider: 'anthropic' | 'openai'; readonly model: string; readonly effort: Effort;
     readonly titleModel: string; readonly prices: PriceTable; readonly monthlyLimitMicros: number;
     readonly openAI?: {readonly model: string; readonly effort: Effort}})};
@@ -105,12 +108,14 @@ function supportedTimeZone(value: unknown): value is string {
   }
 }
 export function configureCompanions(section: unknown): Configured<CompanionsConfig> | ErrorBody {
-  if (!isObject(section) || !only(section, ['assistant', 'secrets', 'sharing', 'codingResources'])) return refuse('the companions section has only assistant, secrets, sharing and codingResources');
+  if (!isObject(section) || !only(section, ['assistant', 'secrets', 'sharing', 'codingResources', 'activity'])) return refuse('the companions section has only assistant, secrets, sharing, codingResources and activity');
   const grants = parseSharingGrants(section.sharing);
   if (grants === undefined) return refuse('sharing must list valid field grants');
   const resources = codingResourceGrants(section.codingResources);
   if (resources === undefined) return refuse('codingResources must list allowed destinations for each named resource');
-  const configuredSharing = {...(grants.length === 0 ? {} : {sharing: grants}), ...(resources.length === 0 ? {} : {codingResources: resources})};
+  const activity = activityConfig(section.activity);
+  if (!activity) return refuse('activity needs distinct mapped zone IDs and supported area names');
+  const configuredSharing = {...(section.activity === undefined ? {} : {activity}), ...(grants.length === 0 ? {} : {sharing: grants}), ...(resources.length === 0 ? {} : {codingResources: resources})};
   const assistant = section.assistant === undefined ? {} : section.assistant;
   if (!isObject(assistant) || !only(assistant, ['provider', 'model', 'effort', 'titleModel', 'tools', 'prices', 'monthlyLimit', 'openAI', 'historyTimeZone'])) return refuse('assistant has only provider, model, effort, titleModel, tools, prices, monthlyLimit, openAI and historyTimeZone');
   const {historyTimeZone} = assistant;
@@ -157,8 +162,8 @@ export type CompanionsOptions = AssistantOptions & {readonly transport?: Transpo
 export function createCompanionsModule(options: CompanionsOptions = {}): CompanionsModule {
   const engine = new Companions(options);
   return {manifest: {name: 'companions', apiVersion: '1.3', configure: configureCompanions, pages: [{id: 'reachy', title: REACHY_PROFILE.name, presentation: 'react'}, {id: 'microduck', title: 'MicroDuck', presentation: 'react'}, {id: 'assistant', title: 'Conversation', presentation: 'react'}, {id: 'jobs', title: 'Jobs', presentation: 'react'}, {id: 'preferences', title: 'Preferences', presentation: 'react'}, {id: 'knowledge', title: 'Companion knowledge', presentation: 'react'}, {id: 'duck-conversation', title: 'Duck conversation', presentation: 'react'}],
-    content: (ref, request) => engine.codingJobs(ref, request) ?? engine.qualifiedSpeech(ref, request) ?? engine.knowledge?.content(ref, request) ?? engine.preferences?.content(ref, request) ?? engine.assistant?.content(ref, request),
-    upload: {family: 'assistant-input', maxBytes: PREFERENCE_UPLOAD_BYTES, stage: request => (request.target === 'knowledge' ? engine.knowledge?.stage(request) : request.target === 'preferences' ? engine.preferences?.stage(request) : engine.assistant?.stage(request)) ?? errorBody('unavailable')}},
+    content: (ref, request) => engine.codingJobs(ref, request) ?? engine.qualifiedSpeech(ref, request) ?? engine.activity?.content(ref, request) ?? engine.knowledge?.content(ref, request) ?? engine.preferences?.content(ref, request) ?? engine.assistant?.content(ref, request),
+    upload: {family: 'assistant-input', maxBytes: PREFERENCE_UPLOAD_BYTES, stage: request => (request.target === 'activity' ? engine.activity?.stage(request) : request.target === 'knowledge' ? engine.knowledge?.stage(request) : request.target === 'preferences' ? engine.preferences?.stage(request) : engine.assistant?.stage(request)) ?? errorBody('unavailable')}},
     visualCounts: () => engine.visual?.owner.counts(),
     observeVisual: trigger => engine.visual?.owner.observe(trigger) ?? Promise.resolve(undefined),
     setArtCatalog: read => {engine.retainedArtwork = read;},
@@ -177,6 +182,7 @@ class Companions {
   assistant: AssistantEngine | undefined;
   preferences: Preferences | undefined;
   knowledge: Knowledge | undefined;
+  activity: ActivityHistory | undefined;
   #context: ModuleContext | undefined;
   #qualification: SpeechQualification | undefined;
   #store: CompanionStore | undefined;
@@ -302,6 +308,9 @@ class Companions {
     await this.knowledge.start();
     this.visual = new VisualEndpoints(context);
     await this.visual.start();
+    const historyZone = this.options.historyTimeZone ?? configured?.assistant.historyTimeZone ?? this.assistant.spend.timeZone;
+    this.activity = new ActivityHistory(context, this.#outbox, historyZone, configured?.activity);
+    await this.activity.start();
     const saved = this.#store.read();
     for (const key of saved.received) this.#seen.add(key);
     if (saved.state.presentation !== null) saved.state.presentation.history = true;
@@ -334,6 +343,7 @@ class Companions {
     await this.speech?.stop();
     await this.assistant?.stop();
     await this.preferences?.stop();
+    await this.activity?.stop();
     await this.knowledge?.stop();
     await this.#copy?.close();
     await Promise.all([...this.#deviceCopies.values()].map(copy => copy.close()));

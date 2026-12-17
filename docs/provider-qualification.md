@@ -26,13 +26,25 @@ Both Codex manifests hash to `302ed64d0846795501768be9f60f78133688c0c09162c76e80
 
 The current [Codex hook reference](https://learn.chatgpt.com/docs/hooks) describes `session_id` and event-specific `turn_id`. Subagent hooks retain the parent `session_id` and add `agent_id`. `UserPromptSubmit`, `PermissionRequest`, `Stop`, `Interrupt` and `SessionEnd` supply distinct observations. Interrupt applies to active root turns; SessionEnd excludes subagents. Pre/PostToolUse expose tool-call identity, but PermissionRequest's listed fields do not establish unique approval identity. Hosted tools lack these tool hooks; specialized tools may bypass them. Async command hooks can finish out of order. Eight run concurrently per session; additional invocations wait. Shutdown cancels unfinished background hooks. SessionEnd is synchronous. Most default timeouts are 600 seconds; Interrupt and SessionEnd default to one second and allow at most three. These defaults do not establish the required monitoring bounds.
 
-The current [Claude hook reference](https://code.claude.com/docs/en/hooks) describes `session_id`, child `agent_id` and `prompt_id`, introduced in 2.1.196 and absent before first input. Prompt identity can supply turn evidence. UserPromptSubmit, PermissionRequest, Stop, SessionEnd, SubagentStart/Stop and PostToolUse/PostToolUseFailure are documented events. PermissionRequest input omits `tool_use_id`; PostToolUse and PostToolUseFailure carry it and run after the tool, and therefore its dialog, finished. Neither runs for a manually denied dialog. Elicitation and ElicitationResult can provide input-request evidence with optional correlation identity. The reviewed inventory does not establish a Codex-equivalent Interrupt event. Async command hooks run independently without deduplication. Once backgrounded, their configured timeout is not enforced. Their output can enter later model context; asyncRewake can wake the agent. A monitoring producer must enforce its own lifetime and remain silent.
+The current [Claude hook reference](https://code.claude.com/docs/en/hooks) describes `session_id`, child `agent_id` and `prompt_id`, introduced in 2.1.196 and absent before first input. Prompt identity can supply turn evidence. UserPromptSubmit, PermissionRequest, Stop, SessionEnd, SubagentStart/Stop and PostToolUse/PostToolUseFailure are documented events. PermissionRequest input omits `tool_use_id`; PostToolUse and PostToolUseFailure carry it and run after the tool, and therefore its dialog, finished. Neither runs for a manually denied dialog. Elicitation and ElicitationResult can provide input-request evidence with optional correlation identity. See [Claude denial interrupts](#claude-denial-interrupts) for the later turn-ending event. Async command hooks run independently without deduplication. Once backgrounded, their configured timeout is not enforced. Their output can enter later model context; asyncRewake can wake the agent. A monitoring producer must enforce its own lifetime and remain silent.
 
 These pages are not version-pinned installed-client observations. Neither common-field inventory establishes a native event ID or total ordering.
 
+## Claude question cards
+
+The current runtime distinguishes [Claude question cards](https://github.com/jimmie-potts/agent-device-hub/issues/823) from permission decisions. The [hook reference](https://code.claude.com/docs/en/hooks#permissionrequest-input) documents `tool_name` without a tool-use ID at permission time. Only an exact `AskUserQuestion` raises a question. Bash, ExitPlanMode and missing, malformed or unfamiliar names stay approvals. The hook makes no decision and copies no tool name, question, input or answer.
+
+A root PostToolUse or PostToolUseFailure for that same tool needs both `prompt_id` and `tool_use_id`. The tool-use ID identifies the completion. The original card still has no request ID. The core clears a single unambiguous card on that session and turn only when the completion was observed later. An unrelated tool or a different turn cannot clear it. A replay with the same tool-use ID is ignored while its key remains among the session's 256 retained semantic keys. After eviction, an old ID with a fresh timestamp can look like a new completion.
+
+Distinct messages can report identical cards in one millisecond. For the last 256 distinct prompts on which an answer, Stop or interruption removed a card, the core remembers the latest removal time across restarts. A delayed opening observed at or before that time may have overlapped another card, even if its title differs. A tool completion leaves ambiguous cards visible. A strictly newer opening can resolve normally when no other card is pending.
+
+A [blocked Stop](https://github.com/jimmie-potts/agent-device-hub/issues/824#issuecomment-7789219813) can lead to another card on the same prompt ID. A Stop must be later than the newest opening to retire a card. The core ignores a repeated Stop. A retained denial prevents a delayed card from reopening the prompt. Turn retirement removes the card. A generic question sharing the marker stays visible. An ordinary Claude tool completion retains its existing rule for an approval without a request ID, so it cannot establish which of several permission prompts was answered.
+
+The historical report used Claude Desktop 2.19675.0.0 and Hub 0.6.1. Synthetic replay verifies the current hook, gateway and core only. Check the selected client separately for actual tool names, timing and delivery. CHOMPI retains its own visible-card guard. Reporting a question gives no authority to send, answer or approve.
+
 ## Mapping and consumer boundaries
 
-These are Hub interpretation rules, conditional on qualified provider evidence.
+These general Hub mappings require qualified provider evidence. The current runtime's Claude question cards follow the more specific rules above.
 
 | Observation | Meaning | Limitation |
 | --- | --- | --- |
@@ -44,7 +56,8 @@ These are Hub interpretation rules, conditional on qualified provider evidence.
 | Matched input/result | `attention.resolved` | Resolve only the evidenced attention item |
 | Claude PostToolUse/PostToolUseFailure | `attention.resolved` with `tool_use_id` on the `prompt_id` turn | Also forgets that turn's approvals without a request ID; requires both fields and a root session; never copies `tool_input`, `tool_response` or `cwd` |
 | Stop | `turn.ended` | Neither success nor readership; forgets that turn's approvals without a request ID |
-| Interrupt | `turn.interrupted` | Clears only approvals without a request ID on the same known turn. Absence does not prove uninterrupted execution |
+| Codex Interrupt | `turn.interrupted` | Clears only approvals without a request ID on the same known turn. Absence does not prove uninterrupted execution |
+| Claude Interrupt | `turn.interrupted` for a [turn-ending denial](#claude-denial-interrupts) | Requires the root session and prompt. Clears only approvals without a request ID on that turn |
 | SessionEnd | `runtime.ended` | Every supported path retires the known record and its known descendants; the reason is never copied |
 | SubagentStart/Stop | Child session/turn events | Child identity plus evidenced parent selector |
 | Monitor dismissal | `notice.acknowledged` | Consumer/notice-scoped, never provider read state |
@@ -104,7 +117,9 @@ Each forwarded hook is one blocking Node process. In the source measurement on t
 
 An unordered Interrupt of running work can leave the work unknown. The core still clears that turn's approval without a request ID ([Hub #1951](https://github.com/jimmie-potts/agent-device-hub/issues/1951)). Approvals with a request ID, requests on other turns, questions and input requests stay in place. Interrupt creates no completion notice and implies no permission decision.
 
-The core also reads a subagent's stop, which carries no turn, as ambiguous child work. After SubagentStop the child's work is unknown, so the parent no longer counts it as working but counts it as unconfirmed until the parent's SessionEnd or 24 hours after the child's last evidence. Pixoo's parent row then shows the "+0? SUB" marker, the dashboard details say "0 working / 1 unconfirmed", and each finished subagent adds its own "Finished · unread" card. A repeated stop keeps a second notice. Claude subagents behave the same way today; a core fix is separate work.
+Claude and Codex report a subagent's start and stop with the parent and child IDs. When the child has no turn of its own, SubagentStop leaves it idle. The parent loses the working child from its count and gains no unconfirmed child. Pixoo drops the subagent marker if that was the only child. The dashboard adds no unread reply. Repeated stops leave the count unchanged. Neither the child's nor the parent's requests are answered by a child stop.
+
+For these unordered hooks, the core compares observation times within the same child. It uses an earlier occurrence time when supplied. A stop wins a tie. A later start can report resumed work. The core cannot recover the original order if the provider runs the hooks out of order or the host clock changes. Conflicting parent IDs prevent attribution to either parent. An independent report of lost activity can still make the child count uncertain. If the core makes room by retiring an idle child, its existing bounded retirement guard keeps the last child work time. While that guard remains, an earlier start cannot restore the retired work.
 
 ## Performance handoff
 
@@ -142,6 +157,46 @@ Archive filenames are an implementation-specific safeguard exercised with synthe
 Every observed end retired its session, the two Claude Code ends that followed a forked child also retired that child, and every same-ID start after retirement created a fresh record, matching the rule above. Claude's `/clear` issues a new session ID; both clients' resume keeps it. Codex CLI 0.156.0 held the cleared session's end until the CLI exited, and its row stayed idle for 55 s after `/clear` until then. A CLI killed without a normal exit would leave that row on the 24-hour expiry. This is client behavior, not a Hub defect; the repository owner accepted it without a follow-up on 2026-09-25.
 
 Evidence limits: Claude Code's debug log named each SessionEnd reason but not its starts, which are inferred from rows appearing. Codex CLI records no hook runs in its logs or rollout, so its emission and the `/quit` times are inferred from the owner, where only an accepted `runtime.ended` removes a row before expiry. The poller did not record parent links; the forked children are attributed by their appearance within 0.15 s of a forked-agent entry in the client log and their removal in their parent's end revision. The owner holds its store exclusively, so retirement guards were not read directly. Each path ran once, and times are bounded by the 0.5 s poll. Unrelated sessions on the owner were excluded by session ID. Claude Code downloaded 2.1.283 during the exit run; that process stayed on 2.1.280, and the `/clear` and resume runs used 2.1.283. No device was commanded and no hook was changed. The only client-state writes were folder trust for the empty directory in both clients and one dismissed Codex update prompt. The private observation log stays outside Git.
+
+## Claude denial interrupts
+
+Claude Code [documents Interrupt](https://code.claude.com/docs/en/hooks#interrupt)
+from 2.1.335. The hook runs when an interruption ends a main conversation turn.
+The runtime maps only `reason: permission_denied`, including Escape at a permission
+prompt. It accepts the documented sources `user`, `session` and `system`.
+The source alone cannot identify who denied the request. Stopping work,
+rewinding and automatic-mode `PermissionDenied` events do not
+establish this outcome.
+
+A new prompt can arrive before the hook finishes. The adapter requires valid
+`session_id` and `prompt_id` fields. The core matches them to the pending
+approval. The reference lists the prompt ID among common fields but omits it
+in the example. If it is absent, the hook sends nothing. The adapter sends only
+normal interruption metadata. It skips transcript and title lookup, makes no
+permission decision and does not claim completion. A restart cannot supply a
+missing denial.
+
+A turn-ending denial closes the known root prompt. While the core remembers
+it, a delayed start or approval without a request ID cannot reopen the wait.
+A tool result or [Stop](https://code.claude.com/docs/en/hooks#stop-decision-control)
+can precede another request on that same prompt. In particular, another hook
+can block completion. The first Stop clears the unidentified wait it finds.
+A new request stays visible even if another Stop arrives. The second Stop
+could be a duplicate. A matching denial still clears the unidentified wait.
+
+[Hub #824](https://github.com/jimmie-potts/agent-device-hub/issues/824)
+checked the Mac executables on 2026-12-16. The CLI reported 2.1.292 and
+Desktop's bundled Code reported 2.1.345. A [disposable SDK host](https://github.com/jimmie-potts/agent-device-hub/issues/824#issuecomment-7789076246)
+confirmed matching prompt IDs on turn-ending denials with that executable.
+The Desktop UI and installed delivery need separate verification. For
+installed qualification, check the version of each client that shares the
+settings file before enabling a single Interrupt entry. In an authorized
+throwaway session have the owner deny a card that ends the turn. Verify that
+the matching wait disappears within seconds without a second prompt and that
+an unrelated wait remains. If a client lacks the hook, omits the prompt ID,
+continues the turn or loses delivery, leave the wait visible until further
+evidence. The owner can still submit another prompt or use
+[manual recovery](https://github.com/jimmie-potts/agent-device-hub/issues/185).
 
 ## Claude Desktop host session ID
 

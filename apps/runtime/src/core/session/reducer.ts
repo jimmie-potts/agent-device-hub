@@ -13,10 +13,10 @@
 import {createHash} from 'node:crypto';
 import type {Attention, KnownId, LifecycleObservation, Unavailable} from '@jimmie-potts/event-contracts/v2/families';
 import {noticeCounts} from '@jimmie-potts/event-contracts/v2/session-view';
-import {SESSION_LIMITS, entityOf, sameId, sameTurn, type Consumer, type StoredSession} from './model.js';
+import {SESSION_LIMITS, entityOf, sameId, sameTurn, type Consumer, type HeldAttention, type StoredSession} from './model.js';
 
 /** What one observation did to a session: its outcome, the session after it when it changed, and whether it was fresh evidence. */
-export type Reduction = {outcome: 'applied' | 'duplicate' | 'stale' | 'ambiguous'; session?: StoredSession; fresh: boolean; capacity?: boolean};
+export type Reduction = {outcome: 'applied' | 'duplicate' | 'stale' | 'ambiguous'; session?: StoredSession; fresh: boolean; capacity?: boolean; attentionOnly?: true};
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -28,10 +28,16 @@ function canonical(value: unknown): string {
 }
 
 /**
- * An observation's semantic key: with a native event ID, its identity, turn and that ID; otherwise its whole content.
+ * A completed Claude dialog keys by identity, turn and tool use. Other observations key by native event ID
+ * within the same identity and turn if present, otherwise by their whole content.
  * The same observation always has the same key, whatever the order of its members.
  */
 export function semanticKey(observation: LifecycleObservation): string {
+  // Replaying the same completed tool use with a later hook timestamp must not answer the next card.
+  const event = observation.event;
+  if (event.kind === 'attention-resolved' && 'dialog' in event) {
+    return sha256(canonical({identity: observation.identity, turn: observation.turn, event}));
+  }
   const material = observation.nativeEventId === undefined ? observation
     : {identity: observation.identity, turn: observation.turn, nativeEventId: observation.nativeEventId};
   return sha256(canonical(material));
@@ -63,19 +69,48 @@ function retire(session: StoredSession, turn: KnownId): void {
   }
 }
 
-/** A newer turn proves that an approval without a request ID on a retired turn was answered. */
-export const retiredApproval = (session: StoredSession, item: Attention): boolean => item.kind === 'approval' && item.id.status === 'unknown' &&
-  item.turn.status === 'known' && session.retiredTurns.includes(item.turn.id);
-
-export function forgetRetiredApprovals(session: StoredSession): void {
-  session.attention = session.attention.filter(item => !retiredApproval(session, item));
+function isClosedClaudePrompt(session: StoredSession, turn: KnownId): boolean {
+  return session.identity.provider === 'claude' && turn.status === 'known' &&
+    session.claudePromptEnds?.some(end => end.id === turn.id && end.kind === 'denial') === true;
 }
 
-/** Stop, Interrupt or a provider with synchronous dialog completion can retire an unidentified approval. */
+/** A denial after a blocked Stop replaces the Stop marker. Neither proves an order relative to another prompt. */
+function rememberClaudeEnd(session: StoredSession, id: string, kind: 'denial' | 'unselected-stop'): void {
+  const others = (session.claudePromptEnds ?? []).filter(end => end.id !== id);
+  session.claudePromptEnds = [...others, {id, kind}].slice(-SESSION_LIMITS.retiredTurns);
+}
+
+/** Terminal evidence retires unidentified permissions and Claude cards, never generic questions. */
+function terminalDialog(item: HeldAttention): boolean {
+  return item.id.status === 'unknown' && (item.kind === 'approval' || item.questionDialog !== undefined);
+}
+
+function retiredCardThrough(session: StoredSession, turn: KnownId): number | undefined {
+  return turn.status === 'known' ? session.claudeCardRetirements?.find(item => item.id === turn.id)?.throughMs : undefined;
+}
+
+/** Only a removal proves there was a card. An unpaired completion or Stop must not qualify a future one. */
+function retireClaudeCard(session: StoredSession, observation: LifecycleObservation): void {
+  const {turn, event, observedAtMs} = observation;
+  if (turn.status !== 'known') return;
+  const held = session.attention.find(item => item.questionDialog !== undefined && sameTurn(item.turn, turn));
+  if (held?.questionDialog === undefined) return;
+  if (event.kind === 'attention-resolved' && held.questionDialog.overlap === true) return;
+  // A Stop may have been blocked before a continuation opened the latest card. A denial closes the prompt.
+  if (event.kind !== 'turn-interrupted' && observedAtMs <= held.questionDialog.observedAtMs) return;
+  session.attention = session.attention.filter(item => item !== held);
+  const throughMs = Math.max(retiredCardThrough(session, turn) ?? observedAtMs, observedAtMs);
+  const earlier = (session.claudeCardRetirements ?? []).filter(item => item.id !== turn.id);
+  session.claudeCardRetirements = [...earlier, {id: turn.id, throughMs}].slice(-SESSION_LIMITS.retiredTurns);
+}
+
 function forgetTurnApprovals(session: StoredSession, turn: KnownId): void {
-  if (turn.status === 'known') {
-    session.attention = session.attention.filter(item => !(item.kind === 'approval' && item.id.status === 'unknown' && sameTurn(item.turn, turn)));
-  }
+  session.attention = session.attention.filter(item => !(item.kind === 'approval' && item.id.status === 'unknown' && sameTurn(item.turn, turn)));
+}
+
+function forgetTurnDialogs(session: StoredSession, observation: LifecycleObservation): void {
+  forgetTurnApprovals(session, observation.turn);
+  retireClaudeCard(session, observation);
 }
 
 function mergeMetadata(session: StoredSession, observation: LifecycleObservation): {changed: boolean; ambiguous: boolean} {
@@ -190,6 +225,16 @@ function boundWatermarks(session: StoredSession): void {
   }
 }
 
+/** The producer's own instant of an observation: the earlier of when it observed the event and when the event occurred. */
+export const producedAt = (observation: LifecycleObservation): number => Math.min(observation.observedAtMs, observation.occurredAtMs ?? observation.observedAtMs);
+
+/** The native adapters report child work with a parent selector but no turn of the child's own. */
+export function subagentWork(observation: LifecycleObservation): boolean {
+  const {identity, event, turn, ordering, parent} = observation;
+  return identity.provider !== 'bunny' && parent.status === 'known' && turn.status === 'unknown' && ordering.status === 'unknown' &&
+    (event.kind === 'session-started' || event.kind === 'turn-ended' && !('result' in event));
+}
+
 /** A new session for an observation: unknown activity, and the observation's identity, turn, parent and ordering. */
 function created(observation: LifecycleObservation, now: number, generation: number): StoredSession {
   return {
@@ -211,7 +256,10 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   const collisionKey = sha256(JSON.stringify(['collision', key, content]));
   if (previous?.seen.some(entry => entry.key === collisionKey) === true) return {outcome: 'duplicate', fresh: false};
   const seen = previous?.seen.find(entry => entry.key === key);
-  if (seen !== undefined && previous !== undefined) {
+  // The store already rejects retries by source and message ID. Two card openings can have identical
+  // evidence in the same millisecond, even when one arrives after the first answer.
+  const cardOpening = observation.event.kind === 'question-continuing' && 'dialog' in observation.event;
+  if (seen !== undefined && previous !== undefined && !cardOpening) {
     if (seen.content === content) return {outcome: 'duplicate', fresh: false};
     const session = structuredClone(previous);
     unavailable(session, 'ordering', 'ambiguous');
@@ -231,6 +279,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     if (codexResolution) session.ordering = {status: 'unknown'};
   }
   const remember = (): void => {
+    if (seen !== undefined) return;
     session.seen.push({key, content});
     session.seen = session.seen.slice(-SESSION_LIMITS.seen);
   };
@@ -246,9 +295,53 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   const lifecycle = eventDimension !== 'read';
   const order = observation.ordering;
   const turn = observation.turn;
+  if (subagentWork(observation)) {
+    const stopped = event.kind === 'turn-ended';
+    const at = producedAt(observation);
+    const prior = session.childWorkAtMs;
+    const metadata = mergeMetadata(session, observation);
+    if (metadata.ambiguous) {
+      remember();
+      return {session, outcome: 'ambiguous', fresh: false};
+    }
+    // Never replace qualified turn or sequence evidence with an unordered child signal.
+    if (session.turn.status === 'known' || session.ordering.status === 'known' ||
+        session.watermarks.some(item => item.dimension === 'activity')) return {outcome: 'stale', fresh: false};
+    if (prior !== undefined) {
+      if (at < prior || at === prior && !stopped) return {outcome: 'stale', fresh: false};
+      if (stopped && previous?.activity === 'idle') {
+        if (at === prior) return {outcome: 'duplicate', fresh: false};
+        // A stop can overtake a resumed start. Advance only the private child time, leaving the public
+        // record, its revision and its expiry unchanged. The store writes this in the same transaction.
+        remember();
+        return {session: {...previous, childWorkAtMs: at, seen: session.seen}, outcome: 'applied', fresh: false};
+      }
+    }
+    session.childWorkAtMs = at;
+    session.activity = stopped ? 'idle' : 'active';
+    session.unavailable = session.unavailable.filter(item => !(item.dimension === 'activity' && item.reason === 'ambiguous'));
+    unavailable(session, 'turn', 'missing');
+    unavailable(session, 'ordering', 'missing');
+    session.lastEvidenceAtMs = now;
+    session.observedAtMs = observation.observedAtMs;
+    remember();
+    return {session, outcome: 'applied', fresh: true};
+  }
   const retired = turn.status === 'known' && session.retiredTurns.includes(turn.id);
   if (retired && eventDimension === 'activity') return {outcome: 'stale', fresh: false};
+  // Claude may run the denial hook before an earlier request or start arrives. Only a root prompt can close.
+  const claudePrompt = session.identity.provider === 'claude' && order.status === 'unknown' && turn.status === 'known' &&
+    observation.parent.status !== 'known' && session.parent.status !== 'known';
+  // A blocked Stop can lead to a new permission or question on the same prompt. Only a denial closes it.
+  if (claudePrompt && isClosedClaudePrompt(session, turn) &&
+    ('dialog' in event || event.kind === 'attention-approval' && event.attention.status === 'unknown')) {
+    return {outcome: 'stale', fresh: false};
+  }
+  // A delayed start cannot replace live work. A repeated Stop cannot clear a continued wait or create another notice.
+  if (claudePrompt && (event.kind === 'turn-started' || event.kind === 'turn-ended') &&
+    session.claudePromptEnds?.some(end => end.id === turn.id) === true) return {outcome: 'stale', fresh: false};
   const completed = turn.status === 'known' && session.notices.some(notice => sameTurn(notice.turn, turn));
+  if ('dialog' in event && retired) return {outcome: 'stale', fresh: false};
   if (order.status === 'unknown' && eventDimension === 'activity') {
     if (completed && event.kind === 'turn-ended') return sameTurn(session.turn, turn) ? repeatedActivity() : {outcome: 'duplicate', fresh: false};
     if (completed && (event.kind === 'turn-started' || event.kind === 'activity-observed')) {
@@ -261,6 +354,9 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
   if (order.status === 'known' && watermark !== undefined && order.sequence <= watermark.sequence) return {outcome: 'stale', fresh: false};
   const floor = order.status === 'known' && watermark === undefined ? session.watermarks.find(item => item.dimension === WATERMARK_FLOOR && item.epoch === order.epoch) : undefined;
   if (order.status === 'known' && floor !== undefined && order.sequence <= floor.sequence) return {outcome: 'stale', fresh: false};
+  const claudeEnd = claudePrompt && (event.kind === 'turn-ended' || event.kind === 'turn-interrupted');
+  const newlyClosed = claudePrompt && event.kind === 'turn-interrupted' && !isClosedClaudePrompt(session, turn);
+  if (newlyClosed) rememberClaudeEnd(session, turn.id, 'denial');
   const orderedActivity = eventDimension === 'activity' && watermark !== undefined;
   const bestEffort = order.status === 'unknown' && !session.watermarks.some(item => item.dimension === 'activity') && session.ordering.status === 'unknown';
   const selectedStart = bestEffort && event.kind === 'turn-started' && turn.status === 'known';
@@ -273,12 +369,18 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
     const prior = previous.ordering;
     const comparable = order.status === 'known' && prior.status === 'known' && order.epoch === prior.epoch;
     if (comparable && prior.status === 'known' && order.sequence <= prior.sequence) return {outcome: 'stale', fresh: false};
-    // An unordered interrupt proves nothing about the selected turn. It can still clear its own prompt.
-    if (event.kind === 'turn-interrupted' && order.status === 'unknown') {
-      forgetTurnApprovals(session, turn);
-      if (session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
+    // Another prompt's Stop cannot displace live work. After a finished turn a lost start still leaves both notices.
+    const live = session.activity === 'active' || session.attention.some(item => sameTurn(item.turn, session.turn));
+    if (claudeEnd && live || event.kind === 'turn-interrupted' && order.status === 'unknown') {
+      // An unseen Stop at the notice limit is still refused (#2021). No private guard commits on refusal.
+      if (event.kind === 'turn-ended') {
+        if (session.notices.length >= SESSION_LIMITS.notices) return {outcome: 'ambiguous', fresh: false, capacity: true};
+        rememberClaudeEnd(session, turn.id, 'unselected-stop');
+      }
+      forgetTurnDialogs(session, observation);
+      if (event.kind !== 'turn-ended' && !newlyClosed && session.attention.length === previous.attention.length) return {outcome: 'stale', fresh: false};
       remember();
-      return {session, outcome: 'applied', fresh: false};
+      return {session, outcome: 'applied', fresh: false, ...(claudeEnd ? {attentionOnly: true} : {})};
     }
     if (comparable) {
       // An ordered, newer start is as good evidence of the new turn as a best-effort one (Hub #505). No producer sent
@@ -337,7 +439,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       break;
     case 'turn-ended': {
       session.activity = 'idle';
-      forgetTurnApprovals(session, turn);
+      forgetTurnDialogs(session, observation);
       const material = turn.status === 'known' ? [identityKey(observation.identity), turn.id, 'turn-ended'] : [identityKey(observation.identity), key];
       const noticeId = sha256(JSON.stringify(material));
       const result = 'result' in event ? event.result : undefined;
@@ -363,21 +465,40 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       session.activity = 'interrupted';
       // Activity and approvals have separate watermarks. An interrupt can advance activity but predate the prompt.
       if (order.status === 'unknown' || !session.watermarks.some(item => item.dimension === 'attention:attention-approval' &&
-        item.epoch === order.epoch && item.sequence >= order.sequence)) forgetTurnApprovals(session, turn);
+        item.epoch === order.epoch && item.sequence >= order.sequence)) forgetTurnDialogs(session, observation);
       break;
     case 'question-continuing':
     case 'attention-input':
     case 'attention-approval': {
       const attention = event.attention;
       const kind = event.kind === 'question-continuing' ? 'question' : event.kind === 'attention-input' ? 'input' : 'approval';
-      if (!session.attention.some(item => item.kind === kind && sameId(item.id, attention) && sameId(item.turn, turn))) {
-        session.attention.push({id: structuredClone(attention), kind, turn: structuredClone(turn)});
+      const held = session.attention.find(item => item.kind === kind && sameId(item.id, attention) && sameId(item.turn, turn));
+      if (held === undefined) {
+        const item: HeldAttention = {id: structuredClone(attention), kind, turn: structuredClone(turn)};
+        if ('dialog' in event) {
+          // Distinct openings can arrive after the answer to a concurrent card, even with different metadata.
+          const through = retiredCardThrough(session, turn);
+          item.questionDialog = {observedAtMs: observation.observedAtMs};
+          if (seen !== undefined || through !== undefined && observation.observedAtMs <= through) item.questionDialog.overlap = true;
+        }
+        session.attention.push(item);
+      } else if (held.questionDialog !== undefined) {
+        // One unknown-ID marker can cover multiple cards or a generic question. Preserve the broader wait.
+        if ('dialog' in event) {
+          held.questionDialog.overlap = true;
+          held.questionDialog.observedAtMs = Math.max(held.questionDialog.observedAtMs, observation.observedAtMs);
+        } else delete held.questionDialog;
       }
       if (attention.status === 'unknown') unavailable(session, 'attention', 'ambiguous');
       break;
     }
     case 'attention-resolved': {
       const attention = event.attention;
+      if ('dialog' in event) {
+        // The tool use identifies the completion, never an approval or another request with the same ID.
+        retireClaudeCard(session, observation);
+        break;
+      }
       if (attention.status === 'known' && turn.status === 'known') {
         const matches = (item: Attention): boolean => sameId(item.id, attention) && sameTurn(item.turn, turn);
         // The resolution carries no kind. A reused ID cannot tell us which request was answered.
@@ -406,7 +527,7 @@ export function reduceSession(previous: StoredSession | undefined, observation: 
       // The transition retires a session on a runtime end and takes metadata as a title; neither reaches here.
       break;
   }
-  forgetRetiredApprovals(session);
+  session.attention = session.attention.filter(item => !(terminalDialog(item) && item.turn.status === 'known' && session.retiredTurns.includes(item.turn.id)));
   retireSuperseded(session);
   boundWatermarks(session);
   if (eventDimension === 'activity' && !rootStart) {

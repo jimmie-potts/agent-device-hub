@@ -381,6 +381,8 @@ it('a full disk refuses an action with unavailable and storage-full before anyth
   const refused = await t.dispatch('req-full');
   assert.equal('error' in refused && refused.error.code, 'unavailable');
   assert.equal('error' in refused && refused.error.detail, 'storage-full');
+  assert.deepEqual(t.logs.filter(record => record.attributes['bunny.operation'] === 'storage' && record.severity_text !== 'DEBUG')
+    .map(record => [record.event_name, record.attributes['bunny.code']]), [['operation.failed', 'capacity']]);
   assert.equal(t.operation('req-full'), undefined, 'nothing was recorded');
   assert.equal(t.operation('req-before')?.status, 'completed', 'a failed write leaves committed operations readable');
   assert.deepEqual(t.history('req-full'), [], 'neither the operation nor its history row: they commit together or not at all');

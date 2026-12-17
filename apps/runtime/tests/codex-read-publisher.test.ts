@@ -3,15 +3,17 @@ import {randomBytes} from 'node:crypto';
 import {chmod, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {TestContext} from 'node:test';
-import type {Identity, Session30Record} from '@jimmie-potts/event-contracts/v2/families';
+import type {Identity, LifecycleEvent, Session30Record} from '@jimmie-potts/event-contracts/v2/families';
 import {readSession} from '@jimmie-potts/event-contracts/v2/session';
 import {loadSessionCases} from '@jimmie-potts/event-contracts/v2/session-cases';
 import {prepareMessage, publishOnce} from '@jimmie-potts/sdk';
 import {createCoreModule} from '../src/core/core.js';
 import {producerSource} from '../src/hook/producer.js';
+import {CodexAttentionPublisher, type Coverage} from '../src/read-receipts/codex-attention-publisher.js';
+import {CodexReadObserver} from '../src/read-receipts/codex-observer.js';
 import {openCodexReadPublisher} from '../src/read-receipts/codex-publisher.js';
 import {CODEX_RECEIPT_FEED, codexReceiptSource} from '../src/read-receipts/qualification.js';
-import {observation, turnEnded, turnStarted} from './fixtures/agents.js';
+import {observation, turnEnded, turnStarted, unknownApproval} from './fixtures/agents.js';
 import {asSession20, current, rebuilt, servedSessions} from './fixtures/session-owner.js';
 import {edgeConfig, flush, it, run, waitFor} from './support.js';
 
@@ -32,17 +34,20 @@ async function setup(context: TestContext, scopes: ('read' | 'ingest')[] = ['rea
     assert.equal(response.status, 200);
     return (await response.json() as {records: Session30Record[]}).records;
   };
+  const local = join(files.dir, 'local-producer.json');
+  await writeFile(local, JSON.stringify({...config, source: FEED, token: hookToken}), {mode: 0o600});
+  const publish = async (event: LifecycleEvent, turn: string, identity = IDENTITY) => {
+    const before = logs.filter(row => row.event_name === 'message.received').length;
+    const {key, draft} = observation(event, Date.now(), {identity, turn});
+    const result = await publishOnce({url: runtime.url, source: hookSource, token: hookToken, timeoutMs: 1000}, key, prepareMessage(hookSource, draft));
+    assert.equal(result.status, 'published');
+    await waitFor(() => logs.filter(row => row.event_name === 'message.received').length > before);
+  };
   const emit = async (turn: string, identity = IDENTITY) => {
-    for (const event of [turnStarted, turnEnded]) {
-      const before = logs.filter(row => row.event_name === 'message.received').length;
-      const {key, draft} = observation(event, Date.now(), {identity, turn});
-      const result = await publishOnce({url: runtime.url, source: hookSource, token: hookToken, timeoutMs: 1000}, key, prepareMessage(hookSource, draft));
-      assert.equal(result.status, 'published');
-      await waitFor(() => logs.filter(row => row.event_name === 'message.received').length > before);
-    }
+    for (const event of [turnStarted, turnEnded]) await publish(event, turn, identity);
   };
   await emit('turn-a');
-  return {runtime, path, config, source, records, emit};
+  return {runtime, path, config, source, records, emit, local, publish, logs};
 }
 
 it('the synced Codex publisher binds exact existing targets and commits through authenticated intake', async context => {
@@ -158,4 +163,71 @@ it('the Codex publisher binds no target while the session\'s work still runs, th
   await flush();
   assert.deepEqual(world.received, [], 'no receipt reaches the core');
   assert.equal(gaps, 0);
+});
+
+it('the observer uses the shared lifecycle intake and keeps overlapping inputs and hook waits across answers', async context => {
+  const {world, coverage, send, snapshot, threadId, turnId} = await startObservedTurn(context);
+  await world.publish(unknownApproval, turnId);
+  await waitFor(async () => (await snapshot())?.length === 1);
+  for (const [id, method] of ['item/commandExecution/requestApproval', 'item/permissions/requestApproval',
+    'item/tool/requestUserInput', 'mcpServer/elicitation/request'].entries()) {
+    send('server', {id, method, params: {threadId, turnId, isBlocking: true, command: 'PRIVATE_CANARY'}});
+  }
+  await waitFor(async () => (await snapshot())?.length === 5);
+  const before = await snapshot();
+  assert.deepEqual(before?.map(item => item.kind), ['approval', 'approval', 'approval', 'input', 'input']);
+  assert.equal(before?.[0]?.id.status, 'unknown');
+  const answer = (requestId: number) => {send('server', {method: 'serverRequest/resolved', params: {threadId, requestId}});};
+  answer(1); answer(1);
+  await waitFor(async () => (await snapshot())?.length === 4);
+  assert.deepEqual(await snapshot(), before?.filter((_, index) => index !== 2));
+  answer(0); answer(3);
+  await waitFor(async () => (await snapshot())?.length === 2);
+  assert.deepEqual((await snapshot())?.map(item => item.kind), ['approval', 'input']);
+  answer(2);
+  await waitFor(async () => (await snapshot())?.length === 1);
+  assert.deepEqual(await snapshot(), before?.slice(0, 1));
+  assert.equal(coverage.filter(state => state === 'published').length, 8);
+  assert.equal(coverage.includes('degraded'), false);
+  assert.equal(JSON.stringify(world.logs).includes('PRIVATE_CANARY'), false);
+});
+
+async function startObservedTurn(context: TestContext) {
+  const world = await setup(context);
+  const coverage: Coverage[] = [];
+  const publisher = new CodexAttentionPublisher(world.local, state => {coverage.push(state);});
+  context.after(() => {publisher.close();});
+  await publisher.enrollment;
+  const observer = new CodexReadObserver({bind: () => undefined, accept: () => {},
+    onReady: () => {publisher.initialized();}, onAttention: fact => {publisher.accept(fact);}, onGap: () => {publisher.gap();}});
+  const send = (side: 'client' | 'server', frame: object) => {observer.observe(side, Buffer.from(JSON.stringify(frame) + '\n'));};
+  send('client', {id: 0, method: 'initialize', params: {clientInfo: {name: 'Codex Desktop'}}});
+  send('server', {id: 0, result: {userAgent: 'test'}});
+  await waitFor(() => coverage.includes('observing'));
+  const threadId = IDENTITY.sessionId, turnId = 'turn-b';
+  const snapshot = async () => (await world.records())[0]?.attention.items;
+  await world.publish(turnStarted, turnId);
+  return {world, coverage, send, snapshot, threadId, turnId};
+}
+
+it('after the only approval ends a blocking question still requires input until its own resolution', async context => {
+  const {send, snapshot, threadId, turnId} = await startObservedTurn(context);
+  send('server', {id: 1, method: 'item/tool/requestUserInput', params: {threadId, turnId, isBlocking: true}});
+  send('server', {id: 2, method: 'item/commandExecution/requestApproval', params: {threadId, turnId}});
+  await waitFor(async () => (await snapshot())?.length === 2);
+  send('server', {method: 'serverRequest/resolved', params: {threadId, requestId: 2}});
+  await waitFor(async () => (await snapshot())?.length === 1);
+  assert.equal((await snapshot())?.[0]?.kind, 'input');
+  send('server', {method: 'serverRequest/resolved', params: {threadId, requestId: 1}});
+  await waitFor(async () => (await snapshot())?.length === 0);
+});
+
+it('the separate read credential never enables lifecycle reporting', async context => {
+  const world = await setup(context), states: Coverage[] = [];
+  const publisher = new CodexAttentionPublisher(world.path, state => {states.push(state);});
+  context.after(() => {publisher.close();});
+  await publisher.enrollment;
+  publisher.initialized();
+  await waitFor(() => states.length > 0);
+  assert.deepEqual(states, ['degraded']);
 });

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bunny.invalid/events/lifecycle/2.5",
+  "description": "Claude Code question dialog hooks only. The card has no request ID. A root completion names its tool use and turn. Other hooks keep their existing versions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["identity", "turn", "parent", "event", "observedAtMs", "ordering"],
+  "properties": {
+    "identity": {"$ref": "https://bunny.invalid/events/session/2.0#/$defs/identity"},
+    "turn": {"$ref": "https://bunny.invalid/events/session/2.0#/$defs/knownId"},
+    "parent": {"$ref": "https://bunny.invalid/events/session/2.0#/$defs/parent"},
+    "event": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "dialog", "attention"],
+      "properties": {
+        "dialog": {"const": "question"},
+        "kind": {"enum": ["question-continuing", "attention-resolved"]},
+        "attention": {"$ref": "https://bunny.invalid/events/session/2.0#/$defs/knownId"}
+      }
+    },
+    "observedAtMs": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/instantMs"},
+    "ordering": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/unknown"},
+    "title": {"$ref": "https://bunny.invalid/events/session/2.0#/$defs/title"},
+    "project": {"$ref": "https://bunny.invalid/events/session/2.0#/$defs/project"},
+    "hostSessionId": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/id"}
+  },
+  "allOf": [
+    {"properties": {"identity": {"type": "object", "properties": {"provider": {"const": "claude"}}}}},
+    {"if": {"properties": {"parent": {"type": "object", "properties": {"status": {"const": "known"}}}}},
+      "then": {"properties": {
+        "turn": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/unknown"},
+        "hostSessionId": false, "title": false, "project": false
+      }}},
+    {"if": {"properties": {"event": {"type": "object", "properties": {"kind": {"const": "question-continuing"}}}}},
+      "then": {"properties": {"event": {"type": "object", "properties": {
+        "attention": {"$ref": "https://bunny.invalid/events/blocks/2.0#/$defs/unknown"}
+      }}}},
+      "else": {"properties": {
+        "turn": {"type": "object", "properties": {"status": {"const": "known"}}},
+        "event": {"type": "object", "properties": {"attention": {"type": "object", "properties": {"status": {"const": "known"}}}}}
+      }}}
+  ]
+}
