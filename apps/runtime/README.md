@@ -957,6 +957,10 @@ documents the worker's evidence and physical limits.
 
 ## Agent hooks
 
+For the Mac CLI, [observe one terminal launch](../../docs/mac-codex-hook-qualification.md#observe-one-terminal-launch)
+to match routed approvals with server resolutions. Other launches retain the
+ordinary local hook.
+
 Qualified explicit read actions use the separate
 [Claude terminal plugin and Codex Desktop observer](READ-RECEIPTS.md). Ordinary
 lifecycle hooks do not infer readership. The core publishes a committed

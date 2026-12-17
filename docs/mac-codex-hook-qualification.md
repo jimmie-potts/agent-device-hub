@@ -64,6 +64,47 @@ earlier waits without matching evidence. To return to hook-only approvals,
 quit normally, verify the old observer has ended and relaunch with the two
 original arguments. Keep the previous release until its processes have exited.
 
+## Observe one terminal launch
+
+Use Node 24, the absolute path to the official Mac CLI and the **same absolute
+producer path** as the local Codex hook. Keep the command local to the selected
+launch. It needs no shell alias, profile edit, separate service or new token.
+
+```sh
+node /reviewed/release/apps/runtime/bin/codex-with-cli.mjs /opt/homebrew/bin/codex /private/codex-local/producer.json
+```
+
+| Launch | Coverage |
+| --- | --- |
+| Terminal on both stdin and stdout, Codex 0.163.0, no arguments or only `--no-alt-screen` | The launcher starts a private server from the same executable and connects the official terminal through its [Unix transport](https://developers.openai.com/codex/app-server). The observer checks the terminal's initialization, the matching successful server reply and support for resolution notifications. |
+| `exec`, `exec --ephemeral`, a prompt argument, other options, redirected input or output, or a different version | The launcher passes the original arguments and streams to Codex. Ordinary hooks remain available. |
+| Direct `codex`, including a nested CLI | Native behavior and existing hooks. The observer attaches to no running client. |
+
+The selected terminal uses the same request matching, publication and hook
+handoff as [Desktop](#observed-desktop-approvals). Only the selected server
+inherits the handoff. The terminal retains its own input, output and permission
+controls. This launcher produces no read receipts.
+
+If the server cannot start within three seconds or its socket is unsafe, the
+launcher falls back before starting the UI. Once the UI starts, the launcher
+never retries the session. An incompatible handshake, late enrollment, invalid
+frame, message over 8 MiB or lost connection returns new approvals to hooks.
+A reconnected terminal cannot clear a wait from the earlier connection.
+Quit and use the command again for fresh coverage, or run `codex` directly to
+keep hook-only reporting. Normal exit stops the private server and removes
+the relay directory. Codex owns its physical socket. A forced stop can leave
+stale files in its shared socket directory. Preserve other sessions' files.
+
+In the [disposable CLI exercise](https://github.com/jimmie-potts/agent-device-hub/issues/2296#issuecomment-7789144806),
+the SDK receiver saw two simultaneous identified approvals, two matching
+resolutions after cancellation and no anonymous duplicate. Disconnecting
+the relay with both approvals pending produced no resolution. A fresh launch
+reported two new approvals and their matching resolutions. The terminal
+exited with status 0 and restored the test shell’s terminal settings. Both
+execution modes emitted start, turn and end hooks. Neither emitted an approval
+in that exercise. This leaves the [historical MCP case](https://github.com/jimmie-potts/agent-device-hub/issues/1261)
+and installed-client acceptance separate.
+
 ## Input and publication
 
 Run the source wrapper with Node 24 and one private producer file:
