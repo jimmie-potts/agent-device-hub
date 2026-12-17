@@ -28,6 +28,7 @@ import {occurrenceSchemaOf, sessionSchemaOf} from '@jimmie-potts/event-contracts
 import {
   fullDisk, Outbox, recordLog, SdkError, type AddMessage, type Clock, type Draft, type LogFields, type Logger, type OutboxOptions, type Sdk, type SpanRecorder,
 } from '@jimmie-potts/sdk';
+import {StoreWrites, databaseError, type WriteHealth} from './write-health.js';
 import {errorFields} from '../log.js';
 import {LEASE_WAIT_MS, takeLock, type Lock} from './lock.js';
 import {HistoryPreparationRequired} from './history-indexes.js';
@@ -87,6 +88,8 @@ export type Deriver = (change: CoreChange, tx: CoreTransaction) => void;
 export type Completion = (change: CoreChange, tx: CoreTransaction) => void;
 
 export type StoreOptions = {
+  /** Called once when durable writes begin failing, independently of publication. */
+  onWriteFailure?: () => void;
   /** Internal early-runtime ownership; only the bound core can consume it, once. */
   ownership?: CoreOwnership;
   /** Hosted stores know the private path before opening. Standalone test
@@ -136,12 +139,10 @@ export type StoreOptions = {
 /** When a save of session rows is slow: past `saveMs` of work. */
 export type SaveCost = {readonly saveMs: number};
 
-/** Why the last commit failed: the disk was full, or something else. */
-export type StoreFailure = 'full' | 'failed';
-
 /** What a session change did: taken with its outcome at the core's revision, or refused, changing nothing. */
 export type SessionOutcome = {ok: true; revision: number; outcome: 'applied' | 'duplicate' | 'stale' | 'ambiguous'} |
-  {ok: false; code: NonNullable<TransitionResult['refusal']> | 'invalid-request' | 'storage-failed'};
+  {ok: false; code: NonNullable<TransitionResult['refusal']> | 'invalid-request'} |
+  {ok: false; code: 'storage-failed'; full?: true};
 
 /** What one commit writes and publishes, and what it installs in memory once it has committed. */
 type Plan = {
@@ -216,7 +217,7 @@ export class CoreStore {
   #floorMs = 0;
   /** The instant every message of the transaction under way is stamped with. */
   #frozen: number | undefined;
-  #failure: StoreFailure | undefined;
+  readonly #writes: StoreWrites;
   /** Publications still going out, so a stop can let them finish. */
   readonly #sending = new Set<Promise<unknown>>();
   readonly #timer: () => number;
@@ -226,6 +227,7 @@ export class CoreStore {
 
   constructor(options: StoreOptions) {
     this.#options = options;
+    this.#writes = new StoreWrites(options.clock, options.log, options.onWriteFailure);
     this.#consumers = options.consumers ?? DEFAULT_CONSUMERS;
     this.#timer = options.timer ?? (() => performance.now());
     this.#historyAlarm = options.log === undefined ? undefined : new HistoryAlarm(options.log, options.historyDevices ?? []);
@@ -266,12 +268,7 @@ export class CoreStore {
     return compareDelivery(row === undefined ? undefined : JSON.parse(row.message) as Message<unknown>, message);
   }
 
-  /** Why the last commit failed, once; undefined when none has since this was last asked. */
-  takeFailure(): StoreFailure | undefined {
-    const failure = this.#failure;
-    this.#failure = undefined;
-    return failure;
-  }
+  get writeHealth(): WriteHealth {return this.#writes.health;}
 
   /**
    * Opens the store, once: borrows the runtime's ownership of the lease, or takes the lease, waiting for another holder
@@ -283,7 +280,6 @@ export class CoreStore {
    */
   async open(signal: AbortSignal = AbortSignal.timeout(LEASE_WAIT_MS)): Promise<void> {
     if (this.#opened !== undefined) return;
-    this.#failure = undefined;
     try {
       const hosted = this.#options.hostSignal && hostedCoreLocation(this.#options.hostSignal);
       const location = hosted ?? this.#db.location();
@@ -300,7 +296,7 @@ export class CoreStore {
     } catch (error) {
       // A store that cannot create its tables or run its reset on a full disk, as at a first start, is full, not broken (Hub #972).
       if (error instanceof HistoryPreparationRequired) throw error;
-      if (fullDisk(error)) this.#failure = 'full';
+      if (fullDisk(error)) this.#writes.failed(error);
       throw new Error('storage-unavailable', {cause: error});
     }
   }
@@ -320,8 +316,8 @@ export class CoreStore {
   async refresh(): Promise<boolean> {
     if (this.#opened === undefined) return false;
     const before = this.#revision;
-    if (!await this.#start()) throw new Error('the core store refused the start transaction');
-    if (await this.#due() === 'failed') throw new Error('the core store refused a due transition');
+    if (await this.#start() !== undefined) throw new Error('the core store refused the start transaction');
+    if (await this.#due() !== undefined) throw new Error('the core store refused a due transition');
     const atMs = this.#options.clock.now();
     const plan = this.#plan(undefined, atMs, undefined);
     if (plan.revision !== undefined) await this.#commit(plan, atMs, () => {});
@@ -331,32 +327,30 @@ export class CoreStore {
   /**
    * The start transaction (design decision 4), once after each open and before any other session change: every stored
    * session whose work runs becomes unconfirmed, and the changed records are published, with no occurrence and no cause.
-   * False while it cannot commit, as on a full disk, so the change that asked for it is refused with nothing changed.
+   * Carry a refusal back to this request, even if another transaction commits before the caller resumes.
    */
-  async #start(): Promise<boolean> {
-    if (!this.#starting) return true;
+  async #start(): Promise<Extract<SessionOutcome, {ok: false}> | undefined> {
+    if (!this.#starting) return;
     const outcome = await this.#change({kind: 'start'}, undefined);
-    if (outcome.ok) this.#starting = false;
-    return outcome.ok;
+    if (!outcome.ok) return outcome;
+    this.#starting = false;
+    return undefined;
   }
 
-  /**
-   * Commits what has fallen due, as the core does before every observation: expiry, in its own transaction (the aging
-   * table of design decision 4, which has no work deadline since Hub #1947).
-   */
-  async #due(): Promise<'published' | 'nothing' | 'failed'> {
-    const before = this.#revision;
+  /** Expire due sessions before admission so the caller sees the freed slots and current records. */
+  async #due(): Promise<Extract<SessionOutcome, {ok: false}> | undefined> {
     const expiry = expiryOf(this.#sessions.values(), this.#guards);
-    if (expiry !== undefined && expiry <= this.#nowMs() && !(await this.#change({kind: 'expiry'}, undefined)).ok) return 'failed';
-    return this.#revision > before ? 'published' : 'nothing';
+    if (expiry === undefined || expiry > this.#nowMs()) return;
+    const outcome = await this.#change({kind: 'expiry'}, undefined);
+    return outcome.ok ? undefined : outcome;
   }
 
   /** Takes one lifecycle observation through the session logic, after expiring what is due. */
   async observe(message: Message<LifecycleObservation>): Promise<SessionOutcome> {
     const observation = message.data;
     if (Buffer.byteLength(JSON.stringify(observation)) > SESSION_LIMITS.observationBytes) return {ok: false, code: 'invalid-request'};
-    // Commit what is due before admission, so a freed slot or a fresh record replaces the expired one.
-    if (await this.#due() === 'failed') return {ok: false, code: 'storage-failed'};
+    const refusal = await this.#due();
+    if (refusal !== undefined) return refusal;
     return this.#change({kind: 'observation', observation}, {message, observation});
   }
 
@@ -392,7 +386,7 @@ export class CoreStore {
    * again inside the receipt's own transaction, where a change between the two rolls the receipt back.
    */
   async readReceipt(message: Message<ReadReceiptObservation>, qualification: ReadReceiptQualification): Promise<boolean> {
-    if (!await this.#start()) throw new Error('the core store refused the start transaction');
+    if (await this.#start() !== undefined) throw new Error('the core store refused the start transaction');
     const before = this.#records.get(message.subject), observation = message.data, atMs = this.#options.clock.now();
     // The stored session's own evidence time, which progress may have advanced since the record was published.
     const evidenceAtMs = this.#sessions.get(message.subject)?.lastEvidenceAtMs ?? 0;
@@ -427,7 +421,10 @@ export class CoreStore {
    * commits nothing. A commit that fails changes nothing, here or in memory, and is reported as `storage-failed`.
    */
   async #change(input: SessionInput, cause: Cause | undefined, completing?: Completion, extra: (tx: CoreTransaction) => void = () => {}): Promise<SessionOutcome> {
-    if (input.kind !== 'start' && !await this.#start()) return {ok: false, code: 'storage-failed'};
+    if (input.kind !== 'start') {
+      const refusal = await this.#start();
+      if (refusal !== undefined) return refusal;
+    }
     const began = this.#timer();
     const atMs = this.#options.clock.now();
     const nowMs = Math.max(atMs, this.#floorMs);
@@ -448,8 +445,8 @@ export class CoreStore {
     try {
       const committedAt = await this.#commit(plan, atMs, extra);
       this.#saved(committedAt - began);
-    } catch {
-      return {ok: false, code: 'storage-failed'};
+    } catch (error) {
+      return {ok: false, code: 'storage-failed', ...(fullDisk(error) ? {full: true} : {})};
     }
     return {ok: true, revision: this.#revision, outcome: result.outcome === 'ambiguous' ? 'ambiguous' : 'applied'};
   }
@@ -676,8 +673,6 @@ export class CoreStore {
     const historyChanges: WrittenChange[] | undefined = this.#historyAlarm === undefined ? undefined : [];
     let revision = plan.revision;
     const commits = this.#commits + 1;
-    // A failure names only the commit it came from.
-    this.#failure = undefined;
     const added: Message[] = [];
     let addTo: AddMessage = () => { throw new Error('add a message only inside the transaction'); };
     let adds = 0;
@@ -702,8 +697,12 @@ export class CoreStore {
     };
     this.#frozen = atMs;
     let sent: Promise<void>;
+    // The outbox runs the work synchronously. A caller may throw to roll back a guard or validation
+    // failure. A failed BEGIN, COMMIT or ROLLBACK, or a database error during work, is a store fault.
+    let inWork = false;
     try {
       sent = outbox.transaction(add => {
+        inWork = true;
         addTo = add;
         extra(tx);
         for (const {key, draft} of plan.messages) {
@@ -729,6 +728,7 @@ export class CoreStore {
           for (const derive of this.#options.derivers ?? []) derive(change, tx);
         }
         history.write(entries, atMs, revision ?? this.#revision, historyChanges, required);
+        inWork = false;
         if (Number(statements.writeRevision.run(revision ?? this.#revision, commits).changes) !== 1) {
           throw new Error('the core commit revision was not stored');
         }
@@ -742,9 +742,10 @@ export class CoreStore {
     // A database that closed under the store, as a crash closes it, committed nothing; the outbox's refusal is taken
     // here, so it is never left unhandled.
     if (!this.#db.isOpen) {
+      const error = new Error('the core store\'s database is closed');
       await sent.catch(() => {});
-      this.#failure = 'failed';
-      throw new Error('the core store\'s database is closed');
+      this.#writes.failed(error);
+      throw error;
     }
     // The outbox commits before it returns, or returns a rejection with the transaction rolled back, and it resolves
     // only once the publication ends. The commit counter tells the two apart at once, so the publication is not awaited.
@@ -763,11 +764,16 @@ export class CoreStore {
       try {
         await sent;
       } catch (error) {
-        this.#failure = fullDisk(error) ? 'full' : 'failed';
+        if (!inWork || open || databaseError(error)) this.#writes.failed(error);
         throw error;
       }
-      throw new Error('the core store did not commit');
+      const error = new Error('the core store did not commit');
+      this.#writes.failed(error);
+      throw error;
     }
+    // The refusal above is delivered by an already rejected promise. Queue successes in the same
+    // order, so a second transaction in this turn cannot report recovery ahead of the failure.
+    queueMicrotask(() => this.#writes.committed());
     this.#commits = commits;
     if (revision !== undefined) this.#revision = revision;
     for (const record of plan.records) {

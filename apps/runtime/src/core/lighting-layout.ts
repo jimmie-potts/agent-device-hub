@@ -2,7 +2,8 @@
 import type {DatabaseSync, StatementSync} from 'node:sqlite';
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import {coreValidator, type LightingLayout, type LightingLayoutRecord, type LightingLayoutSetRequest} from '@jimmie-potts/event-contracts/v2/families';
-import {fullDisk, type Command, type Reply, type StateDraft, Outcome} from '@jimmie-potts/sdk';
+import {type Command, type Reply, type StateDraft, Outcome} from '@jimmie-potts/sdk';
+import {writeCode} from './write-health.js';
 import type {CoreHandle, CorePart} from './core.js';
 import type {CoreTransaction} from './store.js';
 import type {CompletedOutcome} from './tracker.js';
@@ -68,7 +69,7 @@ export class LightingLayoutPart implements CorePart {
       if ('error' in result) return result;
       committed?.();return {status: 'accepted'};
     } catch (error) {
-      return errorBody(fullDisk(error) ? 'capacity' : 'internal', {detail: 'the lighting layout could not be saved; no device command was sent'});
+      return errorBody(writeCode(error), {detail: 'the lighting layout could not be saved; no device command was sent'});
     } finally {this.#admission.end(command);}
   }
 }

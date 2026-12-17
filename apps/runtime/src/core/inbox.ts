@@ -3,7 +3,8 @@ import {randomUUID} from 'node:crypto';
 import type {DatabaseSync, StatementSync} from 'node:sqlite';
 import {errorBody, type ErrorBody, type Message} from '@jimmie-potts/event-contracts/v2';
 import {operationEntityId, coreValidator, type InboxItem} from '@jimmie-potts/event-contracts/v2/families';
-import {fullDisk, type Reply, type StateDraft, Outcome} from '@jimmie-potts/sdk';
+import {type Reply, type StateDraft, Outcome} from '@jimmie-potts/sdk';
+import {writeCode} from './write-health.js';
 import type {CoreHandle} from './core.js';
 import {REMOVAL_SCHEMA} from './schemas.js';
 import type {Operation} from './operations.js';
@@ -159,7 +160,7 @@ export class InboxRecords {
         requestedBy: source, requestId: resendId, parent}, tx => this.#handle(handling, tx));
       return 'error' in answer ? answer : {status: 'accepted'};
     } catch (error) {
-      return errorBody(fullDisk(error) ? 'capacity' : 'internal', {detail: 'the core could not commit inbox handling'});
+      return errorBody(writeCode(error), {detail: 'the core could not commit inbox handling'});
     }
   }
 }

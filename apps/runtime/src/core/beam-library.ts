@@ -3,7 +3,8 @@ import type {DatabaseSync, StatementSync} from 'node:sqlite';
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import {coreValidator} from '@jimmie-potts/event-contracts/v2/families';
 import type {BeamLibrary, BeamLibrarySet} from '@jimmie-potts/event-contracts/v2/beam';
-import {Outcome, fullDisk, type Command, type Reply, type StateDraft} from '@jimmie-potts/sdk';
+import {Outcome, type Command, type Reply, type StateDraft} from '@jimmie-potts/sdk';
+import {writeCode} from './write-health.js';
 import type {CoreHandle, CorePart} from './core.js';
 import type {CoreTransaction} from './store.js';
 import type {CompletedOutcome} from './tracker.js';
@@ -67,7 +68,7 @@ export class BeamLibraryPart implements CorePart {
       if ('error' in result) return result;
       committed?.();return {status: 'accepted'};
     } catch (error) {
-      return errorBody(fullDisk(error) ? 'capacity' : 'internal', {detail: 'the pattern library could not be saved; no device command was sent'});
+      return errorBody(writeCode(error), {detail: 'the pattern library could not be saved; no device command was sent'});
     } finally {this.#admission.end(command);}
   }
 }

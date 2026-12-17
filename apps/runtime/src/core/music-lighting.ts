@@ -7,7 +7,8 @@ import type {DatabaseSync} from 'node:sqlite';
 import {errorBody, isErrorCode, type ErrorCode, type Message} from '@jimmie-potts/event-contracts/v2';
 import {coreValidator} from '@jimmie-potts/event-contracts/v2/families';
 import type {LightingControl, LightingDeviceState, LightingEnded, LightingState, LightingWork} from '@jimmie-potts/event-contracts/v2/music-lighting';
-import {Outcome, fullDisk, recordLog, type Cancel, type Command, type ModuleScheduler, type Reply, type StateDraft, type SyncedCopy, type TraceContext} from '@jimmie-potts/sdk';
+import {Outcome, recordLog, type Cancel, type Command, type ModuleScheduler, type Reply, type StateDraft, type SyncedCopy, type TraceContext} from '@jimmie-potts/sdk';
+import {writeCode} from './write-health.js';
 import {Backoff} from './backoff.js';
 import type {CoreHandle, CorePart} from './core.js';
 import type {ModeParticipant} from './mode-participants.js';
@@ -243,7 +244,7 @@ export class MusicLightingPart implements CorePart {
       return await this.#serial(() => this.#decide(command));
     } catch (error) {
       this.#failed();
-      return errorBody(fullDisk(error) ? 'capacity' : 'internal', {detail: 'the music lighting session could not be saved; the light was not addressed'});
+      return errorBody(writeCode(error), {detail: 'the music lighting session could not be saved; the light was not addressed'});
     } finally {
       this.#admission.end(command);
     }

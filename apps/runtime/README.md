@@ -274,11 +274,17 @@ and exits 1, and the service manager restarts it whole.
   Inbox-only syncs and notice acknowledgments cannot start recovery.
   Ordinary write failures leave committed data readable.
 
-  While the store refuses durable work, the core logs one `operation.failed`
-  record (`bunny.operation` `storage`, WARN, or ERROR for `internal`), then a
-  summary at most once a minute with the refusals since (`bunny.attempt_count`),
-  and one `operation.completed` once a change commits again; each attempt is
-  DEBUG. A publication refused after a commit is recorded as `outbox.deferred`:
+  The core store tracks [write health](src/core/write-health.ts) across
+  session, tracker and part transactions. The first storage failure stops
+  live music capture and records `operation.failed` for `storage`. A full disk
+  logs `capacity` (WARN) even when the caller receives `unavailable`. Other
+  write failures log `internal` (ERROR). Each attempt is visible at DEBUG.
+  The core summarizes further refusals at most once a minute with their
+  count in `bunny.attempt_count`. The next successful commit on any path
+  records one `operation.completed`. A caller rolling back a rejected change
+  leaves write health unchanged.
+
+  A publication refused after a commit is recorded as `outbox.deferred`:
   the change stands, and its messages go out at the next commit or start, with
   their stored `id`, `time` and trace context. A crash between a commit and its
   publication sends them at the next start, once.

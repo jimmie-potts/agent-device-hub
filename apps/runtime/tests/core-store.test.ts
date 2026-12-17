@@ -70,7 +70,7 @@ it('classifies a wrapped ENOSPC while the core opens its store as full', async c
   context.after(() => { store.close(); database.close(); });
 
   await assert.rejects(store.open(AbortSignal.abort()), /storage-unavailable/);
-  assert.equal(store.takeFailure(), 'full', 'the startup path follows the wrapped filesystem error');
+  assert.deepEqual(store.writeHealth, {status: 'refusing', code: 'capacity', since: START, count: 1}, 'the startup path follows the wrapped filesystem error');
   assert.equal(store.isOpen, false, 'and the store can be opened again');
 });
 
@@ -83,8 +83,8 @@ it('classifies a wrapped ENOSPC on a core transaction as full without taking or 
   failCommit = true;
 
   const result = await world.observe(turnStarted, {turn: 'turn-2'});
-  assert.deepEqual(result, {ok: false, code: 'storage-failed'});
-  assert.equal(world.store.takeFailure(), 'full', 'the transaction path follows the wrapped filesystem error');
+  assert.deepEqual(result, {ok: false, code: 'storage-failed', full: true});
+  assert.deepEqual(world.store.writeHealth, {status: 'refusing', code: 'capacity', since: START, count: 1}, 'the transaction path follows the wrapped filesystem error');
   assert.deepEqual(world.snapshot(), before, 'nothing from the failed transaction committed');
   assert.equal(world.published.length, published, 'nothing from the failed transaction was published');
 });
@@ -309,8 +309,8 @@ it('a full disk refuses the change before anything reports it accepted, changes 
   const from = world.published.length;
   const message = lifecycleMessage(lifecycleOf(sessionStarted, world.clock.now(), {identity: CHILD, title: {value: 'x'.repeat(160), source: 'user'}}), world.clock.now());
   const refused = await world.take(message);
-  assert.deepEqual(refused, {ok: false, code: 'storage-failed'});
-  assert.equal(world.store.takeFailure(), 'full', 'the store tells a full disk from other failures');
+  assert.deepEqual(refused, {ok: false, code: 'storage-failed', full: true});
+  assert.deepEqual(world.store.writeHealth, {status: 'refusing', code: 'capacity', since: START, count: 1}, 'the store tells a full disk from other failures');
   assert.deepEqual(world.published.slice(from), [], 'nothing published');
   assert.deepEqual(world.snapshot(), before, 'nothing changed');
   assert.equal(world.store.received(message), 'new', 'not taken, so the same message is new again');
@@ -470,7 +470,7 @@ it('a part\'s rows commit in the change\'s transaction, and a part that throws r
   const before = world.snapshot();
   const from = world.published.length;
   assert.deepEqual(await world.observe(turnStarted, {turn: 'turn-2'}), {ok: false, code: 'storage-failed'});
-  assert.equal(world.store.takeFailure(), 'failed');
+  assert.equal(world.store.writeHealth.status, 'ok', 'a part rollback is not a storage failure');
   assert.deepEqual(world.snapshot(), before);
   assert.deepEqual(world.published.slice(from), []);
   assert.equal(world.rows('SELECT * FROM part_rows').length, 1);
@@ -503,7 +503,7 @@ it('an offline tool that holds the runtime\'s lease stops the core store from op
   const store = secondStore(join(dir, 'modules', 'core.sqlite'), {now: () => START});
   context.after(() => store.close());
   await assert.rejects(store.open(AbortSignal.abort()), /storage-unavailable/);
-  assert.equal(store.takeFailure(), undefined, 'a lease held elsewhere is no full disk');
+  assert.equal(store.writeHealth.status, 'ok', 'a lease held elsewhere is no full disk');
   assert.equal(store.isOpen, false);
   lease.release();
   await store.open(AbortSignal.abort());
@@ -525,7 +525,7 @@ it('the store keeps its lock through a failed commit, so a second store waiting 
   const contending = second.open(AbortSignal.timeout(500)).then(() => 'took the lease', () => 'refused');
   const revision = world.store.revision;
   fillDisk(world.db);
-  assert.deepEqual(await world.observe(sessionStarted, {identity: CHILD}), {ok: false, code: 'storage-failed'});
+  assert.deepEqual(await world.observe(sessionStarted, {identity: CHILD}), {ok: false, code: 'storage-failed', full: true});
   assert.equal(world.store.isOpen, true, 'the store stays open with its lock held');
   assert.equal(await contending, 'refused');
   second.close();
@@ -584,6 +584,7 @@ it('a rollback that fails is not taken for a commit: the change is refused and n
   failing = true;
   failRollback = true;
   assert.deepEqual(await world.observe(turnStarted, {turn: 'turn-2'}), {ok: false, code: 'storage-failed'});
+  assert.deepEqual(world.store.writeHealth, {status: 'refusing', code: 'internal', since: START, count: 1});
   assert.equal(failRollback, false, 'the outbox\'s rollback failed');
   assert.deepEqual(world.snapshot(), before, 'the store rolled the change back itself');
 });
@@ -596,7 +597,7 @@ it('a failure names only the commit it came from: a later commit clears it', asy
   await assert.rejects(world.store.refresh(), 'the store refuses to commit the session\'s expiry');
   world.db.exec('PRAGMA max_page_count = 1073741823');
   await world.store.refresh();
-  assert.equal(world.store.takeFailure(), undefined, 'the full disk is no longer named');
+  assert.equal(world.store.writeHealth.status, 'ok', 'the full disk is no longer named');
 });
 
 it('a database that closed under the store, as a crash closes it, ends the store\'s use: a transaction is refused, and nothing is left unhandled', async context => {

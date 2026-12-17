@@ -71,7 +71,7 @@ async function setup(t: TestContext, {directory, clock = manualClock(Date.now())
   };
   const tune = (requestId: string, data: object) => core.operatorActions.dispatch({key: 'bunny.cmd.music-capture-control.music', requestedBy: 'bunny/parts/operator', requestId,
     draft: {type: 'org.bunny.music-capture.control.requested', subject: 'music', dataschema: schema('music-capture-control', '2.2'), data}});
-  return {core, runtime, producer, observer, endpoint, work, liveStates, tune, clock, logs,
+  return {core, runtime, producer, observer, endpoint, work, liveStates, tune, clock, logs, handle: () => {assert.ok(handle);return handle;},
     shiftObservedClocks: (ms: number) => {observedClockOffset += ms;},
     pass: (ms: number) => pass(clock, ms), passUntil: (condition: () => boolean | Promise<boolean>, limitMs: number, what?: string) => passUntil(clock, condition, limitMs, what),
     legacyResponsibilities: async () => {
@@ -239,6 +239,29 @@ it('late definitive progress settles uncertainty without restoring the retired g
   assert.equal(h.work.length, 1, 'nothing replays the start');
   const outcomes = h.operation('uncertain-start')?.outcomes;
   assert.deepEqual(outcomes?.map(outcome => outcome.result), ['uncertain', 'succeeded']);
+});
+
+it('a full disk on the Hub mode save fences live capture and the tracker commit ends the storage warning', async t => {
+  const h = await setup(t);
+  await activeMicrophone(h, 'capture-before-mode');
+  await h.handle().transaction(({database}) => {
+    // Leave room for the tracker, but require more pages than remain during the mode update alone.
+    const {page_count: pages} = database.prepare('PRAGMA page_count').get() as {page_count: number};
+    database.exec(`PRAGMA max_page_count = ${pages + 128};
+      CREATE TABLE mode_space (padding BLOB);
+      CREATE TEMP TRIGGER fill_mode BEFORE UPDATE ON core_mode BEGIN
+        INSERT INTO mode_space VALUES (zeroblob(2097152));
+      END`);
+  });
+  const answer = await h.core.actions.dispatch({key: 'bunny.cmd.mode-set.hub', requestedBy: 'bunny/parts/operator',
+    requestId: 'mode-full', draft: {type: 'org.bunny.mode.set.requested', subject: 'hub', dataschema: schema('mode-set'), data: {mode: 'quiet'}}});
+  assert.equal('error' in answer && answer.error.code, 'capacity');
+  assert.equal(h.operation('mode-full')?.status, 'rejected');
+  const records = h.logs.filter(record => record.attributes['bunny.operation'] === 'storage' && record.severity_text !== 'DEBUG');
+  assert.deepEqual(records.map(record => [record.event_name, record.attributes['bunny.code']]),
+    [['operation.failed', 'capacity'], ['operation.completed', undefined]], 'one failure and recovery on the tracker commit');
+  await waitFor(() => h.closed() === 1, 2000, 'the producer to be disconnected');
+  assert.equal(h.work.length, 1, 'recovery does not replay capture');
 });
 
 it('a refused durable admission sends no capture work and bounded recovery never starts it', async t => {

@@ -1,9 +1,10 @@
 import type {DatabaseSync, StatementSync} from 'node:sqlite';
 import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import {coreValidator, type ApartmentZonesRecord, type ApartmentZonesSetRequest} from '@jimmie-potts/event-contracts/v2/families';
-import {Outcome, fullDisk, type Command, type Reply, type StateDraft} from '@jimmie-potts/sdk';
+import {Outcome, type Command, type Reply, type StateDraft} from '@jimmie-potts/sdk';
 import {apartmentActiveFile, apartmentDirectory, apartmentErrorCode, readApartmentDocument, requireApartmentDirectory} from '../apartment/content.js';
 import {apartmentFloorId, apartmentContainsShape, type ApartmentModel} from '../apartment-model.js';
+import {writeCode} from './write-health.js';
 import type {CoreHandle, CorePart} from './core.js';
 import type {CoreTransaction} from './store.js';
 import type {CompletedOutcome} from './tracker.js';
@@ -118,7 +119,7 @@ export class ApartmentZonesPart implements CorePart {
       committed?.();
       return result;
     } catch (error) {
-      return errorBody(fullDisk(error) ? 'capacity' : 'internal');
+      return errorBody(writeCode(error));
     } finally { admission.end(command); }
   }
 }
