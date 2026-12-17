@@ -12,6 +12,18 @@ type Frame = {pointAt: number; crossing?: Crossing; id: string; key: string; sup
 type Gate = ZoneFilter<Frame>;
 type Departure = {visit: NonNullable<Gate['pending']>; zone: NamedFloorZone; projection: string};
 
+/** The evidence key includes corroborating stock reports. The opener follows
+ * only the uninterrupted target track, including its map and connection. */
+function kitchenTrack(frame: Frame) {
+  const {planId, floorId, zoneRevision, sources} = frame.support.evidence;
+  const links = frame.links.filter(link => link.channel.startsWith('target-'));
+  const points = sources.filter(source => source.channel.startsWith('target-'));
+  const key = JSON.stringify([planId, floorId, zoneRevision,
+    links.map(({sensorId, channel, runId, connection}) => [sensorId, channel, runId, connection]),
+    points.map(source => [source.mappingRevision, source.calibrationRevision])]);
+  return {key, links, at: frame.pointAt};
+}
+
 /** An unmatched projection can name a destination. Only its own receipts can prove the move. */
 function projectedStep(supports: Support[], sensors: readonly PresenceObservation[]): string | undefined {
   const destinations = supports.filter(item => item.occupancy === 'occupied' && !item.evidence.ambiguousTargets &&
@@ -65,7 +77,7 @@ export class ZoneEstimates {
     const visits = [...this.#gates.values()].flatMap(gate => gate.pending?.last.point ? [gate.pending] : []);
     const [visit] = visits;
     const opener = this.#opener;
-    return visits.length === 1 && visit && opener && opener.key === visit.last.key && opener.at === visit.toAtMs ?
+    return visits.length === 1 && visit && opener && opener.key === kitchenTrack(visit.last).key && opener.at === visit.last.pointAt ?
       opportunity(visit, now, this.readVacancies, opener.id) : undefined;
   }
   receive(batch: SignalBatch, now: number): boolean {
@@ -230,9 +242,11 @@ export class ZoneEstimates {
       gate.observe(at, preferred.point, frame, preferred.latest);
       if (gate.pending?.last === frame && preferred.point) {
         const prior = this.#opener;
-        const same = prior !== undefined && prior.key === key && at >= prior.at && at - prior.at < variants.robust.maxGapMs;
+        const track = kitchenTrack(frame);
+        const same = prior !== undefined && prior.key === track.key && track.at >= prior.at &&
+          track.at - prior.at < variants.robust.maxGapMs;
         this.#opener = support.location.area === 'kitchen' ?
-          {id: same ? prior.id : randomUUID(), key, at, links} : undefined;
+          {id: same ? prior.id : randomUUID(), ...track} : undefined;
         if (gate.pending.first === frame) landing = gate;
       }
       this.#drain(gate, now);
