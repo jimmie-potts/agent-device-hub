@@ -5,7 +5,8 @@ import {errorBody} from '@jimmie-potts/event-contracts/v2';
 import {nativeMode} from '@jimmie-potts/event-contracts/v2/devices';
 import {MAX_MODE_OVERRIDES, normalizeModeState} from '@jimmie-potts/event-contracts/v2/mode';
 import {coreValidator, type ModeSetRequest, type ModeState} from '@jimmie-potts/event-contracts/v2/families';
-import {fullDisk, type Command, type Reply, type StateDraft, Outcome} from '@jimmie-potts/sdk';
+import {type Command, type Reply, type StateDraft, Outcome} from '@jimmie-potts/sdk';
+import {writeCode} from './write-health.js';
 import type {CoreHandle, CorePart} from './core.js';
 import type {CoreTransaction} from './store.js';
 import type {CompletedOutcome} from './tracker.js';
@@ -125,7 +126,7 @@ export class ModePart implements CorePart {
         });
         if ('error' in answer) return answer;
       } catch (error) {
-        return errorBody(fullDisk(error) ? 'capacity' : 'internal', {detail: 'the Hub mode could not be saved; no device command was sent'});
+        return errorBody(writeCode(error), {detail: 'the Hub mode could not be saved; no device command was sent'});
       }
       committed?.();
       // Each action is independently tracked; a refusal or lost outcome cannot cancel another target.

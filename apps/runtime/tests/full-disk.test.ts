@@ -11,7 +11,8 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {it} from './support.js';
+import {createCoreModule, type CoreHandle} from '../src/core/core.js';
+import {it, manualClock, run} from './support.js';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/full-disk.js', import.meta.url));
 const MOUNT = 'mount -t tmpfs -o size=32m,mode=700 tmpfs "$1" && exec "$2" "$3" "$1" "$4"';
@@ -61,4 +62,46 @@ for (const version of ['current', 'prior']) it(`a full disk at startup with a ${
     restarted: {core: 'running', taken: ['rejected/capacity', 'accepted'], sync: 'synced'},
     started: {core: 'running', taken: ['rejected/capacity', 'accepted'], sync: 'synced'},
   }, 'once there is room, both take the next observation and serve syncs');
+});
+
+it('part writes report a single refusal, bounded summaries and one recovery across caller rollbacks', async context => {
+  let handle: CoreHandle | undefined;
+  const clock = manualClock();
+  const core = createCoreModule({parts: [{start: given => {handle = given;return Promise.resolve();}}]});
+  const {logs} = await run(context, {modules: [core], clock, scheduler: clock.scheduler});
+  assert.ok(handle);
+  const part = handle;
+  const records = () => logs.filter(record => record.attributes['bunny.operation'] === 'storage' && record.severity_text !== 'DEBUG')
+    .map(record => [record.event_name, record.attributes['bunny.code'], record.attributes['bunny.attempt_count']]);
+  const rollback = () => part.transaction(() => {throw new Error('caller cancelled');});
+  const refuse = () => part.transaction(() => {throw Object.assign(new Error('synthetic storage failure'), {code: 'ENOSPC'});});
+  await assert.rejects(rollback(), /caller cancelled/);
+  assert.deepEqual(records(), []);
+  await assert.rejects(refuse(), /synthetic storage failure/);
+  assert.equal(part.available, true);
+  assert.deepEqual(records(), [['operation.failed', 'capacity', undefined]]);
+  await assert.rejects(rollback(), /caller cancelled/);
+  await assert.rejects(refuse(), /synthetic storage failure/);
+  clock.advance(60_000);
+  await assert.rejects(refuse(), /synthetic storage failure/);
+  await part.transaction(tx => {tx.revision();});
+  await part.transaction(() => {});
+  assert.deepEqual(records(), [
+    ['operation.failed', 'capacity', undefined],
+    ['operation.failed', 'capacity', 2],
+    ['operation.completed', undefined, undefined],
+  ]);
+});
+
+it('a failure and a successful save started in the same turn report in commit order', async context => {
+  let handle: CoreHandle | undefined;
+  const core = createCoreModule({parts: [{start: given => {handle = given;return Promise.resolve();}}]});
+  const {logs} = await run(context, {modules: [core]});
+  assert.ok(handle);
+  const failed = handle.transaction(() => {throw Object.assign(new Error('no space'), {code: 'ENOSPC'});});
+  const saved = handle.transaction(() => 42);
+  await assert.rejects(failed, /no space/);
+  assert.equal(await saved, 42);
+  assert.deepEqual(logs.filter(record => record.attributes['bunny.operation'] === 'storage' && record.severity_text !== 'DEBUG')
+    .map(record => record.event_name), ['operation.failed', 'operation.completed']);
 });

@@ -146,7 +146,7 @@ it('a receipt that is the first change after a failed start transaction is judge
   const stale = receiptFor(world, shown);
   // The start commits first and republishes the target, so a view of the record before it no longer matches.
   assert.equal(await world.store.readReceipt(stale.message, stale.qualification), false);
-  assert.equal(world.store.takeFailure(), undefined, 'no storage failure');
+  assert.equal(world.store.writeHealth.status, 'ok', 'no storage failure');
   const current = world.store.records().find(record => record.id === ID); assert.ok(current);
   assert.ok(current.revision > shown.revision);
   assert.deepEqual(world.store.records().find(record => record.id === sessionEntityId(CHILD))?.work.reasons, ['restart']);

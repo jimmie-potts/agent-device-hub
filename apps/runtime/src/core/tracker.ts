@@ -36,6 +36,7 @@ import {DASHBOARD_SOURCE} from '../credentials.js';
 import {REGISTRY_REASONS} from '../diagnostics.js';
 import {kept, type OperationStep} from './history.js';
 import {DEADLINES, advance, kindOf, type Operation, type OperationEvent, type TakenOutcome} from './operations.js';
+import {writeCode, writeReplies} from './write-health.js';
 import type {StorageAccess} from './storage-lifecycle.js';
 import type {CoreStore, CoreTransaction} from './store.js';
 import type {AutomationDevice} from './automation-devices.js';
@@ -141,7 +142,7 @@ export type CoreResponsibility = {requestId: string; admittedCommandId: string; 
 export type CompletedOutcome = {requestId: string; result: 'succeeded' | 'failed' | 'uncertain'; evidence: 'transmitted' | 'observed' | 'none'; error?: ErrorDetail};
 
 export type TrackerOptions = {
-  store: Pick<CoreStore, 'transaction' | 'history' | 'takeFailure'>;
+  store: Pick<CoreStore, 'transaction' | 'history'>;
   /** The core's participant, `bunny/core`. */
   sdk: Sdk;
   log: Logger;
@@ -154,8 +155,6 @@ export type TrackerOptions = {
   /** The parts' derivers of tracked actions' changes. */
   tracked?: readonly Tracked[];
   access: StorageAccess;
-  /** Hears that the store refused durable work, and that a change committed again, as the core summarizes both. */
-  storage?: {failed: (code: ErrorCode) => void; recovered: () => void};
 };
 
 const KEY = /^bunny\.cmd\.([a-z0-9]+(?:-[a-z0-9]+)*)\.([a-z0-9]+(?:-[a-z0-9]+)*)$/;
@@ -788,18 +787,15 @@ export class Tracker {
 
   /** Runs `work` in one core transaction; a refusal says why: a full disk is `unavailable` with `storage-full`. */
   async #transaction<R>(work: (tx: CoreTransaction) => R): Promise<R> {
-    const {store, storage} = this.#options;
+    const {store} = this.#options;
     // A store that is not open, or whose database a crash closed, takes nothing; it is not a store failure.
     if (!this.#options.access.available) throw new Refused('unavailable', 'the core store is not open');
     try {
-      const result = await store.transaction(work);
-      storage?.recovered();
-      return result;
+      return await store.transaction(work);
     } catch (error) {
       if (error instanceof Refused) throw error;
-      const full = store.takeFailure() === 'full';
-      storage?.failed(full ? 'unavailable' : 'internal');
-      throw full ? new Refused('unavailable', 'storage-full') : new Refused('internal', 'the core store failed');
+      const {tracker, detail} = writeReplies[writeCode(error)];
+      throw new Refused(tracker, detail);
     }
   }
 
